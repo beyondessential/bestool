@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "bestool"
-version = "2.5.20"
+version = "2.5.21"
 dependencies = [
  "age",
  "algae-cli",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-alertd"
-version = "28.6.4"
+version = "28.6.5"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
