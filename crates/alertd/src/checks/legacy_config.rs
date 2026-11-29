@@ -1,14 +1,14 @@
 //! Config file values a Tamanu server still relies on, ahead of Tamanu reading
 //! no config file at all.
 //!
-//! Each value either has no home but an environment variable, so an upgrade
-//! cannot move it, or is moved into the database by an upgrade step. The first
-//! warns whenever the deployment's own config sets it. The second warns only once
-//! the server has run the release carrying its migration and the database still
-//! lacks it, which means the migration left it behind; an older server passes,
-//! since its upgrade will move the value.
+//! A value with only an environment variable home warns once the server reads
+//! that variable. A value an upgrade moves into the database, or one that
+//! belongs in a setting set by hand, warns once the server has run its release
+//! and the database still lacks it. Values the server cannot act on yet, because
+//! they have no home or the deploy templates still write them, and values no
+//! release reads, pass with a note, so Canopy still shows who sets them.
 //!
-//! Only the deployment's own config files are read, never the defaults Tamanu
+//! Only the deployment's own config files are graded, never the defaults Tamanu
 //! ships, and a server with none passes.
 //!
 //! spec: CHK-LCF
