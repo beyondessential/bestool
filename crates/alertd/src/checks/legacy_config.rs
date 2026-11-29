@@ -1,14 +1,14 @@
 //! Config file values a Tamanu server still relies on, ahead of Tamanu reading
 //! no config file at all.
 //!
-//! Each value either has no home but an environment variable, so an upgrade
-//! cannot move it, or is moved into the database by an upgrade step. The first
-//! warns whenever the deployment's own config sets it. The second warns only once
-//! the server has run the release carrying its migration and the database still
-//! lacks it, which means the migration left it behind; an older server passes,
-//! since its upgrade will move the value.
+//! A value with only an environment variable home warns once the server reads
+//! that variable. A value an upgrade moves into the database, or one that
+//! belongs in a setting set by hand, warns once the server has run its release
+//! and the database still lacks it. Values the server cannot act on yet, because
+//! they have no home or the deploy templates still write them, and values no
+//! release reads, pass with a note, so Canopy still shows who sets them.
 //!
-//! Only the deployment's own config files are read, never the defaults Tamanu
+//! Only the deployment's own config files are graded, never the defaults Tamanu
 //! ships, and a server with none passes.
 //!
 //! spec: CHK-LCF
@@ -27,77 +27,116 @@ use crate::subject::ApplicationKind;
 
 const NAME: &str = "legacy_config";
 
-/// A config value whose only other home is an environment variable.
+/// A config value with an environment variable home.
 struct EnvOnly {
 	path: &'static str,
 	env: &'static str,
+	/// The first release that reads the environment variable.
+	since: (u64, u64),
+}
+
+const fn env_only(path: &'static str, env: &'static str, since: (u64, u64)) -> EnvOnly {
+	EnvOnly { path, env, since }
 }
 
 const ENV_ONLY: &[EnvOnly] = &[
-	EnvOnly {
-		path: "proxy.trusted",
-		env: "PROXY_TRUSTED",
-	},
-	EnvOnly {
-		path: "disk.diskPath",
-		env: "DISK_PATH",
-	},
-	EnvOnly {
-		path: "auth.saltRounds",
-		env: "SALT_ROUNDS",
-	},
-	EnvOnly {
-		path: "db.migrateOnStartup",
-		env: "MIGRATE_ON_STARTUP",
-	},
-	EnvOnly {
-		path: "db.skipVersionCompatibilityCheck",
-		env: "DB_SKIP_VERSION_COMPATIBILITY_CHECK",
-	},
-	EnvOnly {
-		path: "log.consoleLevel",
-		env: "LOG_CONSOLE_LEVEL",
-	},
-	EnvOnly {
-		path: "log.timeless",
-		env: "LOG_TIMELESS",
-	},
-	EnvOnly {
-		path: "log.path",
-		env: "LOG_PATH",
-	},
-	EnvOnly {
-		path: "auth.secret",
-		env: "AUTH_SECRET",
-	},
-	EnvOnly {
-		path: "auth.refreshToken.secret",
-		env: "AUTH_REFRESH_TOKEN_SECRET",
-	},
-	EnvOnly {
-		path: "canonicalHostName",
-		env: "CANONICAL_HOST_NAME",
-	},
-	EnvOnly {
-		path: "primaryTimeZone",
-		env: "TZ",
-	},
-	EnvOnly {
-		path: "countryTimeZone",
-		env: "TZ",
-	},
-	EnvOnly {
-		path: "s3.accessKeyId",
-		env: "AWS_ACCESS_KEY_ID",
-	},
-	EnvOnly {
-		path: "s3.secretAccessKey",
-		env: "AWS_SECRET_ACCESS_KEY",
-	},
+	env_only("proxy.trusted", "PROXY_TRUSTED", (2, 62)),
+	env_only("disk.diskPath", "DISK_PATH", (2, 62)),
+	env_only("auth.saltRounds", "SALT_ROUNDS", (2, 62)),
+	env_only("db.migrateOnStartup", "MIGRATE_ON_STARTUP", (2, 62)),
+	env_only(
+		"db.skipVersionCompatibilityCheck",
+		"DB_SKIP_VERSION_COMPATIBILITY_CHECK",
+		(2, 62),
+	),
+	env_only("log.consoleLevel", "LOG_CONSOLE_LEVEL", (2, 62)),
+	env_only("log.timeless", "LOG_TIMELESS", (2, 62)),
+	env_only("log.path", "LOG_PATH", (2, 62)),
+	env_only("auth.secret", "AUTH_SECRET", (2, 62)),
+	env_only(
+		"auth.refreshToken.secret",
+		"AUTH_REFRESH_TOKEN_SECRET",
+		(2, 62),
+	),
+	env_only("canonicalHostName", "CANONICAL_HOST_NAME", (2, 62)),
+	env_only("primaryTimeZone", "TZ", (2, 62)),
+	env_only("countryTimeZone", "TZ", (2, 62)),
+	env_only("s3.accessKeyId", "AWS_ACCESS_KEY_ID", (2, 62)),
+	env_only("s3.secretAccessKey", "AWS_SECRET_ACCESS_KEY", (2, 62)),
+	env_only(
+		"sync.persistedCacheBatchSize",
+		"SYNC_PERSISTED_CACHE_BATCH_SIZE",
+		(2, 70),
+	),
+	env_only(
+		"sync.pauseBetweenPersistedCacheBatchesInMilliseconds",
+		"SYNC_PAUSE_BETWEEN_PERSISTED_CACHE_BATCHES_MS",
+		(2, 70),
+	),
+	env_only(
+		"sync.pauseBetweenCacheBatchInMilliseconds",
+		"SYNC_PAUSE_BETWEEN_CACHE_BATCHES_MS",
+		(2, 70),
+	),
+	env_only(
+		"sync.persistUpdateWorkerPoolSize",
+		"SYNC_PERSIST_UPDATE_WORKER_POOL_SIZE",
+		(2, 70),
+	),
+	env_only(
+		"sync.adjustDataBatchSize",
+		"SYNC_ADJUST_DATA_BATCH_SIZE",
+		(2, 70),
+	),
+	env_only(
+		"sync.incomingSyncHookBatchSize",
+		"SYNC_INCOMING_SYNC_HOOK_BATCH_SIZE",
+		(2, 70),
+	),
 ];
 
-/// The first release that reads the environment variables.
-const ENV_SINCE: (u64, u64) = (2, 62);
+/// Config values with an environment variable home that the deploy templates
+/// still write into config, so a server cannot act on them yet.
+const ENV_TEMPLATED: &[EnvOnly] = &[
+	env_only("db.name", "DATABASE_URL", (2, 60)),
+	env_only("db.username", "DATABASE_URL", (2, 60)),
+	env_only("db.password", "DATABASE_URL", (2, 60)),
+	env_only("db.host", "DATABASE_URL", (2, 60)),
+	env_only("db.port", "DATABASE_URL", (2, 60)),
+	env_only("db.pool", "DATABASE_URL", (2, 60)),
+	env_only("crypto.keyFile", "CRYPTO_KEY_FILE", (2, 60)),
+	env_only("port", "PORT", (2, 61)),
+	env_only("serverFacilityId", "TAMANU_FACILITY_IDS", (2, 65)),
+	env_only("serverFacilityIds", "TAMANU_FACILITY_IDS", (2, 65)),
+	env_only("sync.enabled", "SYNC_ENABLED", (2, 70)),
+	env_only("sync.syncApiConnection.host", "SYNC_API_HOST", (2, 70)),
+	env_only("sync.syncApiConnection.port", "SYNC_API_PORT", (2, 70)),
+];
+
+/// Config values current Tamanu releases no longer read at all.
+const UNREAD: &[&str] = &[
+	"deviceId",
+	"db.verbose",
+	"db.reportSchemas",
+	"db.reportNoUserError",
+	"integrations.omniLab",
+	"patientPortal.portalUrl",
+];
+
+/// Central config values Tamanu reads from config alone, with no other home yet.
+const CENTRAL_CONFIG_ONLY: &[&str] = &[
+	"sync.maxConcurrentSessions",
+	"sync.maxRecordsPerSnapshotChunk",
+	"sync.syncSessionTimeoutMs",
+	"sync.snapshotTransactionTimeoutMs",
+	"sync.awaitPreparation",
+	"sync.lookupTable.enabled",
+	"sync.lookupTable.avoidRepull",
+	"sync.lookupTable.perModelUpdateTimeoutMs",
+	"integrations.fijiVrs.host",
+	"integrations.fijiVrs.username",
+	"integrations.fijiVrs.password",
+];
 
 /// Where an upgrade step puts a config value.
 #[derive(Clone, Copy)]
@@ -105,9 +144,12 @@ enum Home {
 	Fact(&'static str),
 	Secret(&'static str),
 	Setting(&'static str),
+	/// A setting no upgrade step writes: it is only ever set in the admin panel.
+	Admin(&'static str),
 }
 
-/// A config value an upgrade step moves into the database.
+/// A config value whose home is in the database: moved there by an upgrade
+/// step, or for [`Home::Admin`], set by hand.
 struct Migrated {
 	path: &'static str,
 	home: Home,
@@ -203,6 +245,20 @@ const MIGRATED: &[Migrated] = &[
 		role: Role::Central,
 		arrives_after: None,
 	},
+	Migrated {
+		path: "integrations.mSupplyMed.password",
+		home: Home::Admin("integrations.mSupplyMed.password"),
+		since: (2, 62),
+		role: Role::Facility,
+		arrives_after: None,
+	},
+	Migrated {
+		path: "patientMerge.updateDependentRecordsForResyncEnabled",
+		home: Home::Admin("patientMerge.updateDependentRecordsForResyncEnabled"),
+		since: (2, 62),
+		role: Role::Central,
+		arrives_after: None,
+	},
 	late_facility_sync("sync.schedule"),
 	late_facility_sync("sync.jitterTime"),
 	late_facility_sync("sync.timeout"),
@@ -271,7 +327,7 @@ impl Recorded {
 		match home {
 			Home::Fact(key) => self.facts.contains(key),
 			Home::Secret(key) => self.secrets.contains(key),
-			Home::Setting(key) => self.settings.contains(key),
+			Home::Setting(key) | Home::Admin(key) => self.settings.contains(key),
 		}
 	}
 }
@@ -316,12 +372,12 @@ fn evaluate(
 		if lookup(config, key.path).is_none() {
 			continue;
 		}
-		if version.is_some_and(|version| !reached(version, ENV_SINCE)) {
+		if version.is_some_and(|version| !reached(version, key.since)) {
 			instances.push(Instance::pass(key.path).with_detail(
 				"note",
 				format!(
 					"this version reads only config: set {} when upgrading to {}.{}",
-					key.env, ENV_SINCE.0, ENV_SINCE.1
+					key.env, key.since.0, key.since.1
 				),
 			));
 		} else {
@@ -338,6 +394,38 @@ fn evaluate(
 		}
 	}
 
+	for key in ENV_TEMPLATED {
+		if lookup(config, key.path).is_none() {
+			continue;
+		}
+		let note = if version.is_some_and(|version| !reached(version, key.since)) {
+			format!(
+				"this version reads only config: {} replaces it from {}.{}",
+				key.env, key.since.0, key.since.1
+			)
+		} else {
+			format!(
+				"{} replaces it: nothing to do yet while the deploy templates still write config values like it",
+				key.env
+			)
+		};
+		instances.push(
+			Instance::pass(key.path)
+				.with_detail("note", note)
+				.with_detail("env", key.env),
+		);
+	}
+
+	for &path in UNREAD {
+		if lookup(config, path).is_none() {
+			continue;
+		}
+		instances.push(Instance::pass(path).with_detail(
+			"note",
+			"current Tamanu releases don't read it: remove it from config once the server runs one",
+		));
+	}
+
 	let synced = recorded.is_some_and(|recorded| recorded.facts.contains(LAST_SYNC_FACT));
 	for key in MIGRATED.iter().filter(|key| applies(key.role, kind)) {
 		if lookup(config, key.path).is_none() {
@@ -351,10 +439,16 @@ fn evaluate(
 			None => Instance::skip(key.path, "server version unknown"),
 			Some(version) if !reached(version, key.since) => Instance::pass(key.path).with_detail(
 				"note",
-				format!(
-					"moved into the database on upgrade to {}.{}",
-					key.since.0, key.since.1
-				),
+				match key.home {
+					Home::Admin(setting) => format!(
+						"this version reads config: set the {setting} setting in the admin panel when upgrading to {}.{}",
+						key.since.0, key.since.1
+					),
+					_ => format!(
+						"moved into the database on upgrade to {}.{}",
+						key.since.0, key.since.1
+					),
+				},
 			),
 			Some(_) if recorded.has(key.home) => Instance::pass(key.path).with_detail(
 				"note",
@@ -371,22 +465,48 @@ fn evaluate(
 				)
 			}
 			Some(_)
-				if matches!(key.home, Home::Setting(_))
+				if matches!(key.home, Home::Setting(_) | Home::Admin(_))
 					&& lookup(defaults, key.path).is_some_and(|default| {
 						covered_by(lookup(config, key.path).unwrap(), default)
 					}) =>
 			{
 				Instance::pass(key.path).with_detail(
 					"note",
-					"equal to Tamanu's default, so there is nothing to move",
+					match key.home {
+						Home::Admin(_) => "equal to Tamanu's default, so there is nothing to set",
+						_ => "equal to Tamanu's default, so there is nothing to move",
+					},
 				)
 			}
-			Some(_) => Instance::warning(
-				key.path,
-				"still read from config: its upgrade migration left the database without it",
-			),
+			Some(_) => match key.home {
+				Home::Admin(setting) => Instance::warning(
+					key.path,
+					format!(
+						"no upgrade moves it into the database: set the {setting} setting in the admin panel, then remove it from config"
+					),
+				),
+				_ => Instance::warning(
+					key.path,
+					"still read from config: its upgrade migration left the database without it",
+				),
+			},
 		};
 		instances.push(instance);
+	}
+
+	if applies(Role::Central, kind) {
+		for &path in CENTRAL_CONFIG_ONLY {
+			let Some(value) = lookup(config, path) else {
+				continue;
+			};
+			if lookup(defaults, path).is_some_and(|default| covered_by(value, default)) {
+				continue;
+			}
+			instances.push(Instance::pass(path).with_detail(
+				"note",
+				"set by config, its only home for now: nothing to do yet",
+			));
+		}
 	}
 
 	let has_config = config.as_object().is_some_and(|object| !object.is_empty());
@@ -559,7 +679,7 @@ async fn read_recorded(client: &PgConnection) -> Result<Recorded, tokio_postgres
 	}
 
 	let settings = wanted(|home| match home {
-		Home::Setting(key) => Some(key),
+		Home::Setting(key) | Home::Admin(key) => Some(key),
 		_ => None,
 	});
 	recorded.settings = client
@@ -902,6 +1022,141 @@ mod tests {
 			status_of(&check, "facilityLateConfigMigratedToSettings"),
 			CheckStatus::Pass
 		));
+	}
+
+	#[test]
+	fn central_config_only_overrides_pass_with_a_note() {
+		let defaults =
+			json!({ "sync": { "maxConcurrentSessions": 4, "lookupTable": { "enabled": true } } });
+		let config = json!({
+			"sync": {
+				"maxConcurrentSessions": 8,
+				"awaitPreparation": true,
+				"lookupTable": { "enabled": true },
+			},
+		});
+		let central = evaluate(
+			&config,
+			&defaults,
+			ApplicationKind::TamanuCentral,
+			Some(&v("2.70.0")),
+			Some(&Recorded::default()),
+		);
+		for path in ["sync.maxConcurrentSessions", "sync.awaitPreparation"] {
+			assert!(
+				matches!(status_of(&central, path), CheckStatus::Pass),
+				"{path}"
+			);
+		}
+		let keys: Vec<_> = central
+			.instances
+			.unwrap()
+			.into_iter()
+			.map(|i| i.key)
+			.collect();
+		assert!(!keys.iter().any(|key| key == "sync.lookupTable.enabled"));
+
+		let facility = evaluate(
+			&config,
+			&defaults,
+			ApplicationKind::TamanuFacility,
+			Some(&v("2.70.0")),
+			Some(&Recorded::default()),
+		);
+		let keys: Vec<_> = facility
+			.instances
+			.unwrap()
+			.into_iter()
+			.map(|i| i.key)
+			.collect();
+		assert!(!keys.iter().any(|key| key == "sync.maxConcurrentSessions"));
+	}
+
+	#[test]
+	fn sync_tuning_keys_warn_from_2_70() {
+		let config = json!({ "sync": { "persistedCacheBatchSize": 5000 } });
+		let grade = |version| {
+			evaluate(
+				&config,
+				&Value::Null,
+				ApplicationKind::TamanuFacility,
+				Some(&v(version)),
+				Some(&Recorded::default()),
+			)
+		};
+		assert!(matches!(
+			status_of(&grade("2.69.3"), "sync.persistedCacheBatchSize"),
+			CheckStatus::Pass
+		));
+		assert!(warns(status_of(
+			&grade("2.70.0"),
+			"sync.persistedCacheBatchSize"
+		)));
+	}
+
+	#[test]
+	fn templated_and_unread_keys_pass() {
+		let config = json!({
+			"db": { "name": "tamanu", "verbose": false },
+			"serverFacilityIds": ["facility-a"],
+			"deviceId": "device-a",
+		});
+		let check = evaluate(
+			&config,
+			&Value::Null,
+			ApplicationKind::TamanuFacility,
+			Some(&v("2.70.0")),
+			Some(&Recorded::default()),
+		);
+		for path in ["db.name", "serverFacilityIds", "db.verbose", "deviceId"] {
+			assert!(
+				matches!(status_of(&check, path), CheckStatus::Pass),
+				"{path}"
+			);
+		}
+		assert!(matches!(check.status, CheckStatus::Pass));
+	}
+
+	#[test]
+	fn admin_only_setting_warns_until_set() {
+		let config = json!({ "integrations": { "mSupplyMed": { "password": "pw" } } });
+		let grade = |recorded: &Recorded| {
+			evaluate(
+				&config,
+				&Value::Null,
+				ApplicationKind::TamanuFacility,
+				Some(&v("2.66.0")),
+				Some(recorded),
+			)
+		};
+		let path = "integrations.mSupplyMed.password";
+		assert!(warns(status_of(&grade(&Recorded::default()), path)));
+		let recorded = Recorded {
+			settings: [path.to_string()].into(),
+			..Recorded::default()
+		};
+		assert!(matches!(
+			status_of(&grade(&recorded), path),
+			CheckStatus::Pass
+		));
+	}
+
+	#[test]
+	fn admin_only_setting_equal_to_the_default_passes() {
+		let defaults =
+			json!({ "patientMerge": { "updateDependentRecordsForResyncEnabled": true } });
+		let path = "patientMerge.updateDependentRecordsForResyncEnabled";
+		let grade = |value: bool| {
+			evaluate(
+				&json!({ "patientMerge": { "updateDependentRecordsForResyncEnabled": value } }),
+				&defaults,
+				ApplicationKind::TamanuCentral,
+				Some(&v("2.66.0")),
+				Some(&Recorded::default()),
+			)
+		};
+		assert!(matches!(status_of(&grade(true), path), CheckStatus::Pass));
+		assert!(warns(status_of(&grade(false), path)));
 	}
 
 	#[test]
