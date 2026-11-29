@@ -27,32 +27,59 @@ A value set to null counts as unset.
 
 These config values have no home an upgrade can write, only an environment variable:
 
-| Config value | Environment variable |
-| --- | --- |
-| `proxy.trusted` | `PROXY_TRUSTED` |
-| `disk.diskPath` | `DISK_PATH` |
-| `auth.saltRounds` | `SALT_ROUNDS` |
-| `db.migrateOnStartup` | `MIGRATE_ON_STARTUP` |
-| `db.skipVersionCompatibilityCheck` | `DB_SKIP_VERSION_COMPATIBILITY_CHECK` |
-| `log.consoleLevel` | `LOG_CONSOLE_LEVEL` |
-| `log.timeless` | `LOG_TIMELESS` |
-| `log.path` | `LOG_PATH` |
-| `auth.secret` | `AUTH_SECRET` |
-| `auth.refreshToken.secret` | `AUTH_REFRESH_TOKEN_SECRET` |
-| `canonicalHostName` | `CANONICAL_HOST_NAME` |
-| `primaryTimeZone` | `TZ` |
-| `countryTimeZone` | `TZ` |
-| `s3.accessKeyId` | `AWS_ACCESS_KEY_ID` |
-| `s3.secretAccessKey` | `AWS_SECRET_ACCESS_KEY` |
+| Config value | Environment variable | From |
+| --- | --- | --- |
+| `proxy.trusted` | `PROXY_TRUSTED` | 2.62 |
+| `disk.diskPath` | `DISK_PATH` | 2.62 |
+| `auth.saltRounds` | `SALT_ROUNDS` | 2.62 |
+| `db.migrateOnStartup` | `MIGRATE_ON_STARTUP` | 2.62 |
+| `db.skipVersionCompatibilityCheck` | `DB_SKIP_VERSION_COMPATIBILITY_CHECK` | 2.62 |
+| `log.consoleLevel` | `LOG_CONSOLE_LEVEL` | 2.62 |
+| `log.timeless` | `LOG_TIMELESS` | 2.62 |
+| `log.path` | `LOG_PATH` | 2.62 |
+| `auth.secret` | `AUTH_SECRET` | 2.62 |
+| `auth.refreshToken.secret` | `AUTH_REFRESH_TOKEN_SECRET` | 2.62 |
+| `canonicalHostName` | `CANONICAL_HOST_NAME` | 2.62 |
+| `primaryTimeZone` | `TZ` | 2.62 |
+| `countryTimeZone` | `TZ` | 2.62 |
+| `s3.accessKeyId` | `AWS_ACCESS_KEY_ID` | 2.62 |
+| `s3.secretAccessKey` | `AWS_SECRET_ACCESS_KEY` | 2.62 |
+| `sync.persistedCacheBatchSize` | `SYNC_PERSISTED_CACHE_BATCH_SIZE` | 2.70 |
+| `sync.pauseBetweenPersistedCacheBatchesInMilliseconds` | `SYNC_PAUSE_BETWEEN_PERSISTED_CACHE_BATCHES_MS` | 2.70 |
+| `sync.pauseBetweenCacheBatchInMilliseconds` | `SYNC_PAUSE_BETWEEN_CACHE_BATCHES_MS` | 2.70 |
+| `sync.persistUpdateWorkerPoolSize` | `SYNC_PERSIST_UPDATE_WORKER_POOL_SIZE` | 2.70 |
+| `sync.adjustDataBatchSize` | `SYNC_ADJUST_DATA_BATCH_SIZE` | 2.70 |
+| `sync.incomingSyncHookBatchSize` | `SYNC_INCOMING_SYNC_HOOK_BATCH_SIZE` | 2.70 |
 
-Tamanu reads these environment variables from 2.62.
-Each one set by config is a warning on a server at 2.62 or later, or of unknown version, naming the environment variable to set.
+Each one set by config is a warning on a server at the release given or later, or of unknown version, naming the environment variable to set.
 On an older server, which reads only config, it is passed.
+
+## Values the deploy templates still write
+
+These config values have an environment variable home, but the Linux and Kubernetes deploy templates still write them into config, so a server cannot clear them yet:
+
+| Config value | Environment variable | From |
+| --- | --- | --- |
+| `db.name`, `db.username`, `db.password`, `db.host`, `db.port`, `db.pool` | `DATABASE_URL` | 2.60 |
+| `crypto.keyFile` | `CRYPTO_KEY_FILE` | 2.60 |
+| `port` | `PORT` | 2.61 |
+| `serverFacilityId`, `serverFacilityIds` | `TAMANU_FACILITY_IDS` | 2.65 |
+| `sync.enabled` | `SYNC_ENABLED` | 2.70 |
+| `sync.syncApiConnection.host` | `SYNC_API_HOST` | 2.70 |
+| `sync.syncApiConnection.port` | `SYNC_API_PORT` | 2.70 |
+
+Each one set by config is one instance, passed with a note naming the environment variable.
+This records which servers set them until the templates stop, when they join the values above.
+
+## Values no longer read
+
+Current Tamanu releases read none of these: `deviceId`, `db.verbose`, `db.reportSchemas`, `db.reportNoUserError`, `integrations.omniLab` and `patientPortal.portalUrl`.
+Each one set by config is one instance, passed with a note to remove it.
 
 ## Central values with no home yet
 
 These central config values are read from config alone, with no setting, fact or environment variable to move to yet:
-`sync.maxConcurrentSessions`, `sync.maxRecordsPerSnapshotChunk`, `sync.syncSessionTimeoutMs`, `sync.snapshotTransactionTimeoutMs`, `sync.awaitPreparation`, `sync.lookupTable.enabled`, `sync.lookupTable.avoidRepull` and `sync.lookupTable.perModelUpdateTimeoutMs`.
+`sync.maxConcurrentSessions`, `sync.maxRecordsPerSnapshotChunk`, `sync.syncSessionTimeoutMs`, `sync.snapshotTransactionTimeoutMs`, `sync.awaitPreparation`, `sync.lookupTable.enabled`, `sync.lookupTable.avoidRepull`, `sync.lookupTable.perModelUpdateTimeoutMs`, and the Fiji VRS `integrations.fijiVrs.host`, `integrations.fijiVrs.username` and `integrations.fijiVrs.password`.
 
 On a central server, each one set by config to something other than the default Tamanu ships is one instance, passed with a note that there is nothing to do yet.
 One equal to the default reports no instance.
@@ -60,7 +87,7 @@ This records which servers override them, ahead of the values getting a home.
 
 ## Values an upgrade moves into the database
 
-These config values are moved into the database by an upgrade step, first shipped in the release given:
+These config values are moved into the database by an upgrade step, first shipped in the release given, or from that release belong in a setting no upgrade writes, set by hand in the admin panel:
 
 | Config value | Server | Moved into | From |
 | --- | --- | --- | --- |
@@ -75,6 +102,8 @@ These config values are moved into the database by an upgrade step, first shippe
 | `mailgun.apiKey` | central | setting `mail.mailgun.apiKey` | 2.62 |
 | `mail.transport.auth.pass` | central | setting `mail.transportPassword` | 2.62 |
 | `sync.numberConcurrentPullSnapshots` | central | setting `sync.numberConcurrentPullSnapshots` | 2.70 |
+| `integrations.mSupplyMed.password` | facility | setting `integrations.mSupplyMed.password`, set by hand | 2.62 |
+| `patientMerge.updateDependentRecordsForResyncEnabled` | central | setting of the same path, set by hand | 2.62 |
 | `sync.schedule`, `sync.jitterTime`, `sync.timeout`, `sync.backoff`, `sync.dynamicLimiter`, `sync.assertIfPulledRecordsUpdatedAfterPushSnapshot` | facility | facility setting of the same path, by way of central | 2.70 |
 
 A value set by config on the server it applies to is one instance, graded:
@@ -83,7 +112,7 @@ A value set by config on the server it applies to is one instance, graded:
 - passed when the database already holds the value, the config value being unused.
 - passed when the value only arrives from central and the server has not completed a sync since the migration that sends it: the local fact `lastSuccessfulSyncPull` is absent, or was last written before that migration's fact.
 - passed when the value is headed for a setting and every part of it equals the default Tamanu ships, since the migration moves nothing that matches the default.
-- warning when the server has run the release and the database still lacks the value.
+- warning when the server has run the release and the database still lacks the value. For a setting set by hand, the warning names the setting to set in the admin panel.
 - skipped when the server's version is unknown, or its database cannot be reached.
 
 A setting counts as held when any setting row sits at its path or beneath it, whatever its scope.
