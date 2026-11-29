@@ -74,7 +74,7 @@ This records which servers set them until the templates stop, when they join the
 ## Values no longer read
 
 Current Tamanu releases read none of these: `deviceId`, `db.verbose`, `db.reportSchemas`, `db.reportNoUserError`, `integrations.omniLab` and `patientPortal.portalUrl`.
-Each one set by config is one instance, passed with a note to remove it.
+Each one set by config is one instance, passed with a note to remove it once the server runs a current release.
 
 ## Central values with no home yet
 

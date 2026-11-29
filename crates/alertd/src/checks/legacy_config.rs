@@ -405,7 +405,7 @@ fn evaluate(
 			)
 		} else {
 			format!(
-				"{} replaces it, but the deploy templates still write it to config: nothing to do yet",
+				"{} replaces it: nothing to do yet while the deploy templates still write config values like it",
 				key.env
 			)
 		};
@@ -422,7 +422,7 @@ fn evaluate(
 		}
 		instances.push(Instance::pass(path).with_detail(
 			"note",
-			"current Tamanu releases don't read it: remove it from config when convenient",
+			"current Tamanu releases don't read it: remove it from config once the server runs one",
 		));
 	}
 
