@@ -148,7 +148,8 @@ enum Home {
 	Admin(&'static str),
 }
 
-/// A config value an upgrade step moves into the database.
+/// A config value whose home is in the database: moved there by an upgrade
+/// step, or for [`Home::Admin`], set by hand.
 struct Migrated {
 	path: &'static str,
 	home: Home,
@@ -493,7 +494,7 @@ fn evaluate(
 		instances.push(instance);
 	}
 
-	if kind == ApplicationKind::TamanuCentral {
+	if applies(Role::Central, kind) {
 		for &path in CENTRAL_CONFIG_ONLY {
 			let Some(value) = lookup(config, path) else {
 				continue;
