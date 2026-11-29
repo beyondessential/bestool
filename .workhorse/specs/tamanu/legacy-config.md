@@ -81,8 +81,7 @@ Each one set by config is one instance, passed with a note to remove it.
 These central config values are read from config alone, with no setting, fact or environment variable to move to yet:
 `sync.maxConcurrentSessions`, `sync.maxRecordsPerSnapshotChunk`, `sync.syncSessionTimeoutMs`, `sync.snapshotTransactionTimeoutMs`, `sync.awaitPreparation`, `sync.lookupTable.enabled`, `sync.lookupTable.avoidRepull`, `sync.lookupTable.perModelUpdateTimeoutMs`, and the Fiji VRS `integrations.fijiVrs.host`, `integrations.fijiVrs.username` and `integrations.fijiVrs.password`.
 
-On a central server, each one set by config to something other than the default Tamanu ships is one instance, passed with a note that there is nothing to do yet.
-One equal to the default reports no instance.
+On a central server, each one set by config is one instance, passed with a note that there is nothing to do yet, unless it equals the default Tamanu ships, which reports no instance.
 This records which servers override them, ahead of the values getting a home.
 
 ## Values an upgrade moves into the database

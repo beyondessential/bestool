@@ -27,7 +27,7 @@ use crate::subject::ApplicationKind;
 
 const NAME: &str = "legacy_config";
 
-/// A config value whose only other home is an environment variable.
+/// A config value with an environment variable home.
 struct EnvOnly {
 	path: &'static str,
 	env: &'static str,
@@ -471,7 +471,10 @@ fn evaluate(
 			{
 				Instance::pass(key.path).with_detail(
 					"note",
-					"equal to Tamanu's default, so there is nothing to move",
+					match key.home {
+						Home::Admin(_) => "equal to Tamanu's default, so there is nothing to set",
+						_ => "equal to Tamanu's default, so there is nothing to move",
+					},
 				)
 			}
 			Some(_) => match key.home {
@@ -500,7 +503,7 @@ fn evaluate(
 			}
 			instances.push(Instance::pass(path).with_detail(
 				"note",
-				"overrides Tamanu's default from config, its only home for now: nothing to do yet",
+				"set by config, its only home for now: nothing to do yet",
 			));
 		}
 	}
