@@ -99,6 +99,18 @@ const ENV_ONLY: &[EnvOnly] = &[
 /// The first release that reads the environment variables.
 const ENV_SINCE: (u64, u64) = (2, 62);
 
+/// Central config values Tamanu reads from config alone, with no other home yet.
+const CENTRAL_CONFIG_ONLY: &[&str] = &[
+	"sync.maxConcurrentSessions",
+	"sync.maxRecordsPerSnapshotChunk",
+	"sync.syncSessionTimeoutMs",
+	"sync.snapshotTransactionTimeoutMs",
+	"sync.awaitPreparation",
+	"sync.lookupTable.enabled",
+	"sync.lookupTable.avoidRepull",
+	"sync.lookupTable.perModelUpdateTimeoutMs",
+];
+
 /// Where an upgrade step puts a config value.
 #[derive(Clone, Copy)]
 enum Home {
@@ -387,6 +399,21 @@ fn evaluate(
 			),
 		};
 		instances.push(instance);
+	}
+
+	if kind == ApplicationKind::TamanuCentral {
+		for &path in CENTRAL_CONFIG_ONLY {
+			let Some(value) = lookup(config, path) else {
+				continue;
+			};
+			if lookup(defaults, path).is_some_and(|default| covered_by(value, default)) {
+				continue;
+			}
+			instances.push(Instance::pass(path).with_detail(
+				"note",
+				"overrides Tamanu's default from config, its only home for now: nothing to do yet",
+			));
+		}
 	}
 
 	let has_config = config.as_object().is_some_and(|object| !object.is_empty());
@@ -902,6 +929,54 @@ mod tests {
 			status_of(&check, "facilityLateConfigMigratedToSettings"),
 			CheckStatus::Pass
 		));
+	}
+
+	#[test]
+	fn central_config_only_overrides_pass_with_a_note() {
+		let defaults =
+			json!({ "sync": { "maxConcurrentSessions": 4, "lookupTable": { "enabled": true } } });
+		let config = json!({
+			"sync": {
+				"maxConcurrentSessions": 8,
+				"awaitPreparation": true,
+				"lookupTable": { "enabled": true },
+			},
+		});
+		let central = evaluate(
+			&config,
+			&defaults,
+			ApplicationKind::TamanuCentral,
+			Some(&v("2.70.0")),
+			Some(&Recorded::default()),
+		);
+		for path in ["sync.maxConcurrentSessions", "sync.awaitPreparation"] {
+			assert!(
+				matches!(status_of(&central, path), CheckStatus::Pass),
+				"{path}"
+			);
+		}
+		let keys: Vec<_> = central
+			.instances
+			.unwrap()
+			.into_iter()
+			.map(|i| i.key)
+			.collect();
+		assert!(!keys.iter().any(|key| key == "sync.lookupTable.enabled"));
+
+		let facility = evaluate(
+			&config,
+			&defaults,
+			ApplicationKind::TamanuFacility,
+			Some(&v("2.70.0")),
+			Some(&Recorded::default()),
+		);
+		let keys: Vec<_> = facility
+			.instances
+			.unwrap()
+			.into_iter()
+			.map(|i| i.key)
+			.collect();
+		assert!(!keys.iter().any(|key| key == "sync.maxConcurrentSessions"));
 	}
 
 	#[test]

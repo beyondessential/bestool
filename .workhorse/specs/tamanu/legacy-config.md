@@ -49,6 +49,15 @@ Tamanu reads these environment variables from 2.62.
 Each one set by config is a warning on a server at 2.62 or later, or of unknown version, naming the environment variable to set.
 On an older server, which reads only config, it is passed.
 
+## Central values with no home yet
+
+These central config values are read from config alone, with no setting, fact or environment variable to move to yet:
+`sync.maxConcurrentSessions`, `sync.maxRecordsPerSnapshotChunk`, `sync.syncSessionTimeoutMs`, `sync.snapshotTransactionTimeoutMs`, `sync.awaitPreparation`, `sync.lookupTable.enabled`, `sync.lookupTable.avoidRepull` and `sync.lookupTable.perModelUpdateTimeoutMs`.
+
+On a central server, each one set by config to something other than the default Tamanu ships is one instance, passed with a note that there is nothing to do yet.
+One equal to the default reports no instance.
+This records which servers override them, ahead of the values getting a home.
+
 ## Values an upgrade moves into the database
 
 These config values are moved into the database by an upgrade step, first shipped in the release given:
