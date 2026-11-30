@@ -132,8 +132,12 @@ pub enum EnrolError {
 	},
 
 	/// The device key or the HTTP client could not be prepared.
-	#[error("preparing the enrolment: {0}")]
-	Setup(String),
+	#[error("{what}")]
+	Setup {
+		what: &'static str,
+		#[source]
+		source: Box<dyn std::error::Error + Send + Sync>,
+	},
 }
 
 impl EnrolError {
@@ -158,9 +162,9 @@ pub enum TicketError {
 	#[error("the ticket is not an encrypted Canopy enrolment ticket")]
 	NotEncrypted,
 
-	/// Most often a wrong passphrase; the reason carries the decryption error.
+	/// Most often a wrong passphrase.
 	#[error("the ticket could not be decrypted (wrong passphrase?)")]
-	Undecryptable(String),
+	Undecryptable(#[source] Box<dyn std::error::Error + Send + Sync>),
 
 	#[error("the decrypted ticket is not an enrolment ticket")]
 	Malformed(#[source] serde_json::Error),
@@ -284,7 +288,7 @@ async fn decrypt(encrypted: Vec<u8>, passphrase: Passphrase) -> Result<Vec<u8>, 
 		Box::new(passphrase),
 	)
 	.await
-	.map_err(|err| TicketError::Undecryptable(format!("{err:?}")))?;
+	.map_err(|err| TicketError::Undecryptable(err.into()))?;
 	Ok(plaintext)
 }
 
@@ -333,12 +337,18 @@ impl DeviceKey {
 	fn from_secret(secret: SecretKey) -> Result<Self, EnrolError> {
 		let pem = secret
 			.to_pkcs8_pem(LineEnding::LF)
-			.map_err(|err| EnrolError::Setup(format!("encoding the device key: {err}")))?
+			.map_err(|err| EnrolError::Setup {
+				what: "encoding the device key",
+				source: err.into(),
+			})?
 			.to_string();
 		let spki_der = secret
 			.public_key()
 			.to_public_key_der()
-			.map_err(|err| EnrolError::Setup(format!("encoding the device public key: {err}")))?
+			.map_err(|err| EnrolError::Setup {
+				what: "encoding the device public key",
+				source: err.into(),
+			})?
 			.as_bytes()
 			.to_vec();
 		Ok(Self {
@@ -393,8 +403,11 @@ impl Route {
 		}
 
 		debug!("enrolling over public mTLS");
-		let client = build_mtls_http(make_builder, device_key_pem)
-			.map_err(|err| EnrolError::Setup(format!("{err:?}")))?;
+		let client =
+			build_mtls_http(make_builder, device_key_pem).map_err(|err| EnrolError::Setup {
+				what: "building the mTLS client",
+				source: err.into(),
+			})?;
 		Ok(Self {
 			client,
 			base: api_url.clone(),
@@ -641,6 +654,7 @@ mod tests {
 			.err()
 			.unwrap();
 		assert!(matches!(err, TicketError::Undecryptable(_)), "{err:?}");
+		assert!(std::error::Error::source(&err).is_some(), "{err:?}");
 	}
 
 	#[tokio::test]
