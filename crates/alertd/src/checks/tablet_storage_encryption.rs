@@ -1,0 +1,322 @@
+//! Tablets whose storage is not encrypted.
+//!
+//! A tablet reports Android's storage encryption status when it starts a sync,
+//! and central keeps it in the session's debug info. The check reads each
+//! tablet's latest report in the last week and warns where its storage is not
+//! encrypted, telling a tablet that cannot encrypt apart from one that could but
+//! does not. Only `ACTIVE` and `ACTIVE_PER_USER` count as encrypted, the rule the
+//! app itself applies: `ACTIVE_DEFAULT_KEY` is encrypted with a key anyone holds.
+//!
+//! A tablet is one instance keyed by its device id. A tablet that has not
+//! reported a status in the window, such as one on an app too old to send it, is
+//! not reported.
+//!
+//! spec: CHK-TSE
+
+use super::{TamanuCx, query_error_check, row_error_check};
+use crate::Stat;
+use crate::check::{Check, Instance};
+
+const NAME: &str = "tablet_storage_encryption";
+
+const WINDOW_DAYS: i64 = 7;
+
+// A device's facilities are those of the session that carried its latest report,
+// and a facility with no record is named by its id.
+const SQL: &str = "WITH latest AS ( \
+		SELECT DISTINCT ON (parameters->>'deviceId') \
+			parameters->>'deviceId' AS device_id, \
+			debug_info->>'storageEncryption' AS encryption, \
+			CASE WHEN jsonb_typeof(parameters->'facilityIds') = 'array' \
+				THEN parameters->'facilityIds' ELSE '[]'::jsonb END AS facility_ids \
+		FROM sync_sessions \
+		WHERE parameters->>'isMobile' = 'true' \
+			AND parameters->>'deviceId' IS NOT NULL \
+			AND debug_info->>'storageEncryption' IS NOT NULL \
+			AND start_time > now() - ($1::float8 * interval '1 day') \
+		ORDER BY parameters->>'deviceId', start_time DESC \
+	) \
+	SELECT l.device_id, l.encryption, \
+		ARRAY(SELECT COALESCE(f.name, i.id) \
+			FROM jsonb_array_elements_text(l.facility_ids) AS i(id) \
+			LEFT JOIN facilities f ON f.id::text = i.id \
+			ORDER BY 1)::text[] AS facility_names \
+	FROM latest l ORDER BY l.device_id";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Encryption {
+	Encrypted,
+	Unsupported,
+	NotEncrypted,
+}
+
+impl Encryption {
+	fn of(status: &str) -> Self {
+		match status {
+			"ACTIVE" | "ACTIVE_PER_USER" => Self::Encrypted,
+			"UNSUPPORTED" => Self::Unsupported,
+			_ => Self::NotEncrypted,
+		}
+	}
+}
+
+struct Tablet {
+	id: String,
+	status: String,
+	facility_names: Vec<String>,
+}
+
+impl Tablet {
+	fn from_row(row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
+		Ok(Self {
+			id: row.try_get("device_id")?,
+			status: row.try_get("encryption")?,
+			facility_names: row.try_get("facility_names")?,
+		})
+	}
+
+	fn encryption(&self) -> Encryption {
+		Encryption::of(&self.status)
+	}
+
+	fn instance(&self) -> Instance {
+		let instance = match self.encryption() {
+			Encryption::Encrypted => Instance::pass(&self.id),
+			Encryption::Unsupported => {
+				Instance::warning(&self.id, "storage cannot be encrypted on this device")
+			}
+			Encryption::NotEncrypted => Instance::warning(
+				&self.id,
+				format!("storage is not encrypted ({})", self.status),
+			),
+		}
+		.with_detail("status", self.status.clone());
+
+		if self.facility_names.is_empty() {
+			instance
+		} else {
+			instance.with_label(self.facility_names.join(", "))
+		}
+	}
+}
+
+fn report(tablets: &[Tablet]) -> Check {
+	let count = |kind: Encryption| tablets.iter().filter(|t| t.encryption() == kind).count();
+	let unsupported = count(Encryption::Unsupported);
+	let not_encrypted = count(Encryption::NotEncrypted);
+
+	let summary = if tablets.is_empty() {
+		format!("no tablet reported its storage encryption in {WINDOW_DAYS}d")
+	} else if unsupported + not_encrypted == 0 {
+		format!("all {} tablet(s) encrypted", tablets.len())
+	} else {
+		format!(
+			"{unsupported} tablet(s) cannot encrypt, {not_encrypted} not encrypted, of {}",
+			tablets.len()
+		)
+	};
+
+	Check::instanced(
+		NAME,
+		summary,
+		tablets.iter().map(Tablet::instance).collect(),
+	)
+	.with_detail("window_days", WINDOW_DAYS)
+	.with_detail("unsupported", unsupported)
+	.with_detail("not_encrypted", not_encrypted)
+	.with_stat(
+		Stat::gauge("unsupported", unsupported as f64)
+			.help("Tablets whose storage cannot be encrypted"),
+	)
+	.with_stat(
+		Stat::gauge("not_encrypted", not_encrypted as f64)
+			.help("Tablets that can encrypt their storage but have not"),
+	)
+}
+
+pub async fn run(ctx: TamanuCx) -> Check {
+	let Some(client) = ctx.db().await else {
+		return Check::skip(NAME, "no DB connection", "db unavailable");
+	};
+
+	let window_days = WINDOW_DAYS as f64;
+	let rows = match client.query(SQL, &[&window_days]).await {
+		Ok(rows) => rows,
+		Err(err) => {
+			if let Some(db) = err.as_db_error()
+				&& db.code() == &tokio_postgres::error::SqlState::UNDEFINED_TABLE
+			{
+				return Check::skip(NAME, "sync_sessions table not present", "table absent");
+			}
+			return query_error_check(NAME, &err);
+		}
+	};
+
+	let tablets = match rows
+		.iter()
+		.map(Tablet::from_row)
+		.collect::<Result<Vec<_>, _>>()
+	{
+		Ok(tablets) => tablets,
+		Err(err) => return row_error_check(NAME, &err),
+	};
+
+	report(&tablets)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::{Tablet, report};
+	use crate::check::CheckStatus;
+	use crate::checks::test_support::{central_ctx, facility_ctx};
+
+	fn tablet(id: &str, status: &str) -> Tablet {
+		Tablet {
+			id: id.into(),
+			status: status.into(),
+			facility_names: vec!["Apia".into()],
+		}
+	}
+
+	#[test]
+	fn encrypted_tablets_pass_and_the_rest_warn() {
+		let check = report(&[
+			tablet("a", "ACTIVE"),
+			tablet("b", "ACTIVE_PER_USER"),
+			tablet("c", "UNSUPPORTED"),
+			tablet("d", "INACTIVE"),
+			tablet("e", "ACTIVE_DEFAULT_KEY"),
+			tablet("f", "UNKNOWN"),
+		]);
+		let instances = check.instances.as_ref().expect("instanced");
+		let status = |key: &str| &instances.iter().find(|i| i.key == key).unwrap().status;
+
+		assert!(matches!(status("a"), CheckStatus::Pass));
+		assert!(matches!(status("b"), CheckStatus::Pass));
+		assert!(
+			matches!(status("c"), CheckStatus::Warning(r) if r.contains("cannot be encrypted"))
+		);
+		assert!(matches!(status("d"), CheckStatus::Warning(r) if r.contains("INACTIVE")));
+		assert!(matches!(status("e"), CheckStatus::Warning(_)));
+		assert!(matches!(status("f"), CheckStatus::Warning(_)));
+		assert!(matches!(check.status, CheckStatus::Warning(_)));
+	}
+
+	#[test]
+	fn counts_tablets_that_cannot_encrypt_apart_from_those_that_do_not() {
+		let check = report(&[
+			tablet("a", "ACTIVE"),
+			tablet("b", "UNSUPPORTED"),
+			tablet("c", "INACTIVE"),
+			tablet("d", "INACTIVE"),
+		]);
+		assert_eq!(
+			check.summary,
+			"1 tablet(s) cannot encrypt, 2 not encrypted, of 4"
+		);
+		assert_eq!(check.details["unsupported"], 1);
+		assert_eq!(check.details["not_encrypted"], 2);
+	}
+
+	#[test]
+	fn all_encrypted_passes() {
+		let check = report(&[tablet("a", "ACTIVE")]);
+		assert!(matches!(check.status, CheckStatus::Pass));
+		assert_eq!(check.summary, "all 1 tablet(s) encrypted");
+	}
+
+	#[test]
+	fn no_report_passes_with_no_instances() {
+		let check = report(&[]);
+		assert!(matches!(check.status, CheckStatus::Pass));
+		assert_eq!(check.instances.as_ref().map(Vec::len), Some(0));
+	}
+
+	#[test]
+	fn an_instance_carries_its_label_and_status() {
+		let check = report(&[tablet("a", "INACTIVE")]);
+		let a = &check.instances.as_ref().unwrap()[0];
+		assert_eq!(a.label.as_deref(), Some("Apia"));
+		assert_eq!(a.detail["status"], "INACTIVE");
+	}
+
+	#[tokio::test]
+	async fn the_query_prepares_against_the_schema() {
+		let Some(ctx) = central_ctx().await else {
+			return;
+		};
+		let client = ctx.db().await.expect("central connection");
+		client.prepare(super::SQL).await.expect("prepare");
+	}
+
+	// Temp tables shadow the real ones for this connection only.
+	#[tokio::test]
+	async fn reads_each_tablets_latest_report_inside_the_window() {
+		let Some(ctx) = central_ctx().await else {
+			return;
+		};
+		let client = ctx.db().await.expect("central connection");
+		client
+			.batch_execute(
+				"CREATE TEMP TABLE facilities (id text, name text); \
+				INSERT INTO facilities VALUES ('f1', 'Apia'); \
+				CREATE TEMP TABLE sync_sessions (start_time timestamptz, \
+					debug_info json, parameters jsonb); \
+				INSERT INTO sync_sessions VALUES \
+				(now() - '2 days'::interval, '{\"storageEncryption\":\"INACTIVE\"}', \
+					'{\"deviceId\":\"A\",\"isMobile\":\"true\",\"facilityIds\":[\"f1\"]}'), \
+				(now() - '1 day'::interval, '{\"storageEncryption\":\"ACTIVE\"}', \
+					'{\"deviceId\":\"A\",\"isMobile\":\"true\",\"facilityIds\":[\"f1\"]}'), \
+				(now() - '1 hour'::interval, '{}', \
+					'{\"deviceId\":\"A\",\"isMobile\":\"true\",\"facilityIds\":[\"f1\"]}'), \
+				(now() - '10 days'::interval, '{\"storageEncryption\":\"UNSUPPORTED\"}', \
+					'{\"deviceId\":\"B\",\"isMobile\":\"true\"}'), \
+				(now() - '3 hours'::interval, '{\"storageEncryption\":\"UNSUPPORTED\"}', \
+					'{\"deviceId\":\"C\",\"isMobile\":\"true\",\"facilityIds\":[\"gone\"]}'), \
+				(now() - '3 hours'::interval, '{\"storageEncryption\":\"INACTIVE\"}', \
+					'{\"deviceId\":\"S\",\"facilityIds\":[\"f1\"]}')",
+			)
+			.await
+			.expect("seed");
+
+		let window_days = super::WINDOW_DAYS as f64;
+		let rows = client
+			.query(super::SQL, &[&window_days])
+			.await
+			.expect("query");
+		let tablets: Vec<Tablet> = rows.iter().map(|r| Tablet::from_row(r).unwrap()).collect();
+
+		assert_eq!(
+			tablets.len(),
+			2,
+			"B reported outside the window, S is not a tablet"
+		);
+		assert_eq!(tablets[0].id, "A");
+		assert_eq!(
+			tablets[0].status, "ACTIVE",
+			"the latest report, skipping one without it"
+		);
+		assert_eq!(tablets[0].facility_names, vec!["Apia"]);
+		assert_eq!(tablets[1].id, "C");
+		assert_eq!(tablets[1].facility_names, vec!["gone"]);
+	}
+
+	#[tokio::test]
+	async fn runs_against_central() {
+		let Some(ctx) = central_ctx().await else {
+			return;
+		};
+		let check = super::run(ctx).await;
+		assert_eq!(check.name, "tablet_storage_encryption");
+		assert!(matches!(
+			check.status,
+			CheckStatus::Pass | CheckStatus::Warning(_)
+		));
+	}
+
+	#[tokio::test]
+	async fn skips_without_a_database() {
+		let check = super::run(facility_ctx()).await;
+		assert!(check.status.is_skip());
+	}
+}

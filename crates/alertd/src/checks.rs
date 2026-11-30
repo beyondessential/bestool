@@ -72,6 +72,7 @@ pub mod sync_session_errors;
 pub mod sync_sessions;
 pub mod sync_snapshot_tables;
 pub mod sync_tablet_failures;
+pub mod tablet_storage_encryption;
 pub mod tailscale;
 pub mod tailscale_config;
 pub mod tamanu_http;
@@ -757,6 +758,11 @@ pub fn all() -> Vec<CheckEntry> {
 		entry!("sync_lookup", sync_lookup::run, central),
 		entry!("sync_restart_loop", sync_restart_loop::run, central),
 		entry!("sync_tablet_failures", sync_tablet_failures::run, central),
+		entry!(
+			"tablet_storage_encryption",
+			tablet_storage_encryption::run,
+			central
+		),
 		entry!(
 			"fhir_service_requests_unresolved",
 			fhir_service_requests_unresolved::run,
