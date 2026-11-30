@@ -104,7 +104,21 @@ Linux and Windows hosts keep the existing `postgresql` method (volume snapshot o
 - Base backups keep kopia's dedup, which barman-cloud cannot offer: every barman-cloud base backup is a full upload.
 - With WAL covering the gaps, base backups can run less often without widening the RPO (see the base backup interval below).
 - The shared format is the WAL archive and the restore tooling, not the base backups. A host restore is a kopia base plus barman-layout WAL; a CNPG restore is a barman tar base plus barman-layout WAL; both replay WAL through the same fetcher and the same recovery configuration.
-- Premise to verify before building: postgres performs archive recovery correctly from an atomic volume snapshot (btrfs, thin-LVM or VSS) that carries no `backup_label`, replaying from the snapshot's checkpoint through the archive to a target time. The `pg_basebackup` fallback writes a `backup_label` and is already a valid PITR base.
+- The `pg_basebackup` fallback writes a `backup_label` and is already a valid PITR base. Snapshot bases carry none, and the spike below shows they are valid PITR bases as they stand.
+
+#### Spike: PITR from a snapshot without `backup_label`
+
+Verified on postgres 12, 13, 14, 15, 16, 17 and 18, with real btrfs snapshots taken while writers were committing, a small `shared_buffers` so that pages changed after the last checkpoint were on disk in the snapshot, and the WAL archived by `archive_command`. Each restore's table fingerprint was compared with one recorded on the primary at the target time, and amcheck run over the result.
+
+- **Restores to a time after the snapshot, and to the end of the archive, matched the primary exactly** with clean amcheck, using only `recovery.signal`, `restore_command` and a target. No `backup_label` is needed.
+- **A target before the snapshot is refused** with `requested recovery stop point is before consistent recovery point`, not restored inconsistently. Postgres replays the snapshot's own `pg_wal` before it counts the cluster as consistent, so consistency lands at the end of the WAL the snapshot holds, and then carries on from the archive.
+- **Wrapping the snapshot in `pg_backup_start`/`pg_backup_stop` changed nothing** except adding a label to manage. A label put into a restore that has no archive fails with `WAL ends before end of online backup`. Snapshots therefore stay unwrapped.
+
+What this asks of the design:
+
+- The WAL has to be inside the same atomic snapshot as the data, which BAK already requires of the snapshot capture.
+- A restore to a time picks the newest base backup taken before that time; there is no earlier consistent point inside a snapshot to stop at. bestool turns postgres's refusal into a message naming the snapshot's time.
+- VSS was not exercised; the recovery logic is postgres's own and the same on Windows, and the VSS end-to-end CI job confirms it there.
 
 ### Native implementation of the barman layout
 
@@ -140,6 +154,13 @@ Postgres's `archive_command` invokes bestool with the segment path, which hands 
 - A segment counts as archived only once it is offsite, so postgres retains WAL until then and `pg_stat_archiver` tells the truth; alertd alerts on archive failures.
 - When the daemon is unreachable, the command falls back to uploading the segment itself with per-invocation credentials, so a stopped daemon delays nothing beyond credential cost.
 - The daemon never depends on postgres to start; postgres depends on the daemon only for archiving, which degrades to the fallback rather than blocking.
+
+### `archive_timeout`: per definition, defaulting to five minutes
+
+A backup definition sets `archive_timeout`, and bestool supplies a five-minute default where it doesn't, matching CNPG's default.
+
+- It bounds the RPO on a quiet server: postgres switches to a new segment once this long has passed since the last switch, if anything was written in between. A busy server fills segments faster than that and is unaffected.
+- An idle server writes no WAL and so switches nothing; each forced switch on a lightly loaded server archives a mostly empty 16 MiB segment, which compresses to almost nothing.
 
 ### Windows hosts
 
@@ -209,7 +230,6 @@ The cheaper alternative is to keep the Barman Cloud Plugin as it is and have Can
 
 ## Open design questions
 
-- `archive_timeout` value (sets the RPO on quiet servers) and whether bestool sets it or the definition does.
 - Where the WAL archive sits in the group bucket next to the kopia repository (kopia's objects are at the bucket root), and how it is keyed per server and cluster.
 - WAL retention: devices cannot delete, so Canopy maintenance prunes WAL older than the recovery window, keeping whatever the oldest in-window base backup needs.
 - How Canopy represents a continuous archive: staleness of the newest WAL, recoverable window, gaps.
