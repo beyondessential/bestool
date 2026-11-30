@@ -12,7 +12,6 @@ exclude.workspace = true
 workspace = true
 
 [features]
-device-key = ["dep:p256"]
 seedling = ["dep:seedling-protocol", "dep:quinn", "dep:rustls"]
 canopy-registration = ["dep:bestool-canopy"]
 
@@ -30,7 +29,6 @@ leon = "3.0.1"
 leon-macros = "1.0.2"
 miette = { workspace = true }
 node-semver = "2.2.0"
-p256 = { version = "0.14.0", features = ["pkcs8", "pem"], optional = true }
 percent-encoding = "2.3.1"
 regex = "1.11.2"
 quinn = { version = "0.11.11", optional = true }

@@ -807,7 +807,7 @@ pub fn device_identity(device_key_pem: &str) -> Result<reqwest::Identity> {
 		.wrap_err("building reqwest TLS identity")
 }
 
-fn build_mtls_http(
+pub(crate) fn build_mtls_http(
 	make_builder: &ClientBuilderFactory,
 	device_key_pem: &str,
 ) -> Result<reqwest::Client> {

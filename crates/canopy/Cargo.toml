@@ -30,15 +30,18 @@ http = "1.4.2"
 jiff = { version = "0.2.28", features = ["serde"] }
 machine-uid = "0.6.0"
 miette = { workspace = true }
+p256 = { version = "0.14.0", features = ["pkcs8", "pem"] }
 rcgen = { workspace = true }
 reqwest = { workspace = true }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
 sha2 = "0.11.0"
 sysinfo = { workspace = true }
+thiserror = { workspace = true }
 time = "0.3"
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }
+url = "2.5.9"
 uuid = { version = "1.23.2", features = ["serde"] }
 x509-parser = "0.18.1"
 

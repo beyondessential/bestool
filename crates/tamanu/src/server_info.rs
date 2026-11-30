@@ -311,30 +311,6 @@ fn write_machine_id_file(path: &Path, id: &str) -> std::io::Result<()> {
 	std::fs::rename(&tmp, path)
 }
 
-/// Generate a fresh P-256 device key as a PKCS#8 PEM.
-///
-/// `canopy register` calls this to mint the machine's mTLS identity when it
-/// has none yet; the key is then kept inside the encrypted canopy registration
-/// rather than written to a standalone file. Safe in the operator-first flow:
-/// the operator creates the server record in canopy first, and register
-/// publishes the public key over mTLS, so a freshly minted key is bound rather
-/// than stranded.
-#[cfg(feature = "device-key")]
-pub fn generate_device_key_pem() -> Result<String> {
-	use miette::miette;
-	use p256::{
-		SecretKey,
-		elliptic_curve::Generate as _,
-		pkcs8::{EncodePrivateKey as _, LineEnding},
-	};
-
-	let key = SecretKey::generate();
-	let pem = key
-		.to_pkcs8_pem(LineEnding::LF)
-		.map_err(|e| miette!("failed to encode generated deviceKey: {e}"))?;
-	Ok(pem.to_string())
-}
-
 /// Load this host's canopy registration.
 ///
 /// The registration is the source of truth for the device key and server id;
@@ -933,33 +909,5 @@ mod tests {
 			let mode = std::fs::metadata(&path).unwrap().permissions().mode();
 			assert_eq!(mode & 0o777, 0o644);
 		}
-	}
-
-	#[cfg(feature = "device-key")]
-	#[test]
-	fn generate_device_key_pem_produces_valid_pkcs8() {
-		use p256::{SecretKey, pkcs8::DecodePrivateKey as _};
-
-		let pem = generate_device_key_pem().unwrap();
-		assert!(pem.starts_with("-----BEGIN PRIVATE KEY-----"));
-		assert!(pem.trim_end().ends_with("-----END PRIVATE KEY-----"));
-		SecretKey::from_pkcs8_pem(&pem).expect("generated PEM must parse as P-256 PKCS8");
-	}
-
-	#[cfg(feature = "device-key")]
-	#[test]
-	fn generate_device_key_pem_is_non_deterministic() {
-		let a = generate_device_key_pem().unwrap();
-		let b = generate_device_key_pem().unwrap();
-		assert_ne!(a, b);
-	}
-
-	#[cfg(feature = "device-key")]
-	#[test]
-	fn generate_device_key_pem_parses_as_p256() {
-		use p256::{SecretKey, pkcs8::DecodePrivateKey as _};
-
-		let pem = generate_device_key_pem().unwrap();
-		SecretKey::from_pkcs8_pem(&pem).expect("returned PEM must parse as P-256 PKCS8");
 	}
 }

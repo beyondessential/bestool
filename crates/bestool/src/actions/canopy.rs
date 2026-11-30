@@ -1,7 +1,7 @@
 #[cfg(any(feature = "canopy-register", feature = "canopy-import"))]
 use std::io::Read as _;
 
-#[cfg(any(feature = "canopy-register", feature = "canopy-import"))]
+#[cfg(feature = "canopy-import")]
 use base64::{
 	Engine as _,
 	engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -201,7 +201,7 @@ fn read_stdin(what: &str) -> Result<String> {
 
 /// Base64-decode input, accepting every variant Canopy's lenient encoder might
 /// produce (standard / no-pad / url-safe / url-safe-no-pad).
-#[cfg(any(feature = "canopy-register", feature = "canopy-import"))]
+#[cfg(feature = "canopy-import")]
 fn decode_base64(input: &str) -> Result<Vec<u8>> {
 	for engine in [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD] {
 		if let Ok(bytes) = engine.decode(input) {
@@ -318,6 +318,7 @@ async fn resolve_database_url() -> Result<String, String> {
 mod tests {
 	use super::*;
 
+	#[cfg(feature = "canopy-import")]
 	#[test]
 	fn decode_base64_accepts_all_variants() {
 		let raw = b"\x00\xff\x10hello world?!";
@@ -331,6 +332,7 @@ mod tests {
 		}
 	}
 
+	#[cfg(feature = "canopy-import")]
 	#[test]
 	fn decode_base64_rejects_garbage() {
 		assert!(decode_base64("not valid base64 !!!! \u{00a0}").is_err());

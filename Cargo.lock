@@ -609,7 +609,6 @@ dependencies = [
 name = "bestool"
 version = "2.5.23"
 dependencies = [
- "age",
  "algae-cli",
  "axum",
  "base64 0.23.1",
@@ -656,7 +655,6 @@ dependencies = [
  "node-semver",
  "notify",
  "owo-colors 4.4.0",
- "p256 0.14.0",
  "percent-encoding",
  "privilege",
  "quick-xml 0.41.0",
@@ -750,6 +748,7 @@ dependencies = [
  "jiff",
  "machine-uid",
  "miette",
+ "p256 0.14.0",
  "rcgen",
  "reqwest",
  "serde",
@@ -757,9 +756,11 @@ dependencies = [
  "sha2 0.11.1",
  "sysinfo",
  "tempfile",
+ "thiserror 2.0.21",
  "time",
  "tokio",
  "tracing",
+ "url",
  "uuid",
  "x509-parser",
 ]
@@ -887,7 +888,6 @@ dependencies = [
  "leon-macros",
  "miette",
  "node-semver",
- "p256 0.14.0",
  "percent-encoding",
  "quinn",
  "regex",
