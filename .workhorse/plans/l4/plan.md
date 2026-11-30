@@ -1,6 +1,6 @@
 # Barman-style live postgres backups through Canopy
 
-Exploration card: how Linux hosts could get continuous, point-in-time-recoverable postgres backups using barman's model, how that fits Canopy, whether CNPG's barman backups can be brought under Canopy, and whether bestool can restore a CNPG backup onto a plain Linux install.
+Exploration card: how Linux and Windows hosts could get continuous, point-in-time-recoverable postgres backups using barman's model, how that fits Canopy, whether CNPG's barman backups can be brought under Canopy, and whether bestool can restore a CNPG backup onto a plain Linux install.
 
 Bringing CNPG's backups under Canopy, and restoring CNPG backups onto Linux hosts, are set aside from this card and tracked on card M4; the analysis is kept below for it.
 
@@ -31,13 +31,14 @@ Bringing CNPG's backups under Canopy, and restoring CNPG backups onto Linux host
 | SigV4 | AWS Signature Version 4, how S3 requests are signed |
 | STS | AWS Security Token Service, which issues short-lived credentials |
 | TLS | Transport Layer Security |
+| VSS | Volume Shadow Copy Service, Windows's volume snapshot mechanism |
 | WAL | write-ahead log: postgres's journal of every change, written in 16 MiB segment files; archiving them is what makes PITR possible |
 
 ## What exists today
 
-### bestool on Linux hosts (BAK)
+### bestool on Linux and Windows hosts (BAK)
 
-- The `postgresql` method takes a crash-consistent volume snapshot (btrfs, thin-LVM) or falls back to `pg_basebackup --wal-method=stream`, then kopia uploads the cluster directory.
+- The `postgresql` method takes a crash-consistent volume snapshot (btrfs or thin-LVM on Linux, VSS on Windows) or falls back to `pg_basebackup --wal-method=stream`, then kopia uploads the cluster directory.
 - No `backup_label` is written; a restore is plain crash recovery.
 - kopia deduplicates the upload, but every changed 1 GiB segment file is read and rechunked in full on every run, and the recovery point is the last scheduled run (daily or whatever interval Canopy holds).
 - There is no WAL archiving, so no point-in-time recovery and no RPO below the backup interval.
@@ -98,12 +99,12 @@ All three: point-in-time recovery with a short RPO, base backups that stay dedup
 
 ### Hybrid: kopia base backups, barman-layout WAL archive
 
-Linux hosts keep the existing `postgresql` method (volume snapshot or base backup, uploaded by kopia) as their base backups, and gain continuous WAL archiving written in barman's `wals/` layout beside the kopia repository.
+Linux and Windows hosts keep the existing `postgresql` method (volume snapshot or base backup, uploaded by kopia) as their base backups, and gain continuous WAL archiving written in barman's `wals/` layout beside the kopia repository.
 
 - Base backups keep kopia's dedup, which barman-cloud cannot offer: every barman-cloud base backup is a full upload.
 - With WAL covering the gaps, base backups can run less often without widening the RPO (see the base backup interval below).
-- The shared format is the WAL archive and the restore tooling, not the base backups. A Linux restore is a kopia base plus barman-layout WAL; a CNPG restore is a barman tar base plus barman-layout WAL; both replay WAL through the same fetcher and the same recovery configuration.
-- Premise to verify before building: postgres performs archive recovery correctly from an atomic volume snapshot that carries no `backup_label`, replaying from the snapshot's checkpoint through the archive to a target time. The `pg_basebackup` fallback writes a `backup_label` and is already a valid PITR base.
+- The shared format is the WAL archive and the restore tooling, not the base backups. A host restore is a kopia base plus barman-layout WAL; a CNPG restore is a barman tar base plus barman-layout WAL; both replay WAL through the same fetcher and the same recovery configuration.
+- Premise to verify before building: postgres performs archive recovery correctly from an atomic volume snapshot (btrfs, thin-LVM or VSS) that carries no `backup_label`, replaying from the snapshot's checkpoint through the archive to a target time. The `pg_basebackup` fallback writes a `backup_label` and is already a valid PITR base.
 
 ### Native implementation of the barman layout
 
@@ -134,11 +135,21 @@ Canopy controls the cadence, so it narrows the week-old fallback itself. When a 
 
 ### WAL transport: `archive_command` hands off to the daemon
 
-Postgres's `archive_command` invokes bestool with the segment path, which hands it to the alertd daemon over its control socket; the daemon holds Canopy credentials and uploads it.
+Postgres's `archive_command` invokes bestool with the segment path, which hands it to the alertd daemon through its loopback HTTP API, which already runs on both platforms; the daemon holds Canopy credentials and uploads it.
 
 - A segment counts as archived only once it is offsite, so postgres retains WAL until then and `pg_stat_archiver` tells the truth; alertd alerts on archive failures.
 - When the daemon is unreachable, the command falls back to uploading the segment itself with per-invocation credentials, so a stopped daemon delays nothing beyond credential cost.
 - The daemon never depends on postgres to start; postgres depends on the daemon only for archiving, which degrades to the fallback rather than blocking.
+
+### Windows hosts
+
+The design carries over to Windows unchanged. The barman tools themselves don't: EDB supports barman only on Linux and Unix, and barman-cloud would need Python 3.12+ and its dependencies on every host, which the native implementation avoids anyway.
+
+- **Base backups** are the existing VSS method: a crash-consistent shadow copy uploaded by kopia, with no `backup_label`, so the snapshot-recovery premise above is verified on VSS as well as btrfs and thin-LVM. On the EDB layout the snapshot carries the server's binaries too.
+- **Restore** is the existing in-place VSS restore, plus `recovery.signal` and a `restore_command` that fetches WAL through bestool.
+- **Commands run through `cmd.exe`.** `archive_command` and `restore_command` quote the bestool path (often under `Program Files`) and `%p` the `cmd.exe` way, and bestool writes them rather than leaving the quoting to whoever configures the host.
+- **The postgres service account** (NETWORK SERVICE on many EDB installs) runs the commands, so it needs to execute bestool and reach the daemon on loopback. For the direct-upload fallback it also needs read access to the Canopy credentials, granted by an ACL rather than a Unix file mode.
+- **Testing:** archiving and PITR join the existing VSS end-to-end CI job on a real Windows host.
 
 ### Exporting a backup as a dump, Canopy-side through pgro
 
@@ -154,13 +165,13 @@ Backups are physical (volume snapshots, base backups, WAL), so none is directly 
 
 Out of scope for this card and left open, to be decided on card M4 once Canopy has a way to identify Kubernetes-hosted servers.
 
-A plugin implementing the same CNPG-I services could write the Linux hosts' format instead: kopia base backups plus a barman-layout WAL archive, with credentials issued by Canopy.
+A plugin implementing the same CNPG-I services could write the hosts' format instead: kopia base backups plus a barman-layout WAL archive, with credentials issued by Canopy.
 
 What it would give:
 
-- **WAL archiving** that matches the Linux design: CNPG's `archive_command` already hands each segment to a sidecar over a socket, which is the shape chosen for Linux hosts.
+- **WAL archiving** that matches the host design: CNPG's `archive_command` already hands each segment to a sidecar over a socket, which is the shape chosen for hosts.
 - **Base backups with dedup.** `Backup` would run `pg_backup_start`, snapshot PGDATA with kopia (adding `backup_label` and `tablespace_map`), then `pg_backup_stop`. This is a standard online backup made valid by its label plus WAL, and kopia's dedup replaces barman-cloud's nightly full upload.
-- **One restore path.** Base backups from CNPG and from Linux hosts would be the same kopia snapshot plus barman-layout WAL. pgro exports, the restore job hook and bestool would all restore the same way.
+- **One restore path.** Base backups from CNPG and from hosts would be the same kopia snapshot plus barman-layout WAL. pgro exports, the restore job hook and bestool would all restore the same way.
 - **CNPG-to-Linux restore** reduces to the ordinary bestool restore plus the CNPG config rewrite and ownership fixes listed under the known hazards.
 - **Retention** moves from the sidecar to Canopy maintenance, which fits Canopy's rule that writers never delete.
 
@@ -195,3 +206,4 @@ The cheaper alternative is to keep the Barman Cloud Plugin as it is and have Can
   - Whether the globals include role password hashes or are dumped with them stripped.
   - Packaging: one archive object, or a prefix of objects with a manifest.
   - Who may request an export, and whether it rides the existing 24-hour restore window or has its own gate.
+  - How a Windows backup is exported. pgro's containers are Linux, and postgres doesn't support moving a data directory between operating systems: Windows locale names (`English_United States.1252`) don't exist on Linux, and indexes built under Windows collation may not match. Options are a Windows runner, or rewriting locales and reindexing in the Linux container.
