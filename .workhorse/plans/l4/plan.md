@@ -161,6 +161,20 @@ Backups are physical (volume snapshots, base backups, WAL), so none is directly 
 - The export holds every database in the cluster: the globals (roles, tablespaces) as SQL, plus one custom-format dump per database, so a single database can be restored selectively with `pg_restore`.
 - Reading barman-layout objects (WAL for PITR, CNPG base backups) is needed by both bestool and pgro, so that code lives in a crate both depend on, as the Canopy client already does.
 
+### Continuous standby restores in pgro
+
+Once the WAL archive exists, pgro can keep a restore current instead of restoring from scratch each time. It restores the latest base backup into a PVC and starts postgres as a log-shipping standby: `standby.signal`, `hot_standby = on`, and a `restore_command` that fetches from the archive through the shared barman-layout reader. Postgres replays each segment and retries until the next one arrives, so the standby follows the archive indefinitely.
+
+- **Fast restores.** Bringing a server back is `pg_promote()` on the standby rather than a base backup download plus up to a week of replay, which offsets the weekly base backup's replay cost.
+- **Continuous archive verification.** The standby is a restore that never stops: a missing or corrupt segment stalls it within minutes rather than surfacing at restore time. Canopy alerts on a standby that falls behind the archive.
+- **Current exports.** An export as of now runs `pg_dump` on the hot standby, with replay paused by `pg_wal_replay_pause()` for the dump's duration so replay neither conflicts with it nor cancels it. An export to a past time still restores afresh.
+- **Opt-in per server.** Each standby is a running postgres plus a PVC the size of the database, so it runs for the servers that warrant it, not the whole fleet.
+- **Rebuilds** come from the next base backup, which the stalled-archive backstop takes promptly after:
+  - a gap in the archive, which stalls replay
+  - a major version upgrade of the source
+  - the source being restored to an earlier point, since the standby is already past the new timeline's branch point
+- **Timeline changes** without a rewind, such as a promotion, are followed with `recovery_target_timeline = 'latest'`, as long as timeline `.history` files are archived alongside the segments.
+
 ## Set aside: a Canopy CNPG-I plugin in place of the Barman Cloud Plugin
 
 Out of scope for this card and left open, to be decided on card M4 once Canopy has a way to identify Kubernetes-hosted servers.
@@ -199,6 +213,7 @@ The cheaper alternative is to keep the Barman Cloud Plugin as it is and have Can
 - Where the WAL archive sits in the group bucket next to the kopia repository (kopia's objects are at the bucket root), and how it is keyed per server and cluster.
 - WAL retention: devices cannot delete, so Canopy maintenance prunes WAL older than the recovery window, keeping whatever the oldest in-window base backup needs.
 - How Canopy represents a continuous archive: staleness of the newest WAL, recoverable window, gaps.
+- Standby credentials: a standby needs standing read access to its source's archive and base backups, which the 24-hour restore window doesn't give. That means a grant of its own in Canopy, and a way to choose which servers get a standby.
 - Exports:
   - Where the dump is written: an exports prefix in the group bucket, or a separate exports bucket. Either way it needs write access pgro's read-only restore credentials don't grant, and an expiry lifecycle.
   - How the operator gets it: an expiring presigned download link from Canopy, with every request and download in the audit log.
