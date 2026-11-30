@@ -427,10 +427,19 @@ struct Problem {
 	detail: Option<String>,
 }
 
+/// A body that is not problem details, or names neither a title nor a
+/// detail, is carried as the detail, so a refusal never loses its reason.
 fn rejection(step: Step, status: http::StatusCode, body: &[u8]) -> Refusal {
 	let (title, detail) = match serde_json::from_slice::<Problem>(body) {
-		Ok(problem) => (problem.title, problem.detail),
-		Err(_) => {
+		Ok(Problem {
+			title: title @ Some(_),
+			detail,
+		})
+		| Ok(Problem {
+			title,
+			detail: detail @ Some(_),
+		}) => (title, detail),
+		_ => {
 			let text = String::from_utf8_lossy(body).trim().to_owned();
 			(None, (!text.is_empty()).then_some(text))
 		}
@@ -888,6 +897,32 @@ mod tests {
 				status: http::StatusCode::CONFLICT,
 				title: None,
 				detail: Some("already claimed".into()),
+			}
+		);
+	}
+
+	#[tokio::test]
+	async fn a_refusal_with_json_that_is_not_problem_details_carries_the_body() {
+		let body = r#"{"error":"token already used"}"#;
+		let (base, _server) = serve_each(vec![respond("403 Forbidden", body)]);
+		let err = handshake(
+			&route(&base, true),
+			&ticket(),
+			DeviceKey::generate().unwrap(),
+		)
+		.await
+		.err()
+		.unwrap();
+		let EnrolError::Refused(refusal) = err else {
+			panic!("expected a refusal, got {err:?}");
+		};
+		assert_eq!(
+			refusal,
+			Refusal::Rejected {
+				step: Step::Begin,
+				status: http::StatusCode::FORBIDDEN,
+				title: None,
+				detail: Some(body.into()),
 			}
 		);
 	}
