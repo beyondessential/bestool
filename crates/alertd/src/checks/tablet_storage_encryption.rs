@@ -130,7 +130,7 @@ fn report(tablets: &[Tablet]) -> Check {
 	)
 	.with_stat(
 		Stat::gauge("not_encrypted", not_encrypted as f64)
-			.help("Tablets that can encrypt their storage but have not"),
+			.help("Tablets whose storage is not encrypted, other than those that cannot encrypt"),
 	)
 }
 
