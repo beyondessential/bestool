@@ -129,11 +129,14 @@ bestool reads and writes the barman object layout itself rather than driving the
 - S3 requests are signed with the SigV4 signer bestool already carries for the kopia re-signing proxy, so no AWS SDK is added.
 - Format drift is guarded by tests against fixtures produced by real barman-cloud.
 
-### WAL archive placement: `barman/` in the group bucket
+### WAL archive placement: `barman/<server id>/<system identifier>` in the group bucket
 
-The archive is barman's layout for WAL only, with barman's destination as `s3://<group bucket>/barman/<Canopy server id>` and its server name as the backup definition's name. Segments land at `barman/<server id>/<definition>/wals/<timeline + high segment>/<segment>.gz`, which barman-cloud and CNPG read and write as their own. Base backups stay in kopia, so only the WAL is barman-compatible.
+The archive is barman's layout for WAL only, with barman's destination as `s3://<group bucket>/barman/<Canopy server id>` and its server name as the cluster's postgres system identifier. Segments land at `barman/<server id>/<system identifier>/wals/<timeline + high segment>/<segment>.gz`, which barman-cloud and CNPG read and write as their own. Base backups stay in kopia, so only the WAL is barman-compatible.
 
-- Definitions are already unique per server, so the key needs nothing new, and Canopy's session policy stays a plain prefix.
+- The archive belongs to the cluster, not the definition: a cluster has one `archive_command`. The system identifier is set when a cluster is initialised, stamped in every WAL page, and kept across physical restores, replicas and promotions, so a restored or promoted cluster carries on in the same archive on a new timeline, and renaming or moving the definition changes nothing.
+- A freshly initialised cluster starts again at segment `000000010000000000000001`. Keyed by anything that outlives the cluster, a rebuilt cluster would put its segments on the old cluster's keys; the versioned bucket keeps the old objects, but the current version of each would be the wrong cluster's WAL. A new system identifier is a new archive, so that can't happen, and `pg_upgrade` starting a new archive costs nothing because PITR can't cross a major upgrade anyway.
+- The server id stays first because a copy restored onto another host keeps the system identifier; under its own server id, two copies promoting to the same timeline number can't collide. A restore onto the same host as a running original, such as a restore test, has archiving switched off, since it would share both parts of the key.
+- Canopy's session policy stays a plain per-server prefix. Finding an archive goes through Canopy or the backup's metadata, as it already does for kopia snapshots.
 - kopia's repository is at the bucket root. In kopia 0.23.1, blob garbage collection deletes only under `p`, `q` and `s`, index and log cleanup work under `x`, `n`, `m`, `l` and `_log`, and Object Lock retention extension lists only `n`, `x`, `p`, `q` and the `kopia.repository` and `kopia.blobcfg` objects. Nothing kopia does reaches `barman/`.
 - That also means kopia never extends the lock on WAL objects. They keep the bucket's default 30-day lock from upload, so Canopy maintenance extends it on WAL still needed by the recovery window, as kopia does for its own blobs.
 
