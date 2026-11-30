@@ -182,11 +182,13 @@ fn should_hide_row_count(command: &str) -> bool {
 			| "TRUNCATE"
 			| "SAVEPOINT"
 			| "RELEASE"
-			| "SET" | "RESET"
+			| "SET"
+			| "RESET"
 			| "PREPARE"
 			| "DEALLOCATE"
 			| "DISCARD"
-			| "LOCK" | "UNLISTEN"
+			| "LOCK"
+			| "UNLISTEN"
 			| "LISTEN"
 			| "NOTIFY"
 			| "VACUUM"
@@ -194,9 +196,12 @@ fn should_hide_row_count(command: &str) -> bool {
 			| "CLUSTER"
 			| "REINDEX"
 			| "COMMENT"
-			| "DROP" | "ALTER"
-			| "GRANT" | "REVOKE"
-			| "DO" | "CALL"
+			| "DROP"
+			| "ALTER"
+			| "GRANT"
+			| "REVOKE"
+			| "DO"
+			| "CALL"
 			| "REFRESH"
 			| "CHECKPOINT"
 			| "CLOSE"
@@ -497,7 +502,8 @@ async fn execute_single_statement<W: AsyncWrite + Unpin>(
 				} else {
 					None
 				}
-			}) && let Some(vars_map) = ctx.vars.as_mut()
+			})
+			&& let Some(vars_map) = ctx.vars.as_mut()
 		{
 			// Collect all unprintable columns that need casting
 			let unprintable_cells: Vec<CellRef> = unprintable_columns

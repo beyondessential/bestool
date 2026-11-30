@@ -10,7 +10,8 @@ impl super::SqlCompleter {
 			let path_start = text_before_cursor
 				.find(r"\o ")
 				.or_else(|| text_before_cursor.find(r"\i "))
-				.unwrap() + 3;
+				.unwrap()
+				+ 3;
 			let partial_path = &text_before_cursor[path_start..];
 			return Some(partial_path);
 		}
