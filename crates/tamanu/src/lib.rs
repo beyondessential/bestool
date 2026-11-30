@@ -51,7 +51,7 @@ fn is_config_dir(root: &Path) -> bool {
 	cfg!(target_os = "linux") && root.starts_with("/etc/tamanu")
 }
 
-const ENV_FILE: &str = "/etc/tamanu/env";
+pub const ENV_FILE: &str = "/etc/tamanu/env";
 
 /// Discover the Tamanu install on this host.
 ///

@@ -2,7 +2,7 @@
 //! no config file at all.
 //!
 //! A value with only an environment variable home warns once the server reads
-//! that variable. A value an upgrade moves into the database, or one that
+//! that variable, unless the env file already sets it. A value an upgrade moves into the database, or one that
 //! belongs in a setting set by hand, warns once the server has run its release
 //! and the database still lacks it. Values the server cannot act on yet, because
 //! they have no home or the deploy templates still write them, and values no
@@ -359,12 +359,25 @@ fn reached(version: &Version, (major, minor): (u64, u64)) -> bool {
 	(version.major, version.minor) >= (major, minor)
 }
 
+#[cfg(test)]
 fn evaluate(
 	config: &Value,
 	defaults: &Value,
 	kind: ApplicationKind,
 	version: Option<&Version>,
 	recorded: Option<&Recorded>,
+) -> Check {
+	evaluate_with_env(config, defaults, kind, version, recorded, &BTreeSet::new())
+}
+
+/// `env` names the variables the deployment's env file sets, never their values.
+fn evaluate_with_env(
+	config: &Value,
+	defaults: &Value,
+	kind: ApplicationKind,
+	version: Option<&Version>,
+	recorded: Option<&Recorded>,
+	env: &BTreeSet<String>,
 ) -> Check {
 	let mut instances = Vec::new();
 
@@ -380,6 +393,18 @@ fn evaluate(
 					key.env, key.since.0, key.since.1
 				),
 			));
+		} else if env.contains(key.env) {
+			instances.push(
+				Instance::pass(key.path)
+					.with_detail(
+						"note",
+						format!(
+							"{} is set, so Tamanu ignores this config value: remove it when convenient",
+							key.env
+						),
+					)
+					.with_detail("env", key.env),
+			);
 		} else {
 			instances.push(
 				Instance::warning(
@@ -574,6 +599,21 @@ fn deployment_config(ctx: &TamanuCx) -> Option<miette::Result<(Value, Value)>> {
 	Some(Ok((config, defaults)))
 }
 
+/// The variables the Linux env file sets to a non-empty value.
+fn env_file_names() -> BTreeSet<String> {
+	if !cfg!(target_os = "linux") {
+		return BTreeSet::new();
+	}
+	match std::fs::read_to_string(bestool_tamanu::ENV_FILE) {
+		Ok(content) => bestool_tamanu::versions::env_file_names(&content),
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+		Err(err) => {
+			warn!(%err, "legacy_config: could not read the env file");
+			BTreeSet::new()
+		}
+	}
+}
+
 const FACTS_SQL: &str = "SELECT key FROM local_system_facts WHERE key = ANY($1)";
 const SYNCED_SINCE_SQL: &str = "SELECT f.key FROM local_system_facts f \
 	JOIN local_system_facts s ON s.key = $2 \
@@ -609,22 +649,30 @@ pub async fn run(ctx: TamanuCx) -> Check {
 	};
 
 	let version = (!is_unknown_version(&ctx.version)).then_some(&ctx.version);
+	let env = env_file_names();
 	let has_config = config.as_object().is_some_and(|object| !object.is_empty());
 	if !has_config {
-		return evaluate(&config, &defaults, ctx.app.kind, version, None);
+		return evaluate_with_env(&config, &defaults, ctx.app.kind, version, None, &env);
 	}
 
 	let Some(client) = ctx.db().await else {
-		return evaluate(&config, &defaults, ctx.app.kind, version, None);
+		return evaluate_with_env(&config, &defaults, ctx.app.kind, version, None, &env);
 	};
 	match read_recorded(&client).await {
-		Ok(recorded) => evaluate(&config, &defaults, ctx.app.kind, version, Some(&recorded)),
+		Ok(recorded) => evaluate_with_env(
+			&config,
+			&defaults,
+			ctx.app.kind,
+			version,
+			Some(&recorded),
+			&env,
+		),
 		Err(err) if err.code().is_some_and(|code| code.code().starts_with("42")) => {
 			query_error_check(NAME, &err)
 		}
 		Err(err) => {
 			warn!(?err, "legacy_config: could not read the database");
-			evaluate(&config, &defaults, ctx.app.kind, version, None)
+			evaluate_with_env(&config, &defaults, ctx.app.kind, version, None, &env)
 		}
 	}
 }
@@ -789,6 +837,31 @@ mod tests {
 		] {
 			assert!(warns(status_of(&check, path)), "{path}");
 		}
+	}
+
+	#[test]
+	fn env_only_keys_set_by_the_env_file_pass_with_a_note() {
+		let config = json!({ "auth": { "secret": "a" }, "proxy": { "trusted": "loopback" } });
+		let env = bestool_tamanu::versions::env_file_names(
+			"# comment\nAUTH_SECRET=x\nPROXY_TRUSTED=\nDISK_PATH=\"\"\nTZ=Pacific/Auckland\n",
+		);
+		let check = evaluate_with_env(
+			&config,
+			&Value::Null,
+			ApplicationKind::TamanuCentral,
+			Some(&v("2.66.0")),
+			Some(&Recorded::default()),
+			&env,
+		);
+		assert!(matches!(
+			status_of(&check, "auth.secret"),
+			CheckStatus::Pass
+		));
+		assert!(warns(status_of(&check, "proxy.trusted")));
+		assert_eq!(
+			env,
+			BTreeSet::from(["AUTH_SECRET".to_string(), "TZ".to_string()])
+		);
 	}
 
 	#[test]

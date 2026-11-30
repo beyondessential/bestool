@@ -57,19 +57,7 @@ impl ExpectedVersions {
 /// parser, just enough to find the two version keys.
 pub fn parse_env_file(content: &str) -> ExpectedVersions {
 	let mut out = ExpectedVersions::default();
-	for line in content.lines() {
-		let line = line.trim();
-		if line.is_empty() || line.starts_with('#') {
-			continue;
-		}
-		let Some((key, value)) = line.split_once('=') else {
-			continue;
-		};
-		let key = key.trim();
-		let value = strip_quotes(value.trim());
-		if value.is_empty() {
-			continue;
-		}
+	for (key, value) in env_file_entries(content) {
 		match key {
 			"TAMANU_VERSION" => out.tamanu = Some(value.to_string()),
 			"TAMANU_FRONTEND_VERSION" => out.frontend = Some(value.to_string()),
@@ -77,6 +65,24 @@ pub fn parse_env_file(content: &str) -> ExpectedVersions {
 		}
 	}
 	out
+}
+
+/// The keys an env file sets to a non-empty value, never their values.
+pub fn env_file_names(content: &str) -> std::collections::BTreeSet<String> {
+	env_file_entries(content)
+		.map(|(key, _)| key.to_string())
+		.collect()
+}
+
+/// Each `KEY=value` line with a non-empty value, quotes stripped.
+fn env_file_entries(content: &str) -> impl Iterator<Item = (&str, &str)> {
+	content
+		.lines()
+		.map(str::trim)
+		.filter(|line| !line.starts_with('#'))
+		.filter_map(|line| line.split_once('='))
+		.map(|(key, value)| (key.trim(), strip_quotes(value.trim())))
+		.filter(|(_, value)| !value.is_empty())
 }
 
 fn strip_quotes(s: &str) -> &str {
@@ -496,6 +502,14 @@ pub fn expected_for_supervisor(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn env_file_names_skip_comments_and_empty_values() {
+		let names = env_file_names(
+			"# AUTH_SECRET=x\nTZ=Pacific/Auckland\nPROXY_TRUSTED=\nDISK_PATH=\"\"\nAUTH_SECRET='a'\n",
+		);
+		assert_eq!(names.into_iter().collect::<Vec<_>>(), ["AUTH_SECRET", "TZ"]);
+	}
 
 	#[cfg(target_os = "linux")]
 	#[test]

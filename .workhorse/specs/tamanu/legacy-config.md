@@ -53,6 +53,8 @@ These config values have no home an upgrade can write, only an environment varia
 
 Each one set by config is a warning on a server at the release given or later, or of unknown version, naming the environment variable to set.
 On an older server, which reads only config, it is passed.
+Where the server's env file `/etc/tamanu/env` sets the variable to a non-empty value, Tamanu ignores the config value, so it is passed with a note to remove it when convenient.
+The check reads only the names of the variables in that file, never their values.
 
 ## Values the deploy templates still write
 
