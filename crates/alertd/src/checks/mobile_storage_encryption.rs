@@ -1,23 +1,23 @@
-//! Tablets whose storage is not encrypted.
+//! Mobile devices whose storage is not encrypted.
 //!
-//! A tablet reports Android's storage encryption status when it starts a sync,
+//! A device reports Android's storage encryption status when it starts a sync,
 //! and central keeps it in the session's debug info. The check reads each
-//! tablet's latest report in the last week and warns where its storage is not
-//! encrypted, telling a tablet that cannot encrypt apart from one that could but
+//! device's latest report in the last week and warns where its storage is not
+//! encrypted, telling a device that cannot encrypt apart from one that could but
 //! does not. Only `ACTIVE` and `ACTIVE_PER_USER` count as encrypted, the rule the
 //! app itself applies: `ACTIVE_DEFAULT_KEY` is encrypted with a key anyone holds.
 //!
-//! A tablet is one instance keyed by its device id. A tablet that has not
+//! A device is one instance keyed by its device id. A device that has not
 //! reported a status in the window, such as one on an app too old to send it, is
 //! not reported.
 //!
-//! spec: CHK-TSE
+//! spec: CHK-MSE
 
 use super::{TamanuCx, query_error_check, row_error_check};
 use crate::Stat;
 use crate::check::{Check, Instance};
 
-const NAME: &str = "tablet_storage_encryption";
+const NAME: &str = "mobile_storage_encryption";
 
 const WINDOW_DAYS: i64 = 7;
 
@@ -60,13 +60,13 @@ impl Encryption {
 	}
 }
 
-struct Tablet {
+struct Device {
 	id: String,
 	status: String,
 	facility_names: Vec<String>,
 }
 
-impl Tablet {
+impl Device {
 	fn from_row(row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
 		Ok(Self {
 			id: row.try_get("device_id")?,
@@ -100,37 +100,37 @@ impl Tablet {
 	}
 }
 
-fn report(tablets: &[Tablet]) -> Check {
-	let count = |kind: Encryption| tablets.iter().filter(|t| t.encryption() == kind).count();
+fn report(devices: &[Device]) -> Check {
+	let count = |kind: Encryption| devices.iter().filter(|t| t.encryption() == kind).count();
 	let unsupported = count(Encryption::Unsupported);
 	let not_encrypted = count(Encryption::NotEncrypted);
 
-	let summary = if tablets.is_empty() {
-		format!("no tablet reported its storage encryption in {WINDOW_DAYS}d")
+	let summary = if devices.is_empty() {
+		format!("no device reported its storage encryption in {WINDOW_DAYS}d")
 	} else if unsupported + not_encrypted == 0 {
-		format!("all {} tablet(s) encrypted", tablets.len())
+		format!("all {} device(s) encrypted", devices.len())
 	} else {
 		format!(
-			"{unsupported} tablet(s) cannot encrypt, {not_encrypted} not encrypted, of {}",
-			tablets.len()
+			"{unsupported} device(s) cannot encrypt, {not_encrypted} not encrypted, of {}",
+			devices.len()
 		)
 	};
 
 	Check::instanced(
 		NAME,
 		summary,
-		tablets.iter().map(Tablet::instance).collect(),
+		devices.iter().map(Device::instance).collect(),
 	)
 	.with_detail("window_days", WINDOW_DAYS)
 	.with_detail("unsupported", unsupported)
 	.with_detail("not_encrypted", not_encrypted)
 	.with_stat(
 		Stat::gauge("unsupported", unsupported as f64)
-			.help("Tablets whose storage cannot be encrypted"),
+			.help("Devices whose storage cannot be encrypted"),
 	)
 	.with_stat(
 		Stat::gauge("not_encrypted", not_encrypted as f64)
-			.help("Tablets whose storage is not encrypted, other than those that cannot encrypt"),
+			.help("Devices whose storage is not encrypted, other than those that cannot encrypt"),
 	)
 }
 
@@ -152,26 +152,26 @@ pub async fn run(ctx: TamanuCx) -> Check {
 		}
 	};
 
-	let tablets = match rows
+	let devices = match rows
 		.iter()
-		.map(Tablet::from_row)
+		.map(Device::from_row)
 		.collect::<Result<Vec<_>, _>>()
 	{
-		Ok(tablets) => tablets,
+		Ok(devices) => devices,
 		Err(err) => return row_error_check(NAME, &err),
 	};
 
-	report(&tablets)
+	report(&devices)
 }
 
 #[cfg(test)]
 mod tests {
-	use super::{Tablet, report};
+	use super::{Device, report};
 	use crate::check::CheckStatus;
 	use crate::checks::test_support::{central_ctx, facility_ctx};
 
-	fn tablet(id: &str, status: &str) -> Tablet {
-		Tablet {
+	fn device(id: &str, status: &str) -> Device {
+		Device {
 			id: id.into(),
 			status: status.into(),
 			facility_names: vec!["Apia".into()],
@@ -179,14 +179,14 @@ mod tests {
 	}
 
 	#[test]
-	fn encrypted_tablets_pass_and_the_rest_warn() {
+	fn encrypted_devices_pass_and_the_rest_warn() {
 		let check = report(&[
-			tablet("a", "ACTIVE"),
-			tablet("b", "ACTIVE_PER_USER"),
-			tablet("c", "UNSUPPORTED"),
-			tablet("d", "INACTIVE"),
-			tablet("e", "ACTIVE_DEFAULT_KEY"),
-			tablet("f", "UNKNOWN"),
+			device("a", "ACTIVE"),
+			device("b", "ACTIVE_PER_USER"),
+			device("c", "UNSUPPORTED"),
+			device("d", "INACTIVE"),
+			device("e", "ACTIVE_DEFAULT_KEY"),
+			device("f", "UNKNOWN"),
 		]);
 		let instances = check.instances.as_ref().expect("instanced");
 		let status = |key: &str| &instances.iter().find(|i| i.key == key).unwrap().status;
@@ -203,16 +203,16 @@ mod tests {
 	}
 
 	#[test]
-	fn counts_tablets_that_cannot_encrypt_apart_from_those_that_do_not() {
+	fn counts_devices_that_cannot_encrypt_apart_from_those_that_do_not() {
 		let check = report(&[
-			tablet("a", "ACTIVE"),
-			tablet("b", "UNSUPPORTED"),
-			tablet("c", "INACTIVE"),
-			tablet("d", "INACTIVE"),
+			device("a", "ACTIVE"),
+			device("b", "UNSUPPORTED"),
+			device("c", "INACTIVE"),
+			device("d", "INACTIVE"),
 		]);
 		assert_eq!(
 			check.summary,
-			"1 tablet(s) cannot encrypt, 2 not encrypted, of 4"
+			"1 device(s) cannot encrypt, 2 not encrypted, of 4"
 		);
 		assert_eq!(check.details["unsupported"], 1);
 		assert_eq!(check.details["not_encrypted"], 2);
@@ -220,9 +220,9 @@ mod tests {
 
 	#[test]
 	fn all_encrypted_passes() {
-		let check = report(&[tablet("a", "ACTIVE")]);
+		let check = report(&[device("a", "ACTIVE")]);
 		assert!(matches!(check.status, CheckStatus::Pass));
-		assert_eq!(check.summary, "all 1 tablet(s) encrypted");
+		assert_eq!(check.summary, "all 1 device(s) encrypted");
 	}
 
 	#[test]
@@ -234,7 +234,7 @@ mod tests {
 
 	#[test]
 	fn an_instance_carries_its_label_and_status() {
-		let check = report(&[tablet("a", "INACTIVE")]);
+		let check = report(&[device("a", "INACTIVE")]);
 		let a = &check.instances.as_ref().unwrap()[0];
 		assert_eq!(a.label.as_deref(), Some("Apia"));
 		assert_eq!(a.detail["status"], "INACTIVE");
@@ -251,7 +251,7 @@ mod tests {
 
 	// Temp tables shadow the real ones for this connection only.
 	#[tokio::test]
-	async fn reads_each_tablets_latest_report_inside_the_window() {
+	async fn reads_each_devices_latest_report_inside_the_window() {
 		let Some(ctx) = central_ctx().await else {
 			return;
 		};
@@ -284,21 +284,21 @@ mod tests {
 			.query(super::SQL, &[&window_days])
 			.await
 			.expect("query");
-		let tablets: Vec<Tablet> = rows.iter().map(|r| Tablet::from_row(r).unwrap()).collect();
+		let devices: Vec<Device> = rows.iter().map(|r| Device::from_row(r).unwrap()).collect();
 
 		assert_eq!(
-			tablets.len(),
+			devices.len(),
 			2,
-			"B reported outside the window, S is not a tablet"
+			"B reported outside the window, S is not a mobile device"
 		);
-		assert_eq!(tablets[0].id, "A");
+		assert_eq!(devices[0].id, "A");
 		assert_eq!(
-			tablets[0].status, "ACTIVE",
+			devices[0].status, "ACTIVE",
 			"the latest report, skipping one without it"
 		);
-		assert_eq!(tablets[0].facility_names, vec!["Apia"]);
-		assert_eq!(tablets[1].id, "C");
-		assert_eq!(tablets[1].facility_names, vec!["gone"]);
+		assert_eq!(devices[0].facility_names, vec!["Apia"]);
+		assert_eq!(devices[1].id, "C");
+		assert_eq!(devices[1].facility_names, vec!["gone"]);
 	}
 
 	#[tokio::test]
@@ -307,7 +307,7 @@ mod tests {
 			return;
 		};
 		let check = super::run(ctx).await;
-		assert_eq!(check.name, "tablet_storage_encryption");
+		assert_eq!(check.name, "mobile_storage_encryption");
 		assert!(matches!(
 			check.status,
 			CheckStatus::Pass | CheckStatus::Warning(_)

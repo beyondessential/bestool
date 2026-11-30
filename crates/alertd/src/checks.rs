@@ -56,6 +56,7 @@ pub mod legacy_config;
 pub mod load;
 pub mod memory;
 pub mod migrations;
+pub mod mobile_storage_encryption;
 pub mod munin;
 pub mod patient_communication_errors;
 pub mod patient_mandatory_nulls;
@@ -72,7 +73,6 @@ pub mod sync_session_errors;
 pub mod sync_sessions;
 pub mod sync_snapshot_tables;
 pub mod sync_tablet_failures;
-pub mod tablet_storage_encryption;
 pub mod tailscale;
 pub mod tailscale_config;
 pub mod tamanu_http;
@@ -759,8 +759,8 @@ pub fn all() -> Vec<CheckEntry> {
 		entry!("sync_restart_loop", sync_restart_loop::run, central),
 		entry!("sync_tablet_failures", sync_tablet_failures::run, central),
 		entry!(
-			"tablet_storage_encryption",
-			tablet_storage_encryption::run,
+			"mobile_storage_encryption",
+			mobile_storage_encryption::run,
 			central
 		),
 		entry!(
