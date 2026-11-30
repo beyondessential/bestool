@@ -25,7 +25,7 @@ Canopy hands each machine the destination of its postgres WAL archive and the cr
 - WAL credentials allow put and get under the machine's own destination only, with no delete
 - The kopia `backup` credentials gain an explicit deny on `barman/`, so no credential a machine holds can write into another machine's archive
 - Restore access names an archive, which may be another machine's, such as for a replacement device, and grants read on that archive alone
-- The device's heartbeat gains its cluster's system identifier, timeline, written WAL position and last archived segment, which Canopy records
+- The device's heartbeat gains its effective archiving state (disabled, waiting on a postgres restart, or archiving), its cluster's system identifier, timeline, written WAL position and last archived segment, which Canopy records and shows
 
 The design is in the plan on bestool card L4. The bestool archiving and restore cards depend on this one.
 
@@ -36,7 +36,7 @@ Hosts running the `postgresql` method archive every WAL segment to the destinati
 - bestool sets `archive_mode` once and flags a pending postgres restart rather than restarting it; enabling and disabling archiving after that is a reload, with `archive_command` succeeding without uploading while disabled
 - `archive_timeout` comes from the backup definition, with a five-minute default
 - `archive_command` hands each segment to the alertd daemon over its loopback HTTP API, and uploads it directly with its own credentials when the daemon is unreachable; a segment counts as archived only once it is offsite
-- The heartbeat reports the system identifier, timeline, how far postgres has written WAL and the last segment archived
+- The heartbeat reports the effective archiving state (disabled, waiting on a postgres restart, or archiving), the system identifier, timeline, how far postgres has written WAL and the last segment archived
 - alertd alerts on archive failures from `pg_stat_archiver`
 - Linux and Windows alike: on Windows the commands are quoted for `cmd.exe`, the postgres service account is given what it needs to run them, and the VSS end-to-end CI job covers archiving
 
@@ -47,7 +47,7 @@ It depends on the WAL archive crate, and on Canopy issuing archive destinations 
 Canopy shows each machine's WAL archive and uses it to drive base backups.
 
 - The archive's state: how stale its newest segment is, the window it can recover to, and any gaps
-- A machine with archiving enabled defaults to weekly base backups, through the existing per-type interval
+- A machine that reports it is archiving defaults to weekly base backups, through the existing per-type interval; Canopy acts on the reported state, not on what it asked for, so a machine waiting on a postgres restart keeps its existing cadence
 - When written WAL stays ahead of the archive for more than 12 hours, Canopy asks for a base backup at once and then daily until archiving resumes
 - When archiving resumes after a stall, and when the heartbeat shows a new timeline, Canopy asks for a base backup straight away to start a recoverable chain again
 - A machine that stops heartbeating stays with the existing staleness alerts

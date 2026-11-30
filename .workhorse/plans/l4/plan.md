@@ -145,7 +145,7 @@ The archive is barman's layout for WAL only. Canopy hands down barman's destinat
 
 ### Base backup interval: weekly by default
 
-When Canopy enables the WAL archive for a machine, its base backups default to weekly, set through Canopy's existing per-type interval so a machine can be tuned without new mechanism.
+Once a machine reports that it is archiving WAL, its base backups default to weekly, set through Canopy's existing per-type interval so a machine can be tuned without new mechanism.
 
 - The saving is snapshot I/O. kopia already uploads only what changed, but each run takes a snapshot and re-reads every changed 1 GiB segment file.
 - Worst-case restore replays up to seven days of WAL on top of downloading the base backup. Replay is single-threaded, so on a busy server this is long. Where that matters, a server's interval is shortened, judged from its WAL volume (`pg_stat_wal`) and a timed replay.
@@ -167,6 +167,7 @@ Canopy enables the WAL archive per machine, and the device learns it from its st
 
 - `archive_mode` needs a postgres restart, so bestool sets it on once and flags a restart that is still pending (`pg_settings.pending_restart`) rather than restarting postgres itself.
 - From then on, enabling and disabling is a reload: while archiving is disabled, `archive_command` succeeds without uploading, so WAL doesn't pile up.
+- The device reports its effective archiving state with its heartbeat: disabled, enabled but waiting on a postgres restart, or archiving. Canopy acts on the reported state, not on what it asked for: the weekly base backup cadence and archive health tracking start only once the machine reports archiving, and a machine stuck waiting on a restart shows as such.
 
 ### WAL transport: `archive_command` hands off to the daemon
 
