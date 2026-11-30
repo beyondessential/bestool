@@ -38,7 +38,7 @@ futures = { workspace = true }
 hex = "0.4.3"
 indexmap = { version = "2.14.0", features = ["serde"] }
 jiff = { version = "0.2.28", features = ["serde"] }
-lloggs = { version = "1.1.0", optional = true }
+lloggs = { workspace = true, optional = true }
 miette = "7.6.0"
 percent-encoding = "2.3.2"
 pg_query = "6.1.1"
