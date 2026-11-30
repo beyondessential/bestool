@@ -41,7 +41,7 @@ use uuid::Uuid;
 pub use algae_cli::passphrases::{Passphrase, SecretString};
 
 use crate::{
-	ClientBuilderFactory, TAILSCALE_URL,
+	ClientBuilderFactory,
 	registration::Registration,
 	reqwest_transport::build_mtls_http,
 	schema::{BeginArgs, BeginResponse, CompleteArgs, CompleteResponse},
@@ -391,13 +391,13 @@ impl Route {
 		api_url: &Url,
 		device_key_pem: &str,
 	) -> Result<Self, EnrolError> {
-		if tailnet_for(api_url).is_some()
+		if let Some(base) = tailnet_for(api_url)
 			&& let Some(client) = tailscale_client(make_builder).await
 		{
 			debug!("enrolling over the canopy tailnet");
 			return Ok(Self {
 				client,
-				base: TAILSCALE_URL.parse().expect("tailscale URL is valid"),
+				base,
 				tailnet: true,
 			});
 		}
@@ -543,7 +543,10 @@ mod tests {
 	use serde_json::{Value, json};
 
 	use super::*;
-	use crate::test_support::{closed_url, serve_each};
+	use crate::{
+		TAILSCALE_URL,
+		test_support::{closed_url, serve_each},
+	};
 
 	const PASSPHRASE: &str = "correct-horse-battery-staple";
 	const SERVER_ID: &str = "7deb2793-0425-427e-8a19-7213946fa9be";
