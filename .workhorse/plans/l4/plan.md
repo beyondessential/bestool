@@ -145,7 +145,7 @@ The archive is barman's layout for WAL only. Canopy hands down barman's destinat
 
 ### Base backup interval: weekly by default
 
-When the WAL archive is enabled, base backups default to weekly, set through Canopy's existing per-type interval so a machine can be tuned without new mechanism.
+When Canopy enables the WAL archive for a machine, its base backups default to weekly, set through Canopy's existing per-type interval so a machine can be tuned without new mechanism.
 
 - The saving is snapshot I/O. kopia already uploads only what changed, but each run takes a snapshot and re-reads every changed 1 GiB segment file.
 - Worst-case restore replays up to seven days of WAL on top of downloading the base backup. Replay is single-threaded, so on a busy server this is long. Where that matters, a server's interval is shortened, judged from its WAL volume (`pg_stat_wal`) and a timed replay.
@@ -160,6 +160,13 @@ Canopy controls the cadence, so it narrows the week-old fallback itself. When a 
 - **When archiving resumes,** the archive has a hole. Point-in-time recovery can't cross it, so Canopy asks for one more base backup straight away to start a recoverable chain again, then returns to weekly.
 - **A new timeline** gets an immediate base backup for the same reason. That means a host that was restored or promoted.
 - **A device that has stopped heartbeating** can't be told to back up. That case belongs to the existing staleness alerts, not to this backstop.
+
+### Canopy turns archiving on per machine
+
+Canopy enables the WAL archive per machine, and the device learns it from its status response as it does which backup types are enabled. Canopy owns the switch because the same moment moves the machine to weekly base backups and starts tracking archive health.
+
+- `archive_mode` needs a postgres restart, so bestool sets it on once and flags a restart that is still pending (`pg_settings.pending_restart`) rather than restarting postgres itself.
+- From then on, enabling and disabling is a reload: while archiving is disabled, `archive_command` succeeds without uploading, so WAL doesn't pile up.
 
 ### WAL transport: `archive_command` hands off to the daemon
 
