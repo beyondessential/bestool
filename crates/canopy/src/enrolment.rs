@@ -20,7 +20,6 @@
 
 use std::{fmt, sync::Arc};
 
-use algae_cli::streams::decrypt_stream;
 use base64::{
 	Engine as _,
 	engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -42,6 +41,7 @@ pub use algae_cli::passphrases::{Passphrase, SecretString};
 
 use crate::{
 	ClientBuilderFactory,
+	machine_store::decrypt_bytes,
 	registration::Registration,
 	reqwest_transport::build_mtls_http,
 	schema::{BeginArgs, BeginResponse, CompleteArgs, CompleteResponse},
@@ -74,7 +74,7 @@ pub async fn enrol(
 	passphrase: Passphrase,
 	make_builder: impl Fn() -> reqwest::ClientBuilder + Send + Sync + 'static,
 ) -> Result<Registration, EnrolError> {
-	let ticket = open_ticket(ticket, passphrase).await?;
+	let ticket = open_ticket(ticket, passphrase)?;
 	debug!(api_url = %ticket.api_url, server_id = %ticket.server_id, "opened enrolment ticket");
 
 	let key = DeviceKey::generate()?;
@@ -280,20 +280,11 @@ fn decode_ticket(ticket: &str) -> Result<Vec<u8>, TicketError> {
 	Ok(bytes)
 }
 
-async fn decrypt(encrypted: Vec<u8>, passphrase: Passphrase) -> Result<Vec<u8>, TicketError> {
-	let mut plaintext = Vec::new();
-	decrypt_stream(
-		futures::io::Cursor::new(encrypted),
-		&mut plaintext,
-		Box::new(passphrase),
-	)
-	.await
-	.map_err(|err| TicketError::Undecryptable(err.into()))?;
-	Ok(plaintext)
-}
-
-async fn open_ticket(ticket: &str, passphrase: Passphrase) -> Result<Ticket, TicketError> {
-	let plaintext = decrypt(decode_ticket(ticket)?, passphrase).await?;
+/// Synchronous: the ticket is a small in-memory buffer, and age's async
+/// decryptor is not `Send`, so awaiting it would make [`enrol`] not `Send`.
+fn open_ticket(ticket: &str, passphrase: Passphrase) -> Result<Ticket, TicketError> {
+	let plaintext = decrypt_bytes(&decode_ticket(ticket)?, passphrase)
+		.map_err(|err| TicketError::Undecryptable(err.into()))?;
 	let raw: RawTicket = serde_json::from_slice(&plaintext).map_err(TicketError::Malformed)?;
 
 	let present = |value: Option<String>, name| {
@@ -535,7 +526,6 @@ async fn handshake(
 
 #[cfg(test)]
 mod tests {
-	use algae_cli::streams::encrypt_stream;
 	use p256::{
 		ecdsa::{VerifyingKey, signature::Verifier as _},
 		pkcs8::DecodePublicKey as _,
@@ -545,6 +535,7 @@ mod tests {
 	use super::*;
 	use crate::{
 		TAILSCALE_URL,
+		machine_store::encrypt_bytes,
 		test_support::{closed_url, serve_each},
 	};
 
@@ -566,18 +557,16 @@ mod tests {
 	}
 
 	/// Encrypt `plaintext` under [`PASSPHRASE`] and base64 it, as Canopy does.
-	async fn seal(plaintext: &[u8]) -> String {
+	fn seal(plaintext: &[u8]) -> String {
 		let recipient = Passphrase::with_work_factor(SecretString::from(PASSPHRASE), 10);
-		let mut out = futures::io::Cursor::new(Vec::new());
-		encrypt_stream(plaintext, &mut out, Box::new(recipient))
-			.await
-			.unwrap();
-		STANDARD.encode(out.into_inner())
+		STANDARD.encode(encrypt_bytes(plaintext, recipient).unwrap())
 	}
 
-	async fn open(payload: Value) -> Result<Ticket, TicketError> {
-		let ticket = seal(payload.to_string().as_bytes()).await;
-		open_ticket(&ticket, passphrase(PASSPHRASE)).await
+	fn open(payload: Value) -> Result<Ticket, TicketError> {
+		open_ticket(
+			&seal(payload.to_string().as_bytes()),
+			passphrase(PASSPHRASE),
+		)
 	}
 
 	fn ticket() -> Ticket {
@@ -621,12 +610,10 @@ mod tests {
 		)
 	}
 
-	#[tokio::test]
-	async fn opens_a_valid_ticket_with_surrounding_whitespace() {
-		let sealed = seal(valid_payload().to_string().as_bytes()).await;
-		let ticket = open_ticket(&format!("\n  {sealed}  \n"), passphrase(PASSPHRASE))
-			.await
-			.unwrap();
+	#[test]
+	fn opens_a_valid_ticket_with_surrounding_whitespace() {
+		let sealed = seal(valid_payload().to_string().as_bytes());
+		let ticket = open_ticket(&format!("\n  {sealed}  \n"), passphrase(PASSPHRASE)).unwrap();
 		assert_eq!(ticket.api_url.as_str(), "https://canopy.example/");
 		assert_eq!(ticket.server_id.to_string(), SERVER_ID);
 		assert_eq!(ticket.token, "c2VjcmV0");
@@ -640,49 +627,45 @@ mod tests {
 		));
 	}
 
-	#[tokio::test]
-	async fn check_ticket_rejects_unencrypted_and_accepts_encrypted() {
+	#[test]
+	fn check_ticket_rejects_unencrypted_and_accepts_encrypted() {
 		assert!(matches!(
 			check_ticket(&STANDARD.encode(b"foo")),
 			Err(TicketError::NotEncrypted)
 		));
-		check_ticket(&seal(b"{}").await).unwrap();
+		check_ticket(&seal(b"{}")).unwrap();
 	}
 
-	#[tokio::test]
-	async fn rejects_wrong_passphrase() {
-		let sealed = seal(valid_payload().to_string().as_bytes()).await;
+	#[test]
+	fn rejects_wrong_passphrase() {
+		let sealed = seal(valid_payload().to_string().as_bytes());
 		let err = open_ticket(&sealed, passphrase("wrong-passphrase-entirely"))
-			.await
 			.err()
 			.unwrap();
 		assert!(matches!(err, TicketError::Undecryptable(_)), "{err:?}");
 		assert!(std::error::Error::source(&err).is_some(), "{err:?}");
 	}
 
-	#[tokio::test]
-	async fn rejects_payload_that_is_not_a_ticket() {
-		let sealed = seal(b"not json").await;
-		let err = open_ticket(&sealed, passphrase(PASSPHRASE))
-			.await
-			.err()
-			.unwrap();
+	#[test]
+	fn rejects_payload_that_is_not_a_ticket() {
+		let sealed = seal(b"not json");
+		let err = open_ticket(&sealed, passphrase(PASSPHRASE)).err().unwrap();
 		assert!(matches!(err, TicketError::Malformed(_)), "{err:?}");
 	}
 
-	#[tokio::test]
-	async fn rejects_other_versions() {
+	#[test]
+	fn rejects_other_versions() {
 		let mut payload = valid_payload();
 		payload["v"] = json!("enroll-2");
-		let err = open(payload).await.err().unwrap();
+		let err = open(payload).err().unwrap();
 		assert!(
 			matches!(&err, TicketError::UnsupportedVersion(v) if v == "enroll-2"),
 			"{err:?}"
 		);
 	}
 
-	#[tokio::test]
-	async fn rejects_missing_or_empty_members() {
+	#[test]
+	fn rejects_missing_or_empty_members() {
 		for (field, value) in [
 			("v", None),
 			("api_url", Some("")),
@@ -696,7 +679,7 @@ mod tests {
 					payload.as_object_mut().unwrap().remove(field);
 				}
 			}
-			let err = open(payload).await.err().unwrap();
+			let err = open(payload).err().unwrap();
 			assert!(
 				matches!(err, TicketError::Missing(name) if name == field),
 				"{field}: {err:?}"
@@ -704,19 +687,19 @@ mod tests {
 		}
 	}
 
-	#[tokio::test]
-	async fn rejects_server_id_that_is_not_a_uuid() {
+	#[test]
+	fn rejects_server_id_that_is_not_a_uuid() {
 		let mut payload = valid_payload();
 		payload["server_id"] = json!("server-one");
-		let err = open(payload).await.err().unwrap();
+		let err = open(payload).err().unwrap();
 		assert!(matches!(err, TicketError::ServerIdNotUuid(_)), "{err:?}");
 	}
 
-	#[tokio::test]
-	async fn rejects_api_url_that_is_not_https() {
+	#[test]
+	fn rejects_api_url_that_is_not_https() {
 		let mut payload = valid_payload();
 		payload["api_url"] = json!("http://canopy.example");
-		let err = open(payload).await.err().unwrap();
+		let err = open(payload).err().unwrap();
 		assert!(
 			matches!(&err, TicketError::ApiUrlNotHttps(scheme) if scheme == "http"),
 			"{err:?}"
@@ -724,7 +707,7 @@ mod tests {
 
 		let mut payload = valid_payload();
 		payload["api_url"] = json!("canopy dot example");
-		let err = open(payload).await.err().unwrap();
+		let err = open(payload).err().unwrap();
 		assert!(matches!(err, TicketError::ApiUrlInvalid(_)), "{err:?}");
 	}
 
@@ -732,7 +715,7 @@ mod tests {
 	async fn enrol_checks_the_ticket_before_any_network_call() {
 		let mut payload = valid_payload();
 		payload["v"] = json!("enroll-0");
-		let sealed = seal(payload.to_string().as_bytes()).await;
+		let sealed = seal(payload.to_string().as_bytes());
 		let err = enrol(&sealed, passphrase(PASSPHRASE), || {
 			panic!("no HTTP client may be built for an invalid ticket")
 		})
@@ -743,6 +726,12 @@ mod tests {
 			matches!(err, EnrolError::Ticket(TicketError::UnsupportedVersion(_))),
 			"{err:?}"
 		);
+	}
+
+	#[test]
+	fn enrol_future_is_send() {
+		fn assert_send<T: Send>(_: T) {}
+		assert_send(enrol("", passphrase(PASSPHRASE), reqwest::Client::builder));
 	}
 
 	#[test]
