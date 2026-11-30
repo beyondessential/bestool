@@ -105,9 +105,19 @@ pub enum EnrolError {
 
 	/// Canopy could not be reached, or did not answer in time.
 	///
-	/// [`EnrolError::is_timeout`] tells a timeout apart.
+	/// [`EnrolError::is_timeout`] tells a timeout apart. A request that timed
+	/// out may still have reached Canopy.
 	#[error("could not reach Canopy for {step}")]
 	Unreachable {
+		step: Step,
+		#[source]
+		source: reqwest::Error,
+	},
+
+	/// Canopy received the request and started answering, but the answer was
+	/// cut off. At [`Step::Begin`] the ticket's token may already be spent.
+	#[error("Canopy's answer to {step} was cut off")]
+	AnswerLost {
 		step: Step,
 		#[source]
 		source: reqwest::Error,
@@ -129,7 +139,12 @@ pub enum EnrolError {
 impl EnrolError {
 	/// Whether this is a request to Canopy that timed out.
 	pub fn is_timeout(&self) -> bool {
-		matches!(self, Self::Unreachable { source, .. } if source.is_timeout())
+		match self {
+			Self::Unreachable { source, .. } | Self::AnswerLost { source, .. } => {
+				source.is_timeout()
+			}
+			_ => false,
+		}
 	}
 }
 
@@ -399,16 +414,18 @@ impl Route {
 		step: Step,
 		body: &impl serde::Serialize,
 	) -> Result<T, EnrolError> {
-		let unreachable = |source| EnrolError::Unreachable { step, source };
 		let resp = self
 			.client
 			.post(self.url(step))
 			.json(body)
 			.send()
 			.await
-			.map_err(unreachable)?;
+			.map_err(|source| EnrolError::Unreachable { step, source })?;
 		let status = resp.status();
-		let body = resp.bytes().await.map_err(unreachable)?;
+		let body = resp
+			.bytes()
+			.await
+			.map_err(|source| EnrolError::AnswerLost { step, source })?;
 
 		if status.is_success() {
 			return serde_json::from_slice(&body).map_err(|err| EnrolError::BadResponse {
@@ -974,6 +991,31 @@ mod tests {
 			"{err:?}"
 		);
 		assert!(!err.is_timeout());
+	}
+
+	#[tokio::test]
+	async fn an_answer_cut_off_after_the_request_arrived_is_told_apart() {
+		let (base, _server) = serve_each(vec![
+			"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\n{",
+		]);
+		let err = handshake(
+			&route(&base, true),
+			&ticket(),
+			DeviceKey::generate().unwrap(),
+		)
+		.await
+		.err()
+		.unwrap();
+		assert!(
+			matches!(
+				err,
+				EnrolError::AnswerLost {
+					step: Step::Begin,
+					..
+				}
+			),
+			"{err:?}"
+		);
 	}
 
 	#[tokio::test]
