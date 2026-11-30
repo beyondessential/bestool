@@ -79,6 +79,18 @@ pub fn parse_env_file(content: &str) -> ExpectedVersions {
 	out
 }
 
+/// The keys an env file sets to a non-empty value, never their values.
+pub fn env_file_names(content: &str) -> std::collections::BTreeSet<String> {
+	content
+		.lines()
+		.map(str::trim)
+		.filter(|line| !line.starts_with('#'))
+		.filter_map(|line| line.split_once('='))
+		.filter(|(_, value)| !strip_quotes(value.trim()).is_empty())
+		.map(|(key, _)| key.trim().to_string())
+		.collect()
+}
+
 fn strip_quotes(s: &str) -> &str {
 	let bytes = s.as_bytes();
 	if bytes.len() >= 2
@@ -496,6 +508,14 @@ pub fn expected_for_supervisor(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn env_file_names_skip_comments_and_empty_values() {
+		let names = env_file_names(
+			"# AUTH_SECRET=x\nTZ=Pacific/Auckland\nPROXY_TRUSTED=\nDISK_PATH=\"\"\nAUTH_SECRET='a'\n",
+		);
+		assert_eq!(names.into_iter().collect::<Vec<_>>(), ["AUTH_SECRET", "TZ"]);
+	}
 
 	#[cfg(target_os = "linux")]
 	#[test]

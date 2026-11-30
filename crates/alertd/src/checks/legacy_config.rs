@@ -599,34 +599,19 @@ fn deployment_config(ctx: &TamanuCx) -> Option<miette::Result<(Value, Value)>> {
 	Some(Ok((config, defaults)))
 }
 
-/// The variables a Linux deployment's env file sets to a non-empty value.
-fn env_file_names(ctx: &TamanuCx) -> BTreeSet<String> {
-	let on_linux_layout = ctx
-		.install_root
-		.as_deref()
-		.is_some_and(|root| root.starts_with("/etc/tamanu"));
-	if !on_linux_layout {
+/// The variables the Linux env file sets to a non-empty value.
+fn env_file_names() -> BTreeSet<String> {
+	if !cfg!(target_os = "linux") {
 		return BTreeSet::new();
 	}
-	std::fs::read_to_string("/etc/tamanu/env")
-		.map(|content| set_names(&content))
-		.unwrap_or_default()
-}
-
-fn set_names(content: &str) -> BTreeSet<String> {
-	content
-		.lines()
-		.filter_map(|line| line.trim().split_once('='))
-		.filter(|(name, value)| {
-			let value = value.trim();
-			let unquoted = ['"', '\'']
-				.into_iter()
-				.find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
-				.unwrap_or(value);
-			!name.starts_with('#') && !unquoted.is_empty()
-		})
-		.map(|(name, _)| name.trim().to_string())
-		.collect()
+	match std::fs::read_to_string(bestool_tamanu::ENV_FILE) {
+		Ok(content) => bestool_tamanu::versions::env_file_names(&content),
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+		Err(err) => {
+			warn!(%err, "legacy_config: could not read the env file");
+			BTreeSet::new()
+		}
+	}
 }
 
 const FACTS_SQL: &str = "SELECT key FROM local_system_facts WHERE key = ANY($1)";
@@ -664,7 +649,7 @@ pub async fn run(ctx: TamanuCx) -> Check {
 	};
 
 	let version = (!is_unknown_version(&ctx.version)).then_some(&ctx.version);
-	let env = env_file_names(&ctx);
+	let env = env_file_names();
 	let has_config = config.as_object().is_some_and(|object| !object.is_empty());
 	if !has_config {
 		return evaluate_with_env(&config, &defaults, ctx.app.kind, version, None, &env);
@@ -857,7 +842,7 @@ mod tests {
 	#[test]
 	fn env_only_keys_set_by_the_env_file_pass_with_a_note() {
 		let config = json!({ "auth": { "secret": "a" }, "proxy": { "trusted": "loopback" } });
-		let env = set_names(
+		let env = bestool_tamanu::versions::env_file_names(
 			"# comment\nAUTH_SECRET=x\nPROXY_TRUSTED=\nDISK_PATH=\"\"\nTZ=Pacific/Auckland\n",
 		);
 		let check = evaluate_with_env(
