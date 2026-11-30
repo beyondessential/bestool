@@ -129,20 +129,20 @@ bestool reads and writes the barman object layout itself rather than driving the
 - S3 requests are signed with the SigV4 signer bestool already carries for the kopia re-signing proxy, so no AWS SDK is added.
 - Format drift is guarded by tests against fixtures produced by real barman-cloud.
 
-### WAL archive placement: `barman/<server id>/<system identifier>` in the group bucket
+### WAL archive placement: `barman/<machine id>/<system identifier>` in the group bucket
 
-The archive is barman's layout for WAL only, with barman's destination as `s3://<group bucket>/barman/<Canopy server id>` and its server name as the cluster's postgres system identifier. Segments land at `barman/<server id>/<system identifier>/wals/<timeline + high segment>/<segment>.gz`, which barman-cloud and CNPG read and write as their own. Base backups stay in kopia, so only the WAL is barman-compatible.
+The archive is barman's layout for WAL only, with barman's destination as `s3://<group bucket>/barman/<Canopy machine id>` and its server name as the cluster's postgres system identifier. Segments land at `barman/<machine id>/<system identifier>/wals/<timeline + high segment>/<segment>.gz`, which barman-cloud and CNPG read and write as their own. Base backups stay in kopia, so only the WAL is barman-compatible.
 
 - The archive belongs to the cluster, not the definition: a cluster has one `archive_command`. The system identifier is set when a cluster is initialised, stamped in every WAL page, and kept across physical restores, replicas and promotions, so a restored or promoted cluster carries on in the same archive on a new timeline, and renaming or moving the definition changes nothing.
 - A freshly initialised cluster starts again at segment `000000010000000000000001`. Keyed by anything that outlives the cluster, a rebuilt cluster would put its segments on the old cluster's keys; the versioned bucket keeps the old objects, but the current version of each would be the wrong cluster's WAL. A new system identifier is a new archive, so that can't happen, and `pg_upgrade` starting a new archive costs nothing because PITR can't cross a major upgrade anyway.
-- The server id is Canopy's, from the host's registration record: the same id kopia's snapshots use as their source host, so the archive sits under the same backup subject as the base backups and carries on across a device replacement, as kopia's history does. It stays first because a copy restored onto another host keeps the system identifier; under its own server id, two copies promoting to the same timeline number can't collide. A restore onto the same host as a running original, such as a restore test, has archiving switched off, since it would share both parts of the key.
-- Canopy's session policy stays a plain per-server prefix. Finding an archive goes through Canopy or the backup's metadata, as it already does for kopia snapshots.
+- The machine id is Canopy's, from the host's registration record (which still calls it the server id): the same id kopia's snapshots use as their source host, so the archive sits under the same backup subject as the base backups and carries on across a device replacement, as kopia's history does. It stays first because a copy restored onto another host keeps the system identifier; under its own machine id, two copies promoting to the same timeline number can't collide. A restore onto the same host as a running original, such as a restore test, has archiving switched off, since it would share both parts of the key.
+- Canopy's session policy stays a plain per-machine prefix. Finding an archive goes through Canopy or the backup's metadata, as it already does for kopia snapshots.
 - kopia's repository is at the bucket root. In kopia 0.23.1, blob garbage collection deletes only under `p`, `q` and `s`, index and log cleanup work under `x`, `n`, `m`, `l` and `_log`, and Object Lock retention extension lists only `n`, `x`, `p`, `q` and the `kopia.repository` and `kopia.blobcfg` objects. Nothing kopia does reaches `barman/`.
 - That also means kopia never extends the lock on WAL objects. They keep the bucket's default 30-day lock from upload, so Canopy maintenance extends it on WAL still needed by the recovery window, as kopia does for its own blobs.
 
 ### Base backup interval: weekly by default
 
-When the WAL archive is enabled, base backups default to weekly, set through Canopy's existing per-type interval so a server can be tuned without new mechanism.
+When the WAL archive is enabled, base backups default to weekly, set through Canopy's existing per-type interval so a machine can be tuned without new mechanism.
 
 - The saving is snapshot I/O. kopia already uploads only what changed, but each run takes a snapshot and re-reads every changed 1 GiB segment file.
 - Worst-case restore replays up to seven days of WAL on top of downloading the base backup. Replay is single-threaded, so on a busy server this is long. Where that matters, a server's interval is shortened, judged from its WAL volume (`pg_stat_wal`) and a timed replay.
@@ -151,7 +151,7 @@ When the WAL archive is enabled, base backups default to weekly, set through Can
 
 #### Backstop when archiving stalls
 
-Canopy controls the cadence, so it narrows the week-old fallback itself. When a server's WAL archive has stalled for more than 12 hours, Canopy asks for a base backup at once and then daily, until archiving resumes.
+Canopy controls the cadence, so it narrows the week-old fallback itself. When a machine's WAL archive has stalled for more than 12 hours, Canopy asks for a base backup at once and then daily, until archiving resumes.
 
 - **Stalled is not the same as quiet.** An idle server writes no WAL, and has nothing to lose. So no new segment arriving is not enough on its own. The device reports, with its heartbeat, how far postgres has written WAL and the last segment postgres archived (from `pg_stat_archiver`). The archive has stalled when written WAL is ahead of what has reached the archive and has stayed that way for the threshold.
 - **When archiving resumes,** the archive has a hole. Point-in-time recovery can't cross it, so Canopy asks for one more base backup straight away to start a recoverable chain again, then returns to weekly.
@@ -200,7 +200,7 @@ Once the WAL archive exists, pgro can keep a restore current instead of restorin
 - **Fast restores.** Bringing a server back is `pg_promote()` on the standby rather than a base backup download plus up to a week of replay, which offsets the weekly base backup's replay cost.
 - **Continuous archive verification.** The standby is a restore that never stops: a missing or corrupt segment stalls it within minutes rather than surfacing at restore time. Canopy alerts on a standby that falls behind the archive.
 - **Current exports.** An export as of now runs `pg_dump` on the hot standby, with replay paused by `pg_wal_replay_pause()` for the dump's duration so replay neither conflicts with it nor cancels it. An export to a past time still restores afresh.
-- **Opt-in per server.** Each standby is a running postgres plus a PVC the size of the database, so it runs for the servers that warrant it, not the whole fleet.
+- **Opt-in per machine.** Each standby is a running postgres plus a PVC the size of the database, so it runs for the machines that warrant it, not the whole fleet.
 - **Rebuilds** come from the next base backup, which the stalled-archive backstop takes promptly after:
   - a gap in the archive, which stalls replay
   - a major version upgrade of the source
@@ -223,7 +223,7 @@ What it would give:
 
 What it costs:
 
-- **Identity.** Canopy has no notion of a Kubernetes-hosted server, so each CNPG cluster needs a Canopy identity. That could be a per-cluster registration held in a Secret, or Canopy accepting the cluster's k8s service account tokens (EKS OIDC) and mapping them to a server. Either way it depends on the Kubernetes work in Canopy.
+- **Identity.** Canopy has no notion of a Kubernetes-hosted server, so each CNPG cluster needs a Canopy identity. That could be a per-cluster registration held in a Secret, or Canopy accepting the cluster's k8s service account tokens (EKS OIDC) and mapping them to a machine. Either way it depends on the Kubernetes work in Canopy.
 - **Availability coupling.** Today archiving needs only IRSA. Through Canopy, a Canopy outage longer than a credential lifetime stops archiving, WAL piles up on the PVC, and a full PVC takes the cluster down. Canopy's own `meta-db` runs on CNPG, so it can't archive through Canopy at all. Either it stays on the Barman Cloud Plugin, or the plugin falls back to IRSA when Canopy is unreachable.
 - **CNPG-I surface.** Parity is needed for the parts BES clusters use or may use:
   - sidecar and job injection, and RBAC
@@ -243,7 +243,7 @@ The cheaper alternative is to keep the Barman Cloud Plugin as it is and have Can
 
 - WAL retention: devices cannot delete, so Canopy maintenance prunes WAL older than the recovery window, keeping whatever the oldest in-window base backup needs.
 - How Canopy represents a continuous archive: staleness of the newest WAL, recoverable window, gaps.
-- Standby credentials: a standby needs standing read access to its source's archive and base backups, which the 24-hour restore window doesn't give. That means a grant of its own in Canopy, and a way to choose which servers get a standby.
+- Standby credentials: a standby needs standing read access to its source's archive and base backups, which the 24-hour restore window doesn't give. That means a grant of its own in Canopy, and a way to choose which machines get a standby.
 - Exports:
   - Where the dump is written: an exports prefix in the group bucket, or a separate exports bucket. Either way it needs write access pgro's read-only restore credentials don't grant, and an expiry lifecycle.
   - How the operator gets it: an expiring presigned download link from Canopy, with every request and download in the audit log.
