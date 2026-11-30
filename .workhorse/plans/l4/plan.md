@@ -21,7 +21,7 @@ Bringing CNPG's backups under Canopy, and restoring CNPG backups onto Linux host
 | IRSA | IAM Roles for Service Accounts: a k8s pod gets AWS credentials by assuming an IAM role tied to its service account |
 | k8s | Kubernetes |
 | LVM | Linux Logical Volume Manager; thin-LVM is its thinly provisioned volumes, which can take cheap snapshots |
-| pgro | postgres-restore-operator, BES's k8s operator that restores kopia snapshots of Linux-host clusters into short-lived postgres pods |
+| pgro | postgres-restore-operator, BES's k8s operator that restores kopia snapshots of Linux and Windows host clusters into short-lived postgres pods |
 | PVC | PersistentVolumeClaim, a k8s volume |
 | PGDATA | a postgres cluster's data directory |
 | PGDG | the PostgreSQL Global Development Group's apt repository |
@@ -58,7 +58,7 @@ Bringing CNPG's backups under Canopy, and restoring CNPG backups onto Linux host
 - IRSA credentials; gzip for both data and WAL; no client-side encryption; retention by recovery window (3 days for Tamanu deployments, 30 for Canopy's own database).
 - Daily scheduled base backup plus continuous WAL archiving. Volume snapshots are deliberately not used for backups.
 - Every restore today goes through CNPG recovery in a scratch namespace, then `pg_dump | pg_restore`. Nothing restores a CNPG backup outside Kubernetes.
-- postgres-restore-operator restores kopia snapshots from Linux hosts into k8s; it does not touch barman.
+- postgres-restore-operator restores kopia snapshots from Linux and Windows hosts into k8s; it does not touch barman.
 
 ### barman-cloud format and tools
 
@@ -157,7 +157,7 @@ Backups are physical (volume snapshots, base backups, WAL), so none is directly 
 
 - An operator asks Canopy to export a given backup (type and snapshot id, and once a WAL archive exists, an optional target time). Canopy queues it as a request; pgro picks it up the way it already picks up restore-verification work.
 - pgro restores into a PVC exactly as it does for a `PostgresPhysicalRestore`, starts a throwaway postgres with archiving and replication settings stripped, dumps, uploads, and tears everything down. Most of this exists in pgro; the dump and upload are the new steps, plus WAL replay to a target time once the archive exists.
-- The postgres always runs in a container whose image matches the backup's major version: the official `postgres:<major>` image for Linux-host backups, as pgro does now. If card M4 brings CNPG backups under Canopy, those would use the CNPG image so their extensions are present. Nothing has to be installed on any host.
+- The postgres always runs in a container whose image matches the backup's major version: the official `postgres:<major>` image for host backups, Windows ones included, as pgro does now; pgro already handles the Windows-to-Linux differences. If card M4 brings CNPG backups under Canopy, those would use the CNPG image so their extensions are present. Nothing has to be installed on any host.
 - The export holds every database in the cluster: the globals (roles, tablespaces) as SQL, plus one custom-format dump per database, so a single database can be restored selectively with `pg_restore`.
 - Reading barman-layout objects (WAL for PITR, CNPG base backups) is needed by both bestool and pgro, so that code lives in a crate both depend on, as the Canopy client already does.
 
@@ -206,4 +206,3 @@ The cheaper alternative is to keep the Barman Cloud Plugin as it is and have Can
   - Whether the globals include role password hashes or are dumped with them stripped.
   - Packaging: one archive object, or a prefix of objects with a manifest.
   - Who may request an export, and whether it rides the existing 24-hour restore window or has its own gate.
-  - How a Windows backup is exported. pgro's containers are Linux, and postgres doesn't support moving a data directory between operating systems: Windows locale names (`English_United States.1252`) don't exist on Linux, and indexes built under Windows collation may not match. Options are a Windows runner, or rewriting locales and reindexing in the Linux container.
