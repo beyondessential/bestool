@@ -617,7 +617,14 @@ fn set_names(content: &str) -> BTreeSet<String> {
 	content
 		.lines()
 		.filter_map(|line| line.trim().split_once('='))
-		.filter(|(name, value)| !name.starts_with('#') && !value.trim().is_empty())
+		.filter(|(name, value)| {
+			let value = value.trim();
+			let unquoted = ['"', '\'']
+				.into_iter()
+				.find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+				.unwrap_or(value);
+			!name.starts_with('#') && !unquoted.is_empty()
+		})
 		.map(|(name, _)| name.trim().to_string())
 		.collect()
 }
@@ -850,7 +857,9 @@ mod tests {
 	#[test]
 	fn env_only_keys_set_by_the_env_file_pass_with_a_note() {
 		let config = json!({ "auth": { "secret": "a" }, "proxy": { "trusted": "loopback" } });
-		let env = set_names("# comment\nAUTH_SECRET=x\nPROXY_TRUSTED=\nTZ=Pacific/Auckland\n");
+		let env = set_names(
+			"# comment\nAUTH_SECRET=x\nPROXY_TRUSTED=\nDISK_PATH=\"\"\nTZ=Pacific/Auckland\n",
+		);
 		let check = evaluate_with_env(
 			&config,
 			&Value::Null,
