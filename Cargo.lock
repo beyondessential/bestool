@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "algae-cli"
-version = "1.1.14"
+version = "1.1.15"
 dependencies = [
  "age",
  "age-core",
@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "bestool"
-version = "2.5.23"
+version = "2.6.0"
 dependencies = [
  "algae-cli",
  "axum",
@@ -696,7 +696,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-alertd"
-version = "28.7.1"
+version = "29.0.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -734,7 +734,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-canopy"
-version = "0.7.22"
+version = "0.7.23"
 dependencies = [
  "algae-cli",
  "async-trait",
@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-postgres"
-version = "1.2.4"
+version = "1.2.5"
 dependencies = [
  "bytes",
  "fraction 0.17.0",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-psql"
-version = "1.7.24"
+version = "1.7.25"
 dependencies = [
  "aegis",
  "bestool-postgres",
@@ -873,7 +873,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-tamanu"
-version = "0.20.3"
+version = "0.21.0"
 dependencies = [
  "bestool-canopy",
  "bestool-postgres",
@@ -6358,7 +6358,7 @@ dependencies = [
 
 [[package]]
 name = "rpi-st7789v2-driver"
-version = "0.3.14"
+version = "0.3.15"
 dependencies = [
  "bitvec",
  "embedded-graphics",
