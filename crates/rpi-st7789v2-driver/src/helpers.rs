@@ -325,12 +325,14 @@ impl From<GateFlags> for u8 {
 		(match flags.mirror {
 			GateMirror::Local => 0,
 			GateMirror::Full => 1,
-		} << 4) | (match flags.interlace {
-			GateInterlace::Interlaced => 0,
-			GateInterlace::Progressive => 1,
-		} << 2) | match flags.scan_direction {
-			GateScanDirection::Ascending => 0,
-			GateScanDirection::Descending => 1,
-		}
+		} << 4)
+			| (match flags.interlace {
+				GateInterlace::Interlaced => 0,
+				GateInterlace::Progressive => 1,
+			} << 2)
+			| match flags.scan_direction {
+				GateScanDirection::Ascending => 0,
+				GateScanDirection::Descending => 1,
+			}
 	}
 }

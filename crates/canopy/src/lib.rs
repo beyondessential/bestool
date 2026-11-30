@@ -10,6 +10,7 @@
 //!   tailscale or mTLS auth path and routes calls accordingly;
 //! - [`connect`] and [`connect_to`], which probe for an auth path and build a
 //!   [`CanopyClient`] over one;
+//! - [`enrolment`], which enrols a host from a Canopy enrolment ticket;
 //! - [`registration`], and the backup helpers [`TargetOutcome`] and
 //!   [`ContainerCreds`].
 //!
@@ -30,6 +31,7 @@
 mod backup;
 pub mod certificates;
 mod connect;
+pub mod enrolment;
 pub mod machine_store;
 pub mod names;
 pub mod registration;

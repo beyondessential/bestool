@@ -197,7 +197,8 @@ impl TextCaster {
 							Err(Box::new(std::io::Error::other(format!(
 								"Failed to get type name: {}",
 								e
-							))) as Box<dyn Error + Send + Sync>)
+							)))
+								as Box<dyn Error + Send + Sync>)
 						})
 						.collect();
 				}

@@ -25,63 +25,82 @@ pub(crate) fn closed_url() -> String {
 pub(crate) struct Captured {
 	pub(crate) request_line: String,
 	pub(crate) headers: String,
+	pub(crate) body: String,
 }
 
 /// Bind a loopback socket and answer exactly one HTTP request with
 /// `response`, capturing the received request line, headers, and body.
 pub(crate) fn serve_once(response: &'static str) -> (String, std::thread::JoinHandle<Captured>) {
+	let (base, handle) = serve_each(vec![response]);
+	let handle = std::thread::spawn(move || handle.join().unwrap().pop().unwrap());
+	(base, handle)
+}
+
+/// Bind a loopback socket and answer one HTTP request per entry of
+/// `responses`, in order, each on its own connection, capturing each request.
+///
+/// Every response but the last needs `Connection: close`, so the client opens
+/// a new connection for the next request.
+pub(crate) fn serve_each(
+	responses: Vec<&'static str>,
+) -> (String, std::thread::JoinHandle<Vec<Captured>>) {
 	use std::io::{Read, Write};
 	use std::net::TcpListener;
 
 	let listener = TcpListener::bind("127.0.0.1:0").unwrap();
 	let base = format!("http://{}", listener.local_addr().unwrap());
 	let handle = std::thread::spawn(move || {
-		let (mut stream, _) = listener.accept().unwrap();
-		let mut buf = Vec::new();
-		let mut chunk = [0u8; 1024];
-		let header_end = loop {
-			if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-				break pos + 4;
-			}
-			let n = stream.read(&mut chunk).unwrap();
-			if n == 0 {
-				panic!("connection closed before headers were complete");
-			}
-			buf.extend_from_slice(&chunk[..n]);
-		};
+		let mut captured = Vec::new();
+		for response in responses {
+			let (mut stream, _) = listener.accept().unwrap();
+			let mut buf = Vec::new();
+			let mut chunk = [0u8; 1024];
+			let header_end = loop {
+				if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+					break pos + 4;
+				}
+				let n = stream.read(&mut chunk).unwrap();
+				if n == 0 {
+					panic!("connection closed before headers were complete");
+				}
+				buf.extend_from_slice(&chunk[..n]);
+			};
 
-		let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-		let content_length = head
-			.lines()
-			.find_map(|line| {
-				let (name, value) = line.split_once(':')?;
-				name.trim()
-					.eq_ignore_ascii_case("content-length")
-					.then(|| value.trim().parse::<usize>().ok())
-					.flatten()
-			})
-			.unwrap_or(0);
+			let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+			let content_length = head
+				.lines()
+				.find_map(|line| {
+					let (name, value) = line.split_once(':')?;
+					name.trim()
+						.eq_ignore_ascii_case("content-length")
+						.then(|| value.trim().parse::<usize>().ok())
+						.flatten()
+				})
+				.unwrap_or(0);
 
-		// Drain the request body so the client's send completes before we reply.
-		let mut drained = buf[header_end..].len();
-		while drained < content_length {
-			let n = stream.read(&mut chunk).unwrap();
-			if n == 0 {
-				break;
+			// Read the request body so the client's send completes before we reply.
+			let mut body = buf[header_end..].to_vec();
+			while body.len() < content_length {
+				let n = stream.read(&mut chunk).unwrap();
+				if n == 0 {
+					break;
+				}
+				body.extend_from_slice(&chunk[..n]);
 			}
-			drained += n;
+
+			stream.write_all(response.as_bytes()).unwrap();
+			stream.flush().unwrap();
+
+			let mut lines = head.lines();
+			let request_line = lines.next().unwrap_or_default().to_owned();
+			let headers = lines.collect::<Vec<_>>().join("\n");
+			captured.push(Captured {
+				request_line,
+				headers,
+				body: String::from_utf8_lossy(&body).into_owned(),
+			});
 		}
-
-		stream.write_all(response.as_bytes()).unwrap();
-		stream.flush().unwrap();
-
-		let mut lines = head.lines();
-		let request_line = lines.next().unwrap_or_default().to_owned();
-		let headers = lines.collect::<Vec<_>>().join("\n");
-		Captured {
-			request_line,
-			headers,
-		}
+		captured
 	});
 	(base, handle)
 }

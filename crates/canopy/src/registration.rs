@@ -478,7 +478,8 @@ mod tests {
 		let mode = std::fs::metadata(registration_file(dir.path()))
 			.unwrap()
 			.permissions()
-			.mode() & 0o777;
+			.mode()
+			& 0o777;
 		assert_eq!(mode, FILE_MODE, "expected {FILE_MODE:o}, got {mode:o}");
 	}
 
