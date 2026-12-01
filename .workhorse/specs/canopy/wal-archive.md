@@ -12,7 +12,6 @@ A destination is a bucket and a key prefix, with the bucket's region, matching b
 The caller also names the server, which is the next path segment beneath the prefix; everything the library reads or writes sits under `<prefix>/<server>/`.
 A server name is one non-empty path segment, without `/`.
 The prefix is joined to the server name with a single `/`, a trailing `/` on the prefix being ignored, and an empty prefix puts servers at the bucket's root.
-The library knows nothing of who issued the destination or what the server name means.
 
 Requests are signed with AWS Signature Version 4 for the `s3` service.
 Credentials come from a pluggable provider of the same kind the [S3P](s3-sigv4-proxy.md) proxy takes, which yields current credentials and refreshes them ahead of expiry, so a caller can back both with one implementation.
@@ -41,7 +40,7 @@ It reads `.zst`, `.gz` and unsuffixed (uncompressed) objects.
 An object with any other compression suffix that barman-cloud writes (`.bz2`, `.xz`, `.snappy`, `.lz4`) is reported as an unsupported compression, naming it.
 
 > [!NOTE]
-> gzip is read because it is barman-cloud's and CloudNativePG's usual choice, and uncompressed because it is barman-cloud's default.
+> gzip is read because CloudNativePG deployments commonly configure it, and uncompressed because it is barman-cloud's default.
 
 ## Archiving a file
 
@@ -128,8 +127,9 @@ The segment size is always given by the caller, who takes it from the base backu
 > [!NOTE]
 > A segment name alone does not say how many segments make up one log id, so a rollover to the next log id cannot be told from a gap without the segment size.
 
-The last reachable segment's upload time is an approximation of the latest time the archive can restore to.
-A segment uploaded late, for example after an outage, looks newer than the commits it holds, so a target time checked against it can still fail in replay.
+> [!NOTE]
+> The last reachable segment's upload time approximates the latest time the archive can restore to.
+> A segment uploaded late, for example after an outage, looks newer than the commits it holds, so a target time checked against it can still fail in replay.
 
 ## Failures and security
 
@@ -147,3 +147,9 @@ Connections to the store use TLS, unless the caller explicitly names a plaintext
 ## Interoperability
 
 An archive written by barman-cloud's WAL archive with zstd, gzip or no compression reads with this library.
+
+## Borrowed terms
+
+- [WAL segment](https://www.postgresql.org/docs/current/wal-internals.html): one fixed-size file of postgres's write-ahead log, named for its timeline and position.
+- [Timeline and timeline history file](https://www.postgresql.org/docs/current/continuous-archiving.html#BACKUP-TIMELINES): the numbered WAL history a cluster starts on each recovery that ends, and the file recording where each timeline branched from its parent.
+- [barman-cloud](https://github.com/EnterpriseDB/barman): barman's command-line tools that archive WAL and base backups straight to object storage, whose object layout this archive follows.
