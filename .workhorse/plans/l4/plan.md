@@ -149,7 +149,16 @@ Compatibility runs one way: the archive library reads what barman-cloud and CNPG
 
 ### Base backups record where replay starts
 
-Every `postgresql` base backup records, in its kopia snapshot tags, the timeline it was taken on, the WAL position at the snapshot (the backup's start position for the `pg_basebackup` fallback), and the cluster's WAL segment size.
+Every `postgresql` base backup records where replay from it starts in four kopia snapshot tags, beside the `pg-version` and `pg-cluster` tags the method already writes. Canopy reads them under these names, written into its device backup spec (BAK, "Base backups"):
+
+| Tag | Value |
+| --- | --- |
+| `pg-system-identifier` | The cluster's system identifier in decimal, the same value as the archive's server name |
+| `pg-timeline` | The timeline the backup was taken on, in decimal |
+| `pg-wal-start` | The WAL position replay starts at, as postgres prints it (`0/3000028`): the position at the snapshot, or the backup's start position for the `pg_basebackup` fallback |
+| `pg-wal-segment-size` | The cluster's WAL segment size in bytes, in decimal |
+
+- A snapshot that lacks any of the four, or has one that doesn't parse, is not a base backup of any archive. Until bestool writes them, Canopy shows nothing as recoverable, and prunes nothing from an archive whose cluster is still archiving.
 
 - Every question asked of the archive starts from a base backup: how far the archive replays unbroken from here, which a restore uses to check a target time before replaying, and which Canopy uses for the recoverable window, gap reporting and the retention cut-off. The starting segment name follows from the timeline and the WAL position.
 - The segment size is needed to tell a gap from the ordinary step to the next log id: a segment name alone does not say how many segments make up one log id, 256 at the default 16 MiB and fewer with a larger `--wal-segsize`.
