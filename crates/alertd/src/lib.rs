@@ -2,26 +2,44 @@ pub use bestool_canopy as canopy;
 pub use bestool_canopy::Redacted;
 
 pub mod check;
+#[cfg(feature = "daemon")]
 pub mod checks;
+#[cfg(feature = "daemon")]
 pub mod heal;
+pub mod host;
+#[cfg(feature = "daemon")]
 pub mod local_http;
+#[cfg(feature = "daemon")]
 pub mod mobile_usage;
+#[cfg(feature = "daemon")]
 pub mod msupply;
+#[cfg(feature = "daemon")]
 pub mod ownership;
+#[cfg(feature = "daemon")]
 pub mod progress;
+#[cfg(feature = "daemon")]
 pub mod runtime;
 pub mod server_info;
 pub mod stat;
+#[cfg(feature = "daemon")]
 pub mod store;
+#[cfg(feature = "daemon")]
 pub mod subject;
+#[cfg(feature = "daemon")]
 pub mod sweep;
+#[cfg(feature = "daemon")]
 pub mod sweep_cache;
+#[cfg(feature = "daemon")]
 pub mod tupaia;
 
+#[cfg(feature = "daemon")]
 pub use runtime::{CertificateSource, Compute, Duty, HttpRuntime, ServiceRuntime, TamanuDuty};
 pub use stat::{MetricsSnapshot, Stat, StatKind, StatusCounts};
+#[cfg(feature = "daemon")]
 pub use store::{CheckStore, Lifetime};
+#[cfg(feature = "daemon")]
 pub use subject::{ApplicationKind, HostedScope, Subject, TamanuScope};
+#[cfg(feature = "daemon")]
 pub use sweep::{
 	SweepResult, SweepTamanu, SweepTargets, discover_sweep_targets, overall_from_payload,
 	perform_sweep, resolve_sweep_targets,

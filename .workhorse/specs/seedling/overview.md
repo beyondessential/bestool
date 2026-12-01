@@ -40,12 +40,6 @@ An operator with no identity of their own, on a host with none either, is told h
 A command verifies the daemon it connects to against the identity the daemon publishes in its data directory for processes on the same host.
 Because a command runs beside the daemon, it can read that identity directly and needs neither a first-connection prompt nor a store of previously seen daemons.
 
-## Advertising the host identity
-
-A host's Seedling identity is unreadable to an unprivileged process, so a co-located tool cannot tell by itself whether elevating would gain it a working one.
-The local alert daemon's API answers that: its `/seedling` endpoint reports whether the host carries an identity, as `host_identity` on a JSON object.
-It reports presence only and never discloses the identity, so asking is safe from anywhere the API is reachable.
-
 ## Choosing where to act
 
 A command resolves the host into one of three states before it acts.

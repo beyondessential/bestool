@@ -285,18 +285,17 @@ mod linux {
 		Ok(raw.first().is_some_and(|u| u.3 == "active"))
 	}
 
-	/// True iff systemd has a unit file installed for `unit`. Mirrors
-	/// `systemctl list-unit-files <unit>` returning a row. Useful for
-	/// existence probes where the enabled/disabled state is irrelevant — e.g.
-	/// "is the template `tamanu-patientportal@.service` installed at all?".
-	pub async fn unit_file_exists(unit: &str) -> Result<bool> {
-		bounded("unit_file_exists", unit_file_exists_inner(unit)).await
+	/// The unit file state of `unit` as `systemctl is-enabled` names it
+	/// (`enabled`, `enabled-runtime`, `disabled`, `static`, `masked`, …), or
+	/// `None` when systemd has no unit file installed for it.
+	pub async fn unit_file_state(unit: &str) -> Result<Option<String>> {
+		bounded("unit_file_state", unit_file_state_inner(unit)).await
 	}
 
-	async fn unit_file_exists_inner(unit: &str) -> Result<bool> {
+	async fn unit_file_state_inner(unit: &str) -> Result<Option<String>> {
 		let mgr = manager().await?;
 		match mgr.get_unit_file_state(unit.to_string()).await {
-			Ok(_) => Ok(true),
+			Ok(state) => Ok(Some(state)),
 			Err(zbus::Error::MethodError(name, _, _))
 				if matches!(
 					name.as_str(),
@@ -305,35 +304,27 @@ mod linux {
 						| "org.freedesktop.DBus.Error.InvalidArgs"
 				) =>
 			{
-				Ok(false)
+				Ok(None)
 			}
 			Err(e) => Err(miette!("systemd get_unit_file_state({unit}) failed: {e}")),
 		}
+	}
+
+	/// True iff systemd has a unit file installed for `unit`. Mirrors
+	/// `systemctl list-unit-files <unit>` returning a row. Useful for
+	/// existence probes where the enabled/disabled state is irrelevant — e.g.
+	/// "is the template `tamanu-patientportal@.service` installed at all?".
+	pub async fn unit_file_exists(unit: &str) -> Result<bool> {
+		Ok(unit_file_state(unit).await?.is_some())
 	}
 
 	/// `systemctl is-enabled <unit>`. True for `enabled` and `enabled-runtime`,
 	/// false for `disabled`, `static`, `masked`, `alias`, `linked`, `not-found`,
 	/// and any not-loaded/not-installed errors.
 	pub async fn is_enabled(unit: &str) -> Result<bool> {
-		bounded("is_enabled", is_enabled_inner(unit)).await
-	}
-
-	async fn is_enabled_inner(unit: &str) -> Result<bool> {
-		let mgr = manager().await?;
-		match mgr.get_unit_file_state(unit.to_string()).await {
-			Ok(state) => Ok(state == "enabled" || state == "enabled-runtime"),
-			Err(zbus::Error::MethodError(name, _, _))
-				if matches!(
-					name.as_str(),
-					"org.freedesktop.systemd1.NoSuchUnit"
-						| "org.freedesktop.systemd1.NoSuchUnitFile"
-						| "org.freedesktop.DBus.Error.InvalidArgs"
-				) =>
-			{
-				Ok(false)
-			}
-			Err(e) => Err(miette!("systemd get_unit_file_state({unit}) failed: {e}")),
-		}
+		Ok(unit_file_state(unit)
+			.await?
+			.is_some_and(|state| state == "enabled" || state == "enabled-runtime"))
 	}
 
 	/// `systemctl start <units>` with mode `replace`. Fires StartUnit per unit
@@ -489,6 +480,9 @@ mod stub {
 	}
 	pub async fn unit_file_exists(_: &str) -> Result<bool> {
 		Ok(false)
+	}
+	pub async fn unit_file_state(_: &str) -> Result<Option<String>> {
+		Ok(None)
 	}
 	pub async fn start(_: &[String]) -> Result<()> {
 		bail!("{UNSUPPORTED}")

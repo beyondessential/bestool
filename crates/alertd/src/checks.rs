@@ -27,8 +27,9 @@ use super::subject::{ApplicationKind, ApplicationRef, HostedScope, TamanuScope};
 
 pub mod util;
 
+pub mod machine;
+
 pub mod billing_tags;
-pub mod btrfs;
 pub mod caddy_certs;
 pub mod caddy_resolvers;
 pub mod caddy_version;
@@ -38,8 +39,6 @@ pub mod canopy_registration;
 pub mod certificate_notification_errors;
 pub mod db_connect;
 pub mod db_version;
-pub mod disk_free;
-pub mod distrusted_roots;
 pub mod external_users;
 pub mod fhir_config;
 pub mod fhir_job_errors;
@@ -49,14 +48,10 @@ pub mod fhir_service_requests_unresolved;
 pub mod fhir_workers;
 pub mod held_captures;
 pub mod http_errors;
-pub mod inodes;
 pub mod ips;
 pub mod ips_errors;
 pub mod legacy_config;
-pub mod load;
-pub mod memory;
 pub mod migrations;
-pub mod munin;
 pub mod patient_communication_errors;
 pub mod patient_mandatory_nulls;
 pub mod pg_checksums;
@@ -73,10 +68,8 @@ pub mod sync_sessions;
 pub mod sync_snapshot_tables;
 pub mod sync_tablet_failures;
 pub mod tailscale;
-pub mod tailscale_config;
 pub mod tamanu_http;
 pub mod tamanu_service;
-pub mod time_sync;
 pub mod uptime;
 pub mod version_drift;
 
@@ -379,38 +372,6 @@ impl PgCx {
 	}
 }
 
-/// Whether the doctor is running as root (euid 0).
-///
-/// Asks the kernel via `geteuid()` rather than parsing `/proc/self/status`: the
-/// daemon runs under a sandbox that can refuse `/proc`, and a failed read there
-/// would wrongly read as "not root" — making the root daemon try to `sudo`.
-#[cfg(unix)]
-fn is_root() -> bool {
-	rustix::process::geteuid().is_root()
-}
-
-#[cfg(not(unix))]
-fn is_root() -> bool {
-	false
-}
-
-/// Build a command that runs `program` as root: directly when we already are,
-/// else via `sudo -n`. Some checks read root-only interfaces — btrfs ioctls
-/// (`device stats`), and the like — that see nothing as a normal user. The
-/// alertd daemon runs the sweep as root (direct); an interactive `bestool tamanu
-/// doctor` elevates instead of reporting blind. `-n` means it never waits on a
-/// password prompt — with passwordless sudo it works, otherwise it fails fast
-/// (and the check degrades) rather than blocking on a tty the daemon hasn't got.
-pub(crate) fn privileged(program: &str) -> tokio::process::Command {
-	if is_root() {
-		tokio::process::Command::new(program)
-	} else {
-		let mut cmd = tokio::process::Command::new("sudo");
-		cmd.arg("-n").arg(program);
-		cmd
-	}
-}
-
 /// `tokio_postgres::Error`'s top-level Display is the unhelpful `"db error"`.
 /// The actual SQL message lives in the optional `DbError` underneath; this
 /// helper surfaces it where present and falls back to the source chain.
@@ -643,21 +604,22 @@ pub fn all() -> Vec<CheckEntry> {
 			service_resources::postgres::run,
 			postgres
 		),
-		entry!("disk_free", disk_free::run, machine),
-		entry!("inodes", inodes::run, machine),
-		entry!("btrfs", btrfs::run, machine),
+		entry!("disk_free", machine::disk_free, machine),
+		entry!("inodes", machine::inodes, machine),
+		entry!("btrfs", machine::btrfs, machine),
 		// Filesystem-level snapshots, and what they capture is not confined to any
 		// one application's database, so they are the machine's concern.
 		entry!("held_captures", held_captures::run, machine),
-		entry!("memory", memory::run, machine),
-		entry!("load", load::run, machine),
+		entry!("memory", machine::memory, machine),
+		entry!("load", machine::load, machine),
 		// Uptime is already a machine fact; the soft "recently rebooted" warning is
 		// CLI-only, so keep it off the wire.
 		entry!("uptime", uptime::run, machine, off_wire),
-		entry!("time_sync", time_sync::run, machine),
-		// Reads the host's trust store and those of the Tamanu runtime the machine
-		// runs, which is found through the machine rather than an application.
-		entry!("distrusted_roots", distrusted_roots::run, machine),
+		entry!("time_sync", machine::time_sync, machine),
+		// Reads the host's own trust store, which is the machine's rather than
+		// any application's. An application verifying against a trust store
+		// shipped in its own build is graded where that build is made.
+		entry!("distrusted_roots", machine::distrusted_roots, machine),
 		// Needs a reachable Tamanu DB / deployment but not the config files, so it
 		// runs against a `TAMANU_DATABASE_URL`-only host too.
 		entry!("tamanu_http", tamanu_http::run, tamanu_app),
@@ -681,7 +643,7 @@ pub fn all() -> Vec<CheckEntry> {
 		// front of it happens to be reached.
 		entry!("http_errors", http_errors::run, tamanu_app),
 		entry!("tailscale", tailscale::run, machine, off_wire),
-		entry!("tailscale_config", tailscale_config::run, machine),
+		entry!("tailscale_config", machine::tailscale_config, machine),
 		// bestool's own Canopy enrolment is the machine's: it reports so Canopy sees
 		// an incomplete registration before it blocks backups.
 		entry!(
@@ -696,7 +658,7 @@ pub fn all() -> Vec<CheckEntry> {
 		entry!("ips", ips::run, machine, off_wire),
 		// Reports whether munin-node is installed as a machine fact (off the wire,
 		// like `ips`); not a health signal.
-		entry!("munin", munin::run, machine, off_wire),
+		entry!("munin", machine::munin, machine, off_wire),
 		// Read against the machine, so a machine hosting several applications
 		// carries one set of tags rather than one per application.
 		entry!("billing_tags", billing_tags::run, machine),

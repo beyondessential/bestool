@@ -1428,12 +1428,12 @@ mod tests {
 
 	fn machine_info() -> server_info::MachineInfo {
 		server_info::MachineInfo {
-			bestool_version: "0.0.0-test".into(),
+			bestool_version: Some("0.0.0-test".into()),
 			hostname: Some("box".into()),
 			os_timezone: Some("Pacific/Auckland".into()),
-			uptime_secs: 1,
-			cpu_cores: 1,
-			total_memory_bytes: 1,
+			uptime_secs: Some(1),
+			cpu_cores: Some(1),
+			total_memory_bytes: Some(1),
 			os_kind: "linux",
 			os_name: None,
 			os_version: None,
@@ -1442,9 +1442,9 @@ mod tests {
 			virtualised: None,
 			virtualisation: None,
 			filesystems: Vec::new(),
-			ipv4: true,
-			ipv6: false,
-			nat64: false,
+			ipv4: Some(true),
+			ipv6: Some(false),
+			nat64: Some(false),
 			instance_tags: None,
 		}
 	}
@@ -2052,8 +2052,8 @@ mod tests {
 
 	#[test]
 	fn an_application_reports_no_bestool_version() {
-		// The bestool version answers whether the agent on the machine needs
-		// upgrading, so it is the machine's fact and no application carries it.
+		// The bestool version is about what is installed on the machine, so it
+		// is the machine's fact and no application carries it.
 		let payload = build_payload(&machine_info(), &central_and_postgres(), &[]).unwrap();
 
 		let machine_detail = &payload.machine.as_ref().unwrap().detail;
@@ -2065,6 +2065,18 @@ mod tests {
 		assert!(!app_detail.contains_key("bestoolVersion"));
 		assert!(!app_detail.contains_key("hostname"));
 		assert_eq!(app_detail.get("tamanuVersion").unwrap(), "2.0.0");
+	}
+
+	#[test]
+	fn a_machine_without_bestool_reports_no_bestool_version() {
+		let machine = server_info::MachineInfo {
+			bestool_version: None,
+			..machine_info()
+		};
+		let payload = build_payload(&machine, &central_and_postgres(), &[]).unwrap();
+		let machine_detail = &payload.machine.as_ref().unwrap().detail;
+		assert!(!machine_detail.contains_key("bestoolVersion"));
+		assert!(machine_detail.contains_key("hostname"));
 	}
 
 	#[test]

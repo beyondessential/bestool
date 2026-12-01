@@ -59,12 +59,6 @@ pub enum HostIdentity {
 }
 
 impl HostIdentity {
-	/// Whether the host carries an identity for us at all, regardless of
-	/// whether this process can read it.
-	pub fn present(&self) -> bool {
-		!matches!(self, Self::Absent)
-	}
-
 	/// Whether reaching this identity requires running elevated.
 	pub fn needs_elevation(&self) -> bool {
 		matches!(self, Self::NeedsElevation(_))
@@ -164,7 +158,6 @@ mod tests {
 	fn a_readable_key_is_usable_as_is() {
 		let id = classify(path(), Ok(()), false);
 		assert_eq!(id, HostIdentity::Readable(path()));
-		assert!(id.present());
 		assert!(!id.needs_elevation());
 	}
 
@@ -172,7 +165,6 @@ mod tests {
 	fn a_missing_key_is_absent() {
 		let id = classify(path(), Err(io::Error::from(io::ErrorKind::NotFound)), false);
 		assert_eq!(id, HostIdentity::Absent);
-		assert!(!id.present());
 		assert!(!id.needs_elevation());
 	}
 
@@ -184,7 +176,6 @@ mod tests {
 			false,
 		);
 		assert_eq!(id, HostIdentity::NeedsElevation(path()));
-		assert!(id.present(), "the host does carry an identity for us");
 		assert!(id.needs_elevation());
 	}
 

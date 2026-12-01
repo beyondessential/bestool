@@ -8,11 +8,13 @@
 //! check); any filesystem `df` reports with a zero inode total is skipped for
 //! the same reason.
 //!
-//! Linux-only: reads `df -P -i -T`. Skips elsewhere or when `df` is unavailable.
+//! Linux-only: reads `df -P -i -T -l`, which lists local filesystems alone,
+//! and the mount table for which of them are mounted read-only.
+//!
+//! spec: CHK-HST#inodes
 
-use tokio::process::Command;
+use std::path::PathBuf;
 
-use super::MachineCx;
 use crate::Stat;
 use crate::check::{Check, Instance};
 
@@ -21,52 +23,96 @@ const NAME: &str = "inodes";
 const WARN_PCT: f64 = 85.0;
 const FAIL_PCT: f64 = 95.0;
 
-pub async fn run(_ctx: MachineCx) -> Check {
-	if !cfg!(target_os = "linux") {
-		return Check::skip(
-			NAME,
-			"not supported on this platform",
-			"inode accounting is read from Linux `df`",
-		);
+/// Gather and grade every inode-counted filesystem not in `excluded`.
+pub async fn run(excluded: &[PathBuf]) -> Check {
+	match gather(excluded).await {
+		Ok(filesystems) => grade(&filesystems),
+		Err(outcome) => outcome,
 	}
+}
 
-	let output = match Command::new("df").args(["-P", "-i", "-T"]).output().await {
+/// The local, writable, inode-counted filesystems, less the mounts `excluded`
+/// names (see [`is_excluded_mount`](super::is_excluded_mount)).
+#[cfg(target_os = "linux")]
+pub async fn gather(excluded: &[PathBuf]) -> Result<Vec<FsInodes>, Check> {
+	use tokio::process::Command;
+
+	let output = match Command::new("df")
+		.args(["-P", "-i", "-T", "-l"])
+		.output()
+		.await
+	{
 		Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
 		Ok(o) => {
-			// df ran but failed, so we couldn't read inode usage at all — the
-			// check couldn't run. That's broken, not a skip (which is for df not
-			// being present at all, handled below).
-			return Check::broken(
+			return Err(Check::broken(
 				NAME,
 				"df failed",
 				format!(
-					"`df -PiT` exited {}: {}",
+					"`df -PiTl` exited {}: {}",
 					o.status,
 					String::from_utf8_lossy(&o.stderr).trim()
 				),
-			);
+			));
 		}
-		Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-			return Check::skip(NAME, "df not found", "`df` not on PATH");
+		Err(e) => {
+			return Err(Check::broken(
+				NAME,
+				"df unavailable",
+				format!("could not run df: {e}"),
+			));
 		}
-		Err(e) => return Check::skip(NAME, "df unavailable", format!("could not run df: {e}")),
 	};
 
-	let filesystems = parse_df(&output);
+	let mounts = super::mountinfo::read().await.map_err(|err| {
+		Check::broken(
+			NAME,
+			"mount table unreadable",
+			format!("could not read /proc/self/mountinfo: {err}"),
+		)
+	})?;
+
+	let filesystems = select(parse_df(&output), &mounts, excluded);
 	if filesystems.is_empty() {
-		return Check::skip(
+		return Err(Check::skip(
 			NAME,
 			"no inode-counted filesystems",
-			"every mounted filesystem reports no fixed inode count (e.g. btrfs)",
-		);
+			"no local, writable filesystem with a fixed inode count is mounted",
+		));
 	}
+	Ok(filesystems)
+}
 
-	grade(&filesystems)
+#[cfg(not(target_os = "linux"))]
+pub async fn gather(_excluded: &[PathBuf]) -> Result<Vec<FsInodes>, Check> {
+	Err(Check::skip(
+		NAME,
+		"not supported on this platform",
+		"inode accounting is read from Linux `df`",
+	))
+}
+
+/// Drop the read-only mounts, whose inodes nothing on this machine can use up,
+/// and the ones the consumer leaves out. A mount point mounted over several
+/// times is as its topmost mount says, which is the one `df` reports.
+#[cfg(any(target_os = "linux", test))]
+fn select(
+	filesystems: Vec<FsInodes>,
+	mounts: &[super::mountinfo::Mount],
+	excluded: &[PathBuf],
+) -> Vec<FsInodes> {
+	filesystems
+		.into_iter()
+		.filter(|fs| {
+			let mount = std::path::Path::new(&fs.mount);
+			let read_only = super::mountinfo::at(mounts, mount).is_some_and(|m| m.read_only);
+			!read_only && !super::is_excluded_mount(mount, excluded)
+		})
+		.collect()
 }
 
 /// One instance per filesystem, keyed by its mount point, each graded on its own
 /// inode use. The headline names the fullest.
-fn grade(filesystems: &[FsInodes]) -> Check {
+pub fn grade(filesystems: &[FsInodes]) -> Check {
 	let mut worst_pct = 0.0_f64;
 	let mut worst: Option<String> = None;
 	let mut instances = Vec::new();
@@ -114,11 +160,14 @@ fn grade(filesystems: &[FsInodes]) -> Check {
 	Check::instanced(NAME, summary, instances).with_stats(stats)
 }
 
-struct FsInodes {
-	mount: String,
-	fstype: String,
-	total: u64,
-	used: u64,
+/// One filesystem's inode use.
+#[derive(Debug, Clone)]
+pub struct FsInodes {
+	/// Its mount point, which keys its instance.
+	pub mount: String,
+	pub fstype: String,
+	pub total: u64,
+	pub used: u64,
 }
 
 impl FsInodes {
@@ -135,6 +184,12 @@ impl FsInodes {
 /// `Filesystem Type Inodes IUsed IFree IUse% Mounted on`; the mountpoint is
 /// last and may contain spaces, so it's rejoined from the remaining fields.
 /// btrfs and any filesystem reporting a zero inode total are dropped.
+///
+/// `df` prints a mount point as it reads, undoing the octal escapes the kernel
+/// writes it with, so a path here holds its spaces literally and matches one
+/// from the mount table, which [`mountinfo`](super::mountinfo) unescapes to the
+/// same form.
+#[cfg(any(target_os = "linux", test))]
 fn parse_df(output: &str) -> Vec<FsInodes> {
 	let mut out = Vec::new();
 	for line in output.lines().skip(1) {
@@ -222,6 +277,30 @@ mod tests {
 			.find(|i| i.key == "/")
 			.unwrap();
 		assert!(root.status.is_fatal());
+	}
+
+	#[test]
+	fn read_only_and_excluded_mounts_are_left_out() {
+		let mounts = crate::host::mountinfo::parse(
+			"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n\
+			 2 1 0:5 / /run rw - tmpfs tmpfs rw\n\
+			 3 1 8:3 / /var rw - ext4 /dev/sdc1 rw\n\
+			 4 1 8:3 / /var ro - ext4 /dev/sdc1 rw\n\
+			 5 1 9:1 / /srv/with\\040space rw - xfs store rw\n",
+		);
+		let kept = select(parse_df(DF), &mounts, &[PathBuf::from("/run")]);
+		let kept: Vec<&str> = kept.iter().map(|f| f.mount.as_str()).collect();
+		assert_eq!(kept, vec!["/", "/srv/with space"]);
+	}
+
+	#[test]
+	fn a_snap_mount_reporting_no_free_inodes_is_left_out() {
+		let df = "Filesystem Type Inodes IUsed IFree IUse% Mounted on\n\
+		          /dev/loop1 squashfs 1200 1200 0 100% /snap/core/123\n";
+		let mounts = crate::host::mountinfo::parse(
+			"24 22 7:1 / /snap/core/123 ro,nodev - squashfs /dev/loop1 ro\n",
+		);
+		assert!(select(parse_df(df), &mounts, &[]).is_empty());
 	}
 
 	#[test]

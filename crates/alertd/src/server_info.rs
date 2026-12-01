@@ -5,7 +5,7 @@ use std::{
 	collections::BTreeMap,
 	io,
 	net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-	path::Path,
+	path::PathBuf,
 	time::Duration,
 };
 
@@ -15,7 +15,9 @@ use tokio::net::TcpStream;
 use tracing::debug;
 use url::Url;
 
-use bestool_tamanu::server_info::{detect_node_version, detect_virtualisation};
+pub use virtualisation::detect_virtualisation;
+
+mod virtualisation;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -31,7 +33,9 @@ const IPV6_PROBE_ADDR: SocketAddr = SocketAddr::new(
 );
 const NAT64_PROBE_HOST: &str = "ipv4only.arpa";
 
-#[derive(Debug, Clone, Serialize)]
+/// One filesystem mounted from a storage device, at the mount point it is
+/// known by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Filesystem {
 	pub mountpoint: String,
@@ -49,10 +53,13 @@ pub struct Filesystem {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineInfo {
-	/// The version of bestool running on this machine. A machine fact: it
-	/// answers whether the agent here needs upgrading, and an application with
-	/// no agent alongside it has none.
-	pub bestool_version: String,
+	/// The version of bestool installed on this machine, for information and
+	/// statistics. Absent where the reporting agent is not bestool and bestool
+	/// is not installed. A machine fact: an application has none.
+	///
+	/// spec: SUBJ
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub bestool_version: Option<String>,
 	pub hostname: Option<String>,
 	/// OS-level system timezone. Distinct from an application's configured
 	/// zone, which is reported against the application; drift between the two
@@ -60,14 +67,23 @@ pub struct MachineInfo {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub os_timezone: Option<String>,
 
-	pub uptime_secs: u64,
+	/// Seconds since boot. Like the processor count and the memory below,
+	/// absent when the operating system gave no reading, which it reports as
+	/// zero, rather than sent as that zero.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub uptime_secs: Option<u64>,
 	/// Logical CPU count (what load average is relative to, i.e. `nproc`).
-	pub cpu_cores: usize,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub cpu_cores: Option<usize>,
 	/// Total physical memory, in bytes.
-	pub total_memory_bytes: u64,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub total_memory_bytes: Option<u64>,
 	pub os_kind: &'static str,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub os_name: Option<String>,
+	/// The operating system's version, such as os-release's `VERSION_ID`.
+	/// Absent where the system names none, as a rolling release does, rather
+	/// than filled with a description of the release.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub os_version: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -84,9 +100,14 @@ pub struct MachineInfo {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub virtualisation: Option<String>,
 	pub filesystems: Vec<Filesystem>,
-	pub ipv4: bool,
-	pub ipv6: bool,
-	pub nat64: bool,
+	/// Whether the machine reaches the internet over IPv4, IPv6, and NAT64,
+	/// `null` for one nothing determined. Always serialised, including the
+	/// null, for the reason [`virtualised`](Self::virtualised) is: a consumer
+	/// whose own probe could not tell says so, rather than reporting the
+	/// machine unreachable.
+	pub ipv4: Option<bool>,
+	pub ipv6: Option<bool>,
+	pub nat64: Option<bool>,
 	/// EC2 instance tags read from IMDS, when running on an AWS instance that
 	/// exposes them. Absent off-EC2 or when instance metadata tags aren't
 	/// enabled for the instance.
@@ -190,41 +211,50 @@ pub struct ServerFacts {
 	pub tamanu_server_kind: Option<&'static str>,
 }
 
-/// Build the machine's, Tamanu's, and Postgres's fact blocks.
-///
-/// The two are gathered together because one pass over the host answers both,
-/// but nothing crosses between them: each field lands on the subject it is
-/// actually about, so a fact is absent when its subject genuinely lacks it.
-/// The application block is meaningful only when the host has an application;
-/// on a machine with none the caller discards it.
-///
-/// `bestool_version` is the version of the *calling* binary — it must be
-/// provided by the caller (`env!("CARGO_PKG_VERSION")` resolved in the bestool
-/// crate) rather than evaluated here, since in this library crate it would
-/// resolve to the library's own version instead of the running binary's.
+/// Whether the machine reaches the internet, each way it may.
 ///
 /// spec: SUBJ
-pub async fn gather(
-	bestool_version: &str,
-	tamanu_version: Option<String>,
-	facts: ServerFacts,
-) -> (MachineInfo, TamanuInfo, PostgresInfo) {
-	let disks = Disks::new_with_refreshed_list();
-	let filesystems = disks
-		.iter()
-		.map(|d| Filesystem {
-			mountpoint: d.mount_point().to_string_lossy().to_string(),
-			fs_type: d.file_system().to_string_lossy().to_string(),
-		})
-		.collect();
+#[derive(Debug, Clone, Copy)]
+pub struct Reachability {
+	pub ipv4: bool,
+	pub ipv6: bool,
+	pub nat64: bool,
+}
 
-	let virt = detect_virtualisation().await;
+/// Probe what the machine reaches, by opening a connection each way.
+///
+/// Apart from [`gather_machine`], so a consumer that determines reachability
+/// through its own probes takes the machine's other facts without making these
+/// requests and discarding their answers.
+pub async fn probe_reachability() -> Reachability {
+	let (ipv4, ipv6, nat64) = futures::join!(probe_ipv4(), probe_ipv6(), probe_nat64());
+	Reachability { ipv4, ipv6, nat64 }
+}
+
+/// The machine's own facts, gathered without any application on it.
+///
+/// `bestool_version` is the version of bestool installed on the machine, when
+/// it is. `excluded_mounts` are the mounts the consumer leaves out of the
+/// `inodes` check, which the filesystems fact leaves out too (see
+/// [`is_excluded_mount`](crate::host::is_excluded_mount)).
+///
+/// Reachability is left undetermined: a consumer that reports it takes it from
+/// [`probe_reachability`], or from its own probes, and attaches it with
+/// [`MachineInfo::with_reachability`].
+///
+/// spec: SUBJ
+pub async fn gather_machine(
+	bestool_version: Option<&str>,
+	excluded_mounts: &[PathBuf],
+) -> MachineInfo {
+	let (virt, instance_tags, filesystems) = futures::join!(
+		detect_virtualisation(),
+		fetch_imds_tags(),
+		filesystems(excluded_mounts)
+	);
 	// No answer stays no answer: `None` here means "couldn't tell", never "bare
 	// metal".
 	let virtualised = virt.as_deref().map(|virt| virt != "none");
-
-	let (ipv4, ipv6, nat64, instance_tags) =
-		futures::join!(probe_ipv4(), probe_ipv6(), probe_nat64(), fetch_imds_tags());
 
 	let os_timezone = jiff::tz::TimeZone::system()
 		.iana_name()
@@ -235,14 +265,120 @@ pub async fn gather(
 			.with_cpu(CpuRefreshKind::nothing())
 			.with_memory(MemoryRefreshKind::nothing().with_ram()),
 	);
-	let cpu_cores = sys.cpus().len();
-	let total_memory_bytes = sys.total_memory();
 
-	let node_version = detect_node_version(
-		facts.tamanu_root.as_deref().map(Path::new),
-		tamanu_version.as_deref(),
-	)
-	.await;
+	MachineInfo {
+		bestool_version: bestool_version.map(str::to_string),
+		hostname: System::host_name(),
+		os_timezone,
+		uptime_secs: Some(System::uptime()).filter(|&secs| secs > 0),
+		cpu_cores: Some(sys.cpus().len()).filter(|&cores| cores > 0),
+		total_memory_bytes: Some(sys.total_memory()).filter(|&bytes| bytes > 0),
+		os_kind: if cfg!(target_os = "linux") {
+			"linux"
+		} else if cfg!(target_os = "windows") {
+			"windows"
+		} else if cfg!(target_os = "macos") {
+			"macos"
+		} else {
+			"other"
+		},
+		os_name: System::name(),
+		os_version: System::os_version(),
+		kernel: System::kernel_version(),
+		arch: std::env::consts::ARCH.to_string(),
+		virtualised,
+		virtualisation: virt,
+		filesystems,
+		ipv4: None,
+		ipv6: None,
+		nat64: None,
+		instance_tags,
+	}
+}
+
+/// The filesystems mounted from a storage device, each once, at the mount point
+/// it is known by (see [`known_as`](crate::host::mountinfo::known_as)), less the mounts
+/// `excluded_mounts` names. Without the mount table, sysinfo's list of disks
+/// stands in, one entry per mount.
+///
+/// spec: SUBJ#reported-facts
+#[cfg(target_os = "linux")]
+async fn filesystems(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
+	match crate::host::mountinfo::read().await {
+		Ok(mounts) => crate::host::mountinfo::storage_filesystems(&mounts, excluded_mounts)
+			.into_iter()
+			.map(|(mountpoint, fs_type)| Filesystem {
+				mountpoint: mountpoint.to_string_lossy().into_owned(),
+				fs_type,
+			})
+			.collect(),
+		Err(err) => {
+			debug!(%err, "mount table unreadable; listing filesystems from sysinfo");
+			disks(excluded_mounts)
+		}
+	}
+}
+
+/// The machine's disks, one per mount: a drive letter each on Windows.
+#[cfg(not(target_os = "linux"))]
+async fn filesystems(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
+	disks(excluded_mounts)
+}
+
+fn disks(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
+	Disks::new_with_refreshed_list()
+		.iter()
+		.filter(|d| !crate::host::is_excluded_mount(d.mount_point(), excluded_mounts))
+		.map(|d| Filesystem {
+			mountpoint: d.mount_point().to_string_lossy().into_owned(),
+			fs_type: d.file_system().to_string_lossy().into_owned(),
+		})
+		.collect()
+}
+
+impl MachineInfo {
+	/// Report what the machine reaches, as probed.
+	pub fn with_reachability(mut self, reachability: Reachability) -> Self {
+		self.ipv4 = Some(reachability.ipv4);
+		self.ipv6 = Some(reachability.ipv6);
+		self.nat64 = Some(reachability.nat64);
+		self
+	}
+}
+
+/// Build the machine's, Tamanu's, and Postgres's fact blocks, as the alertd
+/// daemon and the doctor report them.
+///
+/// The three are gathered together because one pass over the host answers
+/// them all, but nothing crosses between them: each field lands on the subject
+/// it is actually about, so a fact is absent when its subject genuinely lacks
+/// it. The application block is meaningful only when the host has an
+/// application; on a machine with none the caller discards it.
+///
+/// `bestool_version` is the version of the *calling* binary — it must be
+/// provided by the caller (`env!("CARGO_PKG_VERSION")` resolved in the bestool
+/// crate) rather than evaluated here, since in this library crate it would
+/// resolve to the library's own version instead of the running binary's.
+///
+/// spec: SUBJ
+#[cfg(feature = "daemon")]
+pub async fn gather(
+	bestool_version: &str,
+	tamanu_version: Option<String>,
+	facts: ServerFacts,
+) -> (MachineInfo, TamanuInfo, PostgresInfo) {
+	let excluded_mounts = crate::checks::machine::excluded_mounts();
+	// The probes are the slowest thing here off-network, so they run alongside
+	// the rest rather than after it.
+	let (machine, reachability, node_version) = futures::join!(
+		gather_machine(Some(bestool_version), &excluded_mounts),
+		probe_reachability(),
+		bestool_tamanu::server_info::detect_node_version(
+			facts.tamanu_root.as_deref().map(std::path::Path::new),
+			tamanu_version.as_deref(),
+		),
+	);
+	let machine = machine.with_reachability(reachability);
 
 	let application = TamanuInfo {
 		tamanu_version,
@@ -257,35 +393,6 @@ pub async fn gather(
 
 	let postgres = PostgresInfo {
 		pg_version: facts.pg_version,
-	};
-
-	let machine = MachineInfo {
-		bestool_version: bestool_version.to_string(),
-		hostname: System::host_name(),
-		os_timezone,
-		uptime_secs: System::uptime(),
-		cpu_cores,
-		total_memory_bytes,
-		os_kind: if cfg!(target_os = "linux") {
-			"linux"
-		} else if cfg!(target_os = "windows") {
-			"windows"
-		} else if cfg!(target_os = "macos") {
-			"macos"
-		} else {
-			"other"
-		},
-		os_name: System::name(),
-		os_version: System::os_version().or_else(System::long_os_version),
-		kernel: System::kernel_version(),
-		arch: std::env::consts::ARCH.to_string(),
-		virtualised,
-		virtualisation: virt,
-		filesystems,
-		ipv4,
-		ipv6,
-		nat64,
-		instance_tags,
 	};
 
 	(machine, application, postgres)
@@ -473,5 +580,72 @@ mod tests {
 				.get("activeMobileDevices")
 				.is_none()
 		);
+	}
+
+	#[tokio::test]
+	async fn the_machine_facts_determine_no_reachability_by_themselves() {
+		let machine = gather_machine(None, &[]).await;
+		assert_eq!(
+			(machine.ipv4, machine.ipv6, machine.nat64),
+			(None, None, None)
+		);
+
+		let machine = machine.with_reachability(Reachability {
+			ipv4: true,
+			ipv6: false,
+			nat64: false,
+		});
+		assert_eq!(
+			(machine.ipv4, machine.ipv6, machine.nat64),
+			(Some(true), Some(false), Some(false))
+		);
+	}
+
+	/// Canopy reads these three by key, and a machine nothing determined them
+	/// for says so rather than reporting itself unreachable.
+	#[test]
+	fn reachability_goes_out_as_a_bool_or_a_null() {
+		let probed = MachineInfo {
+			ipv4: Some(true),
+			ipv6: Some(false),
+			..machine_info()
+		};
+		let probed = serde_json::to_value(&probed).unwrap();
+		assert_eq!(probed["ipv4"], serde_json::json!(true));
+		assert_eq!(probed["ipv6"], serde_json::json!(false));
+
+		let undetermined = serde_json::to_value(machine_info()).unwrap();
+		assert_eq!(undetermined["ipv4"], serde_json::Value::Null);
+		assert_eq!(undetermined["nat64"], serde_json::Value::Null);
+	}
+
+	#[test]
+	fn an_unread_hardware_fact_is_left_out() {
+		let json = serde_json::to_value(machine_info()).unwrap();
+		assert_eq!(json["cpuCores"], serde_json::json!(1));
+		assert!(json.get("totalMemoryBytes").is_none());
+	}
+
+	fn machine_info() -> MachineInfo {
+		MachineInfo {
+			bestool_version: None,
+			hostname: None,
+			os_timezone: None,
+			uptime_secs: Some(1),
+			cpu_cores: Some(1),
+			total_memory_bytes: None,
+			os_kind: "linux",
+			os_name: None,
+			os_version: None,
+			kernel: None,
+			arch: "x86_64".into(),
+			virtualised: None,
+			virtualisation: None,
+			filesystems: Vec::new(),
+			ipv4: None,
+			ipv6: None,
+			nat64: None,
+			instance_tags: None,
+		}
 	}
 }
