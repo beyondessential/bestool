@@ -27,7 +27,7 @@ What bestool proposes that Canopy take on:
 
 The bestool archiving and restore cards depend on the enabling, state, destinations and credentials parts.
 
-## Continuous WAL archiving for postgresql backups
+## Continuous WAL archiving for postgresql backups · V4
 
 Hosts running the `postgresql` method archive every WAL segment to the destination Canopy hands down, under the cluster's postgres system identifier, once Canopy names the cluster to archive. The device API it meets is in the plan, as Canopy card M7 built it.
 
