@@ -144,6 +144,14 @@ The archive is barman's layout for WAL only. Canopy hands down barman's destinat
 - kopia's repository is at the bucket root. In kopia 0.23.1, blob garbage collection deletes only under `p`, `q` and `s`, index and log cleanup work under `x`, `n`, `m`, `l` and `_log`, and Object Lock retention extension lists only `n`, `x`, `p`, `q` and the `kopia.repository` and `kopia.blobcfg` objects. Nothing kopia does reaches `barman/`.
 - That also means kopia never extends the lock on WAL objects. They keep the bucket's default 30-day lock from upload, so Canopy maintenance extends it on WAL still needed by the recovery window, as kopia does for its own blobs.
 
+### Base backups record where replay starts
+
+Every `postgresql` base backup records, in its kopia snapshot tags, the timeline it was taken on, the WAL position at the snapshot (the backup's start position for the `pg_basebackup` fallback), and the cluster's WAL segment size.
+
+- Every question asked of the archive starts from a base backup: how far the archive replays unbroken from here, which a restore uses to check a target time before replaying, and which Canopy uses for the recoverable window, gap reporting and the retention cut-off. The starting segment name follows from the timeline and the WAL position.
+- The segment size is needed to tell a gap from the ordinary step to the next log id: a segment name alone does not say how many segments make up one log id, 256 at the default 16 MiB and fewer with a larger `--wal-segsize`.
+- These belong on the base backup rather than in the heartbeat, because they describe one backup rather than the machine's current state, and a restore asks them of a backup that may be weeks old.
+
 ### Base backup interval: weekly by default
 
 Once a machine reports that it is archiving WAL, its base backups default to weekly, set through Canopy's existing per-type interval so a machine can be tuned without new mechanism.

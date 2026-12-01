@@ -34,6 +34,7 @@ Hosts running the `postgresql` method archive every WAL segment to the destinati
 - bestool sets `archive_mode` once and flags a pending postgres restart rather than restarting it; enabling and disabling archiving after that is a reload, with `archive_command` succeeding without uploading while disabled
 - `archive_timeout` comes from the backup definition, with a five-minute default
 - `archive_command` hands each segment to the alertd daemon over its loopback HTTP API, and uploads it directly with its own credentials when the daemon is unreachable; a segment counts as archived only once it is offsite
+- Each base backup records its timeline, the WAL position at the snapshot and the cluster's WAL segment size in its kopia snapshot tags, which is what a restore and Canopy start from when they ask the archive how far it replays unbroken
 - The heartbeat reports the effective archiving state (disabled, waiting on a postgres restart, or archiving), the system identifier, timeline, how far postgres has written WAL and the last segment archived
 - alertd alerts on archive failures from `pg_stat_archiver`
 - Linux and Windows alike: on Windows the commands are quoted for `cmd.exe`, the postgres service account is given what it needs to run them, and the VSS end-to-end CI job covers archiving
