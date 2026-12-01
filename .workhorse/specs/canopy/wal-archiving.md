@@ -92,6 +92,7 @@ Each entry carries the system identifier, the base backup type, the major versio
 While waiting on a restart or archiving, the entry also carries the cluster's current timeline, how far it has written WAL, the segment it is writing, and the last segment it archived with when it archived it.
 
 While postgres is not running or cannot be reached, alertd reads the cluster's system identifier, timeline and segment size from its data directory and its state from its configuration files, and leaves out the positions only a running server reports.
+A stopped cluster whose configuration turns `archive_mode` on reports `archiving` while Canopy names it, since it archives from the moment it starts.
 
 > [!NOTE]
 > Canopy stops naming a cluster that reports itself not ready, so a postgres outage reported as not ready would turn archiving off as postgres came back.
