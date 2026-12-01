@@ -194,6 +194,8 @@ tamanu-doctor = [
 	"dep:crossterm",
 	"dep:owo-colors",
 	"dep:tokio-postgres",
+	# Reads the daemon's streamed sweep.
+	"reqwest/stream",
 ]
 tamanu-url = ["__tamanu", "tamanu-config", "dep:percent-encoding"]
 tamanu-download = ["__tamanu", "download"]
