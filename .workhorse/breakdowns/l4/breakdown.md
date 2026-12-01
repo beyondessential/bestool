@@ -12,7 +12,7 @@ A library crate in the bestool repository that reads and writes barman's WAL lay
 
 It is handed a destination and credentials and knows nothing of Canopy, so both bestool and pgro depend on it. Fixture tests against output from real barman-cloud guard the format. Reading CNPG base backups is left to bestool card M4.
 
-## Canopy support for continuous postgres WAL archives
+## Canopy support for continuous postgres WAL archives · T4
 
 Canopy's side of continuous WAL archiving for machines backed up with bestool's `postgresql` method: hosts archive every WAL segment beside their kopia base backups, in barman's layout, so a backup can be restored to any point in time. The design is in the plan on bestool card L4.
 
