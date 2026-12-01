@@ -55,15 +55,38 @@ It leaves out:
 
 - a filesystem that reports no inode count, such as BTRFS, which allocates inodes as it needs them;
 - a filesystem mounted read-only, since nothing on the machine can use up its inodes while it is so mounted;
-- a filesystem served from another host, whose inodes are that host's to run out of.
+- a filesystem served from another host, whose inodes are that host's to run out of;
+- a mount the consumer names, either by its mount point or by a directory every mount under which is left out.
 
 > [!NOTE]
 > Read-only images such as snap packages report no free inodes at all, so counting them would fail the check on every run without anything being wrong.
+
+The alertd daemon and the doctor name the mounts under `/var/lib/docker` and `/run/containerd`.
+Seedling names the mounts it makes for its containers.
+The machine's [filesystems fact](subjects.md) leaves out the same mounts the consumer names here.
+
+> [!NOTE]
+> A container's root is a mount whose inode counts are those of the filesystem beneath it, so counting each container would repeat that filesystem once per container.
 
 ## BTRFS
 
 The `btrfs` check grades each mounted BTRFS filesystem as one instance, keyed by its mount point.
 When BTRFS filesystems are mounted but the tool the check reads them with is missing, the check reports broken.
+
+### Subvolumes
+
+The check counts the subvolumes and snapshots on each filesystem, and grades the filesystem on how many of them are unrecorded.
+The consumer says whether a subvolume is recorded, given its absolute path.
+A subvolume's absolute path is the mount point of a mount that reaches it, joined to its path below the subvolume that mount is of.
+A subvolume no mount reaches has no absolute path and is unrecorded.
+
+The alertd daemon and the doctor treat every subvolume as unrecorded.
+Seedling counts as recorded the subvolumes it holds volumes in.
+
+An instance's detail carries both the total count, as `subvolumes`, and the unrecorded count, as `unrecorded_subvolumes`.
+
+> [!NOTE]
+> Subvolumes a consumer creates and removes itself are not a backlog left behind, so only those it does not know about count against the filesystem.
 
 ## Clock synchronisation
 
