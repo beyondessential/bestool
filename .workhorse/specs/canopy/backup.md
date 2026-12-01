@@ -98,7 +98,7 @@ If the retry succeeds, later calls use mTLS.
 A host on mTLS, whether it fell back or started there, tries the tailscale path again periodically and on every reload, and returns to it when it is reachable.
 If the retry fails as well, the host stays on the tailscale path and reports the tailscale path's answer.
 A host with no device key reports the tailscale path's answer.
-Four endpoints back the system:
+Five endpoints back the system:
 
 - **Register capabilities** — the device posts the set of backup types it can run.
   Canopy records them; a newly-seen type comes up enabled or disabled per Canopy's defaults.
@@ -107,6 +107,8 @@ Four endpoints back the system:
 - **Fetch target** — returns the repository target: storage kind, bucket, prefix (normally empty), region, and the repository password.
 - **Report a run** — the device posts the run's outcome (success or failure) with the client-minted run id, the type, the purpose, and, on success, the snapshot id and bytes uploaded where known; it also reports the object-storage traffic the run moved and, when the run has one, the moment it froze the data it backed up.
 - **Report progress** — while a run is in flight, the device may post cumulative counters describing how far it has got, so Canopy shows a run advancing rather than a figureless in-progress row.
+
+Archiving a postgres cluster's WAL between runs uses the archive destination and archive credentials Canopy issues alongside these, described in [WARC](wal-archiving.md).
 
 When the device is not yet authorised for backups — not bound to a live server, ungrouped, or the type isn't enabled — the credentials and target endpoints report a benign "not yet authorised" state rather than an error.
 Progress reporting has no such gate: a run already under way is described whatever the group's configuration, since refusing progress would blind Canopy precisely when something is misconfigured.
