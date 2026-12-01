@@ -31,6 +31,8 @@ use serde::{Deserialize, Serialize};
 
 pub use self::cache::*;
 
+#[cfg(feature = "barman")]
+pub mod barman;
 mod cache;
 pub mod progress;
 #[cfg(feature = "proxy")]

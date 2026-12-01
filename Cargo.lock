@@ -772,6 +772,7 @@ dependencies = [
  "bytes",
  "clap",
  "dialoguer",
+ "flate2",
  "fs4",
  "hex",
  "hmac 0.13.0",
@@ -786,10 +787,12 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "whoami",
  "winnow 1.0.5",
+ "zstd 0.13.5",
 ]
 
 [[package]]

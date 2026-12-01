@@ -24,11 +24,18 @@ proxy = [
 	"dep:http-body-util",
 	"dep:rustls",
 ]
+barman = [
+	"proxy",
+	"dep:zstd",
+	"dep:flate2",
+	"dep:thiserror",
+]
 
 [dependencies]
 bytes = { version = "1.11.1", optional = true }
 clap = { workspace = true, optional = true }
 dialoguer = { version = "0.12.0", default-features = false, optional = true }
+flate2 = { version = "1.1.9", optional = true }
 fs4 = "1.1.0"
 hex = "0.4.3"
 hmac = { version = "0.13.0", optional = true }
@@ -42,10 +49,12 @@ rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", 
 serde = { version = "1.0.219", features = ["derive"] }
 serde_json = "1.0.143"
 sha2 = "0.11.0"
+thiserror = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "macros"], optional = true }
 tracing = { workspace = true }
 whoami = "2.1.2"
 winnow = "1.0.3"
+zstd = { version = "0.13.5", optional = true }
 
 [dev-dependencies]
 serde_json = "1.0.143"
