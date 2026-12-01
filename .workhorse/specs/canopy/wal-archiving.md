@@ -41,7 +41,7 @@ alertd changes no setting it does not own, so a cluster is not ready to archive,
 
 - its `wal_level` is `minimal`;
 - it is a standby, in recovery;
-- `archive_mode` or `archive_command` is set anywhere other than where alertd writes them;
+- `archive_mode` or `archive_command` is set anywhere other than where alertd writes them, or `archive_library` is set anywhere;
 - more than one `postgresql` definition captures it, the reason naming their types.
 
 > [!NOTE]
