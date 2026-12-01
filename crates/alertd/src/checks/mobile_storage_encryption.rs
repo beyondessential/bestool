@@ -1,57 +1,29 @@
 //! Mobile devices whose storage is not encrypted.
 //!
-//! A device reports Android's storage encryption status when it starts a sync,
-//! and central keeps it in the session's debug info. The check reads each
-//! device's latest report in the last week and warns where its storage is not
-//! encrypted, telling a device that cannot encrypt apart from one that could but
-//! does not. Only `ACTIVE` and `ACTIVE_PER_USER` count as encrypted, the rule the
-//! app itself applies: `ACTIVE_DEFAULT_KEY` is encrypted with a key anyone holds.
+//! A device reports Android's storage encryption status when it signs in, and
+//! central keeps the latest against the device. The check reads the devices
+//! seen in the last week and warns where its storage is not encrypted, telling a
+//! device that cannot encrypt apart from one that could but does not. Only
+//! `ACTIVE` and `ACTIVE_PER_USER` count as encrypted, the rule the app itself
+//! applies: `ACTIVE_DEFAULT_KEY` is encrypted with a key anyone holds.
 //!
-//! A device is one instance keyed by its device id. A device that has not
-//! reported a status in the window, such as one on an app too old to send it, is
-//! not reported.
+//! A device is one instance keyed by its device id. A device that has never
+//! reported a status, such as one on an app too old to send it, is not reported.
 //!
 //! spec: CHK-MSE
 
 use super::{TamanuCx, query_error_check, row_error_check};
 use crate::Stat;
 use crate::check::{Check, Instance};
-use node_semver::Version;
 
 const NAME: &str = "mobile_storage_encryption";
 
 const WINDOW_DAYS: i64 = 7;
 
-// The first release whose central records the status. The query filters on
-// `sync_sessions.start_time`, which has no index before 2.61, and there it reads
-// the whole table on every sweep for rows that cannot exist.
-const FIRST_REPORTING_MINOR: u64 = 71;
-
-fn records_status(version: &Version) -> bool {
-	version.major > 2 || (version.major == 2 && version.minor >= FIRST_REPORTING_MINOR)
-}
-
-// A device's facilities are those of the session that carried its latest report,
-// and a facility with no record is named by its id.
-const SQL: &str = "WITH latest AS ( \
-		SELECT DISTINCT ON (parameters->>'deviceId') \
-			parameters->>'deviceId' AS device_id, \
-			debug_info->>'storageEncryption' AS encryption, \
-			CASE WHEN jsonb_typeof(parameters->'facilityIds') = 'array' \
-				THEN parameters->'facilityIds' ELSE '[]'::jsonb END AS facility_ids \
-		FROM sync_sessions \
-		WHERE parameters->>'isMobile' = 'true' \
-			AND parameters->>'deviceId' IS NOT NULL \
-			AND debug_info->>'storageEncryption' IS NOT NULL \
-			AND start_time > now() - ($1::float8 * interval '1 day') \
-		ORDER BY parameters->>'deviceId', start_time DESC \
-	) \
-	SELECT l.device_id, l.encryption, \
-		ARRAY(SELECT COALESCE(f.name, i.id) \
-			FROM jsonb_array_elements_text(l.facility_ids) AS i(id) \
-			LEFT JOIN facilities f ON f.id::text = i.id \
-			ORDER BY 1)::text[] AS facility_names \
-	FROM latest l ORDER BY l.device_id";
+const SQL: &str = "SELECT id, storage_encryption, name FROM devices \
+	WHERE storage_encryption IS NOT NULL AND deleted_at IS NULL \
+		AND last_seen_at > now() - ($1::float8 * interval '1 day') \
+	ORDER BY id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Encryption {
@@ -73,15 +45,15 @@ impl Encryption {
 struct Device {
 	id: String,
 	status: String,
-	facility_names: Vec<String>,
+	name: Option<String>,
 }
 
 impl Device {
 	fn from_row(row: &tokio_postgres::Row) -> Result<Self, tokio_postgres::Error> {
 		Ok(Self {
-			id: row.try_get("device_id")?,
-			status: row.try_get("encryption")?,
-			facility_names: row.try_get("facility_names")?,
+			id: row.try_get("id")?,
+			status: row.try_get("storage_encryption")?,
+			name: row.try_get("name")?,
 		})
 	}
 
@@ -102,10 +74,9 @@ impl Device {
 		}
 		.with_detail("status", self.status.clone());
 
-		if self.facility_names.is_empty() {
-			instance
-		} else {
-			instance.with_label(self.facility_names.join(", "))
+		match &self.name {
+			Some(name) => instance.with_label(name.clone()),
+			None => instance,
 		}
 	}
 }
@@ -116,7 +87,7 @@ fn report(devices: &[Device]) -> Check {
 	let not_encrypted = count(Encryption::NotEncrypted);
 
 	let summary = if devices.is_empty() {
-		format!("no device reported its storage encryption in {WINDOW_DAYS}d")
+		format!("no device seen in {WINDOW_DAYS}d reported its storage encryption")
 	} else if unsupported + not_encrypted == 0 {
 		format!("all {} device(s) encrypted", devices.len())
 	} else {
@@ -145,14 +116,6 @@ fn report(devices: &[Device]) -> Check {
 }
 
 pub async fn run(ctx: TamanuCx) -> Check {
-	if !records_status(&ctx.version) {
-		return Check::skip(
-			NAME,
-			format!("Tamanu {} does not record storage encryption", ctx.version),
-			"version predates it",
-		);
-	}
-
 	let Some(client) = ctx.db().await else {
 		return Check::skip(NAME, "no DB connection", "db unavailable");
 	};
@@ -162,9 +125,14 @@ pub async fn run(ctx: TamanuCx) -> Check {
 		Ok(rows) => rows,
 		Err(err) => {
 			if let Some(db) = err.as_db_error()
-				&& db.code() == &tokio_postgres::error::SqlState::UNDEFINED_TABLE
+				&& (db.code() == &tokio_postgres::error::SqlState::UNDEFINED_TABLE
+					|| db.code() == &tokio_postgres::error::SqlState::UNDEFINED_COLUMN)
 			{
-				return Check::skip(NAME, "sync_sessions table not present", "table absent");
+				return Check::skip(
+					NAME,
+					"this Tamanu version does not record storage encryption",
+					"column absent",
+				);
 			}
 			return query_error_check(NAME, &err);
 		}
@@ -184,7 +152,7 @@ pub async fn run(ctx: TamanuCx) -> Check {
 
 #[cfg(test)]
 mod tests {
-	use super::{Device, records_status, report};
+	use super::{Device, report};
 	use crate::check::CheckStatus;
 	use crate::checks::test_support::{central_ctx, facility_ctx};
 
@@ -192,7 +160,7 @@ mod tests {
 		Device {
 			id: id.into(),
 			status: status.into(),
-			facility_names: vec!["Apia".into()],
+			name: Some("Ward tablet".into()),
 		}
 	}
 
@@ -237,16 +205,6 @@ mod tests {
 	}
 
 	#[test]
-	fn runs_only_on_versions_that_record_the_status() {
-		let v = |s: &str| node_semver::Version::parse(s).unwrap();
-		assert!(!records_status(&v("0.0.0")));
-		assert!(!records_status(&v("2.54.16")));
-		assert!(!records_status(&v("2.70.9")));
-		assert!(records_status(&v("2.71.0")));
-		assert!(records_status(&v("3.0.0")));
-	}
-
-	#[test]
 	fn all_encrypted_passes() {
 		let check = report(&[device("a", "ACTIVE")]);
 		assert!(matches!(check.status, CheckStatus::Pass));
@@ -264,8 +222,21 @@ mod tests {
 	fn an_instance_carries_its_label_and_status() {
 		let check = report(&[device("a", "INACTIVE")]);
 		let a = &check.instances.as_ref().unwrap()[0];
-		assert_eq!(a.label.as_deref(), Some("Apia"));
+		assert_eq!(a.label.as_deref(), Some("Ward tablet"));
 		assert_eq!(a.detail["status"], "INACTIVE");
+	}
+
+	/// Whether the local central is on a Tamanu version that has the column.
+	async fn records_status(client: &tokio_postgres::Client) -> bool {
+		client
+			.query_opt(
+				"SELECT 1 FROM information_schema.columns \
+				WHERE table_name = 'devices' AND column_name = 'storage_encryption'",
+				&[],
+			)
+			.await
+			.expect("information_schema")
+			.is_some()
 	}
 
 	#[tokio::test]
@@ -274,35 +245,29 @@ mod tests {
 			return;
 		};
 		let client = ctx.db().await.expect("central connection");
+		if !records_status(&client).await {
+			return;
+		}
 		client.prepare(super::SQL).await.expect("prepare");
 	}
 
-	// Temp tables shadow the real ones for this connection only.
+	// A temp table shadows the real one for this connection only.
 	#[tokio::test]
-	async fn reads_each_devices_latest_report_inside_the_window() {
+	async fn reads_devices_seen_inside_the_window_that_reported() {
 		let Some(ctx) = central_ctx().await else {
 			return;
 		};
 		let client = ctx.db().await.expect("central connection");
 		client
 			.batch_execute(
-				"CREATE TEMP TABLE facilities (id text, name text); \
-				INSERT INTO facilities VALUES ('f1', 'Apia'); \
-				CREATE TEMP TABLE sync_sessions (start_time timestamptz, \
-					debug_info json, parameters jsonb); \
-				INSERT INTO sync_sessions VALUES \
-				(now() - '2 days'::interval, '{\"storageEncryption\":\"INACTIVE\"}', \
-					'{\"deviceId\":\"A\",\"isMobile\":\"true\",\"facilityIds\":[\"f1\"]}'), \
-				(now() - '1 day'::interval, '{\"storageEncryption\":\"ACTIVE\"}', \
-					'{\"deviceId\":\"A\",\"isMobile\":\"true\",\"facilityIds\":[\"f1\"]}'), \
-				(now() - '1 hour'::interval, '{}', \
-					'{\"deviceId\":\"A\",\"isMobile\":\"true\",\"facilityIds\":[\"f1\"]}'), \
-				(now() - '10 days'::interval, '{\"storageEncryption\":\"UNSUPPORTED\"}', \
-					'{\"deviceId\":\"B\",\"isMobile\":\"true\"}'), \
-				(now() - '3 hours'::interval, '{\"storageEncryption\":\"UNSUPPORTED\"}', \
-					'{\"deviceId\":\"C\",\"isMobile\":\"true\",\"facilityIds\":[\"gone\"]}'), \
-				(now() - '3 hours'::interval, '{\"storageEncryption\":\"INACTIVE\"}', \
-					'{\"deviceId\":\"S\",\"facilityIds\":[\"f1\"]}')",
+				"CREATE TEMP TABLE devices (id text, storage_encryption text, name text, \
+					last_seen_at timestamptz, deleted_at timestamptz); \
+				INSERT INTO devices VALUES \
+				('A', 'ACTIVE', 'Ward tablet', now() - '1 day'::interval, NULL), \
+				('B', 'UNSUPPORTED', NULL, now() - '10 days'::interval, NULL), \
+				('C', 'INACTIVE', NULL, now() - '3 hours'::interval, NULL), \
+				('D', 'INACTIVE', NULL, now() - '3 hours'::interval, now()), \
+				('E', NULL, NULL, now() - '3 hours'::interval, NULL)",
 			)
 			.await
 			.expect("seed");
@@ -315,26 +280,23 @@ mod tests {
 		let devices: Vec<Device> = rows.iter().map(|r| Device::from_row(r).unwrap()).collect();
 
 		assert_eq!(
-			devices.len(),
-			2,
-			"B reported outside the window, S is not a mobile device"
+			devices.iter().map(|d| d.id.as_str()).collect::<Vec<_>>(),
+			["A", "C"],
+			"B was last seen outside the window, D is deleted, E never reported"
 		);
-		assert_eq!(devices[0].id, "A");
-		assert_eq!(
-			devices[0].status, "ACTIVE",
-			"the latest report, skipping one without it"
-		);
-		assert_eq!(devices[0].facility_names, vec!["Apia"]);
-		assert_eq!(devices[1].id, "C");
-		assert_eq!(devices[1].facility_names, vec!["gone"]);
+		assert_eq!(devices[0].status, "ACTIVE");
+		assert_eq!(devices[0].name.as_deref(), Some("Ward tablet"));
+		assert_eq!(devices[1].name, None);
 	}
 
 	#[tokio::test]
 	async fn runs_against_central() {
-		let Some(mut ctx) = central_ctx().await else {
+		let Some(ctx) = central_ctx().await else {
 			return;
 		};
-		ctx.version = node_semver::Version::parse("2.71.0").unwrap();
+		if !records_status(&ctx.db().await.expect("central connection")).await {
+			return;
+		}
 		let check = super::run(ctx).await;
 		assert_eq!(check.name, "mobile_storage_encryption");
 		assert!(matches!(

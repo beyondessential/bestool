@@ -9,12 +9,12 @@ It is one of the doctor's healthchecks; see [CHK](healthchecks.md) for the frame
 
 ## What it measures
 
-A device reports Android's storage encryption status when it starts a sync, and central records it in the session's debug info.
-A device is a mobile client, identified by the device id recorded on its sync sessions.
-Facility servers are not measured.
+A device reports Android's storage encryption status when it signs in, and central keeps the latest against the device.
+A device is a mobile client, identified by its device id.
+Facility servers report no status, so they are not measured.
 
-The check reads each device's most recent report among the sessions it started in the last seven days.
-A session without a report is passed over, so a device's latest report stands until it reports again.
+The check reads the status of each device last seen in the last seven days.
+A device is seen when it signs in, and a sign-in without a status leaves the last one standing.
 
 A status of `ACTIVE` or `ACTIVE_PER_USER` is encrypted.
 A status of `UNSUPPORTED` means the device cannot encrypt its storage.
@@ -25,8 +25,8 @@ Any other status, `ACTIVE_DEFAULT_KEY` and `UNKNOWN` included, is not encrypted.
 
 ## Reporting
 
-The check reports one instance per device with a report in the window, keyed by the device's id.
-A device with none, such as one on an app version that does not send it, is not reported.
+The check reports one instance per device seen in the window with a status, keyed by the device's id.
+A device that has never reported one, such as one on an app version that does not send it, is not reported, and neither is a deleted device.
 
 An instance's result is:
 
@@ -34,7 +34,7 @@ An instance's result is:
 - warning, saying the device cannot encrypt, when its status is `UNSUPPORTED`.
 - warning, naming the status, when its storage is not encrypted for any other reason.
 
-An instance's label is the names of the facilities named by the session that carried the report, joined with a comma, named by id where central has no record of the facility.
+An instance's label is the device's name, where it has one.
 Its detail carries the reported status.
 
 The check's detail carries how many devices cannot encrypt and how many are not encrypted, and it declares a gauge of each ([MET](metrics.md)).
@@ -46,7 +46,6 @@ The check does not read the `security.mobile.allowUnencryptedStorage` setting: w
 The check only applies to a central server.
 
 - It skips on a facility server.
-- It skips on a central older than 2.71, which records no status, so it never reads sync sessions there. Before 2.61 that read would cover the whole table.
 - It skips when the database cannot be reached.
-- It skips when the sync sessions table is not present.
+- It skips when central does not record storage encryption, on a Tamanu version older than the one that added it.
 - It reports broken when its query is faulty, and failed when its query fails for any other reason, in either case with no instances.
