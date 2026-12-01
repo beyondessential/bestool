@@ -54,6 +54,10 @@ alertd changes no setting it does not own, so a cluster is not ready to archive,
 `archive_command` runs bestool with the path of the file postgres asks to archive, which hands it to the alertd daemon over its loopback HTTP API and waits for the outcome.
 The command succeeds only once the file is offsite: when the library reports it archived, or already archived.
 A conflict, any failure, and a daemon that cannot be reached all fail the command, so postgres keeps the file and asks again.
+The daemon reports progress while it uploads, and the command fails once two minutes pass without any; an upload that keeps making progress is never cut off.
+
+> [!NOTE]
+> Postgres archives one file at a time, so a handoff that never returns would stall archiving with no failure for the volume floor or the archive check to act on. Segments can be large, so the bound is on progress rather than on total time.
 
 > [!NOTE]
 > Counting a segment archived only once it is offsite keeps postgres's own record of archiving truthful, which is what alertd reports and alerts from.
