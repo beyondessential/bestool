@@ -201,6 +201,11 @@ impl Client {
 	///
 	/// The body must yield exactly `upload.length` bytes hashing to
 	/// `upload.sha256`; the store verifies both.
+	///
+	/// An error from `body` aborts the request and is reported as
+	/// [`Error::Transport`], since the client cannot tell it from a broken
+	/// connection. A caller whose body can fail locally, such as one reading a
+	/// file, checks its own source after a transport failure before retrying.
 	pub async fn put_if_absent<B>(
 		&self,
 		key: &str,
