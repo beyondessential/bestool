@@ -54,7 +54,7 @@ It depends on the WAL archive crate, and on Canopy issuing restore access to the
 
 pgro's side of continuous WAL archiving for machines backed up with bestool's `postgresql` method, whose kopia base backups now come with a barman-layout WAL archive. The design is in the plan on bestool card L4.
 
-What bestool proposes that pgro takes on:
+What bestool proposes that pgro take on:
 
 - **Point-in-time restores.** Restore a kopia base backup and replay WAL from the archive to a chosen time or to its end, fetching segments with the WAL archive crate from bestool. The parts below build on this.
 - **Exports to a dump.** Pick up an export request from Canopy, restore into a PVC as for a physical restore, replaying to the requested time when there is one, run a throwaway postgres from the official `postgres:<major>` image with archiving and replication settings stripped, dump the globals as SQL plus a custom-format dump of every database, upload, and tear down.
