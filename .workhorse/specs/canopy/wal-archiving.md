@@ -79,6 +79,7 @@ While the handoff succeeds, nothing is given up however full the volume is.
 ## Reporting
 
 alertd's status push to Canopy carries `wal_archives`, one entry for every cluster a `postgresql` backup definition names, so a cluster whose definition is removed drops out of the list.
+A definition whose cluster's data directory cannot be found or read contributes no entry, since nothing names its archive.
 Each entry carries the system identifier, the base backup type, the major version, the WAL segment size in bytes (left out at postgres's 16 MiB default) and the archiving state:
 
 | State | When |
