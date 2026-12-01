@@ -10,6 +10,9 @@ Device API is Canopy card M7's (`crates/public-server/openapi.json` on Canopy's 
 - While postgres is down, state comes from the data directory and config files, never `not-ready`, so an outage doesn't turn archiving off.
 - When archiving keeps failing, the database wins over the archive: once the handoff fails with the WAL volume under 20% free (`disk_free`'s warning line), `archive_command` succeeds without uploading and alertd alerts. The check lives in the command itself, since the daemon being down is one of the cases it covers.
 - The daemon's archive endpoint accepts only a file in a named cluster's `pg_wal` with an `archive_status/<name>.ready` marker; no caller identity check, so Linux and Windows behave alike.
+- Archive alerting is a `wal_archive` check on the Postgres application. Every cluster a `postgresql` definition names becomes a Postgres application (keyed by port, merged with the discovered one on a matching port), and all the server checks run on it, not just `wal_archive`. This touches the sweep's subject discovery in `crates/alertd/src/sweep.rs`.
+- "Failing for ten minutes" needs the time archiving started failing, which `pg_stat_archiver` doesn't give; alertd tracks it across sweeps. Segments given up at the floor need recording by the command so the check can see them even when the daemon was down.
+- A cluster captured by two definitions is `not-ready`, naming both types.
 
 ## Explicitly rejected
 
@@ -17,5 +20,4 @@ Device API is Canopy card M7's (`crates/public-server/openapi.json` on Canopy's 
 
 ## Open questions
 
-- Grading of the archive alert.
-- Two `postgresql` definitions capturing one cluster.
+- Whether alertd checks or grants the postgres service account's permission to run bestool (Windows in particular).

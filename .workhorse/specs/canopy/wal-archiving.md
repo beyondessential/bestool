@@ -40,7 +40,8 @@ alertd changes no setting it does not own, so a cluster is not ready to archive,
 
 - its `wal_level` is `minimal`;
 - it is a standby, in recovery;
-- `archive_mode` or `archive_command` is set anywhere other than where alertd writes them.
+- `archive_mode` or `archive_command` is set anywhere other than where alertd writes them;
+- more than one `postgresql` definition captures it, the reason naming their types.
 
 > [!NOTE]
 > A setting in `postgresql.auto.conf` overrides the same setting in `postgresql.conf`, so writing over an archiving configuration someone set up there would silently redirect it.
@@ -58,6 +59,9 @@ The daemon archives a file only when it is in the WAL directory of a cluster a `
 
 > [!NOTE]
 > Only postgres marks a file ready, and only once it is complete, so a request for a segment still being written cannot store a partial copy under the segment's name, which would conflict with the real one and stop archiving.
+
+`archive_command` names the bestool binary the daemon itself runs from, by its full path.
+Postgres runs the command through the platform's shell, `/bin/sh` on Linux and `cmd.exe` on Windows, and alertd quotes the binary's path and the file's path for that shell, so a path with spaces in it, such as one under `Program Files`, reaches bestool whole.
 
 ### Keeping the database's volume usable
 
@@ -89,3 +93,22 @@ While postgres is not running or cannot be reached, alertd reads the cluster's s
 
 > [!NOTE]
 > Canopy stops naming a cluster that reports itself not ready, so a postgres outage reported as not ready would turn archiving off as postgres came back.
+
+## The archive check
+
+Every cluster a `postgresql` definition names is reported as a [Postgres application](../tamanu/subjects.md#identifying-a-subject), and carries the `wal_archive` check.
+While Canopy does not name the cluster, the check passes.
+While it does, the check reads postgres's archiver statistics, and fails as critical when either:
+
+- every attempt to archive for more than ten minutes has failed, none succeeding;
+- a segment has been given up to keep the volume usable since the last segment was archived.
+
+It passes otherwise, including while `archive_mode` waits for a restart.
+
+The check's detail carries the archiver's failure count, the last segment archived and the last that failed with when each happened, and the state reported for the cluster in `wal_archives`.
+
+> [!NOTE]
+> Postgres retries a failed segment about once a minute, so a single failed attempt that the next one clears does not raise anything.
+
+> [!NOTE]
+> A cluster waiting on a restart is shown as such in Canopy, from the state alertd reports, so the check does not repeat it.

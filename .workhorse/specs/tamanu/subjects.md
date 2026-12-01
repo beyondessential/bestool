@@ -18,6 +18,7 @@ The same holds for two applications of one product, so a machine running both a 
 The Postgres installation a deployment runs on is an application in its own right, not a part of whatever uses it.
 Whether a cluster is tuned, whether its pages carry checksums, what version it runs and whether it answers at all are questions about the server, and they hold whether one application uses it, several do, or none does.
 A machine running a Tamanu on a local Postgres therefore reports two applications, and the health of the database is not confused with the health of what reads from it.
+Every local cluster a `postgresql` backup definition ([BAK](../canopy/backup.md)) names is likewise a Postgres application, whether or not a deployment uses it, so a cluster that is backed up is graded as a server.
 
 An application carries a **type**: the software it is and the role it plays, together, as a slug such as `tamanu-central`.
 Which duties it can have, which facts describe it, and which checks apply to it all follow from its type.
@@ -46,6 +47,7 @@ A Postgres cluster is identified by the port it answers on, never by its version
 A cluster upgraded in place keeps its port while its version changes, and reporting it under a version-bearing key would say that one application had stopped and another started when nothing had moved.
 The port is also the one identifier every connection form carries, a Unix socket being named for the port it serves, so a cluster reached over TCP and the same cluster reached over its socket are recognised as one.
 A cluster reached at an address that is not the reporting machine's is keyed apart from a local one, so a key never claims a machine hosts something it does not.
+A cluster a backup definition names and the cluster a deployment uses are one application when they answer on the same port.
 
 A key is stable across pushes: it names the same application every time the reporter pushes.
 A key that appears under a different type reports that one application has stopped being reported and another has started, so a key is not reused for an application of another type.
@@ -64,7 +66,7 @@ Billing tags are read against the machine, not against any application on it, so
 
 Application checks are: everything that reads the application's own data, its HTTP reachability and error rates, its service inventory and version drift, its certificates, and its resource usage per service.
 
-The checks that grade the database server itself — whether it is reachable, what version it runs, how it is tuned, and whether its pages carry checksums — report for the Postgres application rather than for whatever uses it.
+The checks that grade the database server itself — whether it is reachable, what version it runs, how it is tuned, whether its pages carry checksums, and whether it is archiving its WAL ([WARC](../canopy/wal-archiving.md#the-archive-check)) — report for the Postgres application rather than for whatever uses it.
 A check reading an application's tables is about that application; a check grading the cluster is about the cluster.
 
 An mSupply application carries two checks: the Canopy certificate collection check ([TLS](../canopy/certificates.md#the-collection-check)) and the Caddy certificate check ([TLS](../canopy/certificates.md#the-caddy-certificate-check)), each grading the DNS names belonging to it ([NAM](../canopy/dns-names.md#which-application-a-dns-name-belongs-to)).
