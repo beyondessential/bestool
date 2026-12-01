@@ -20,17 +20,30 @@ pub struct Reading {
 }
 
 pub fn run() -> Check {
-	grade(gather())
+	match gather() {
+		Ok(reading) => grade(reading),
+		Err(outcome) => outcome,
+	}
 }
 
-pub fn gather() -> Reading {
+/// The machine's memory. sysinfo reports no total when it cannot read it, which
+/// is undetermined rather than a machine with no memory.
+pub fn gather() -> Result<Reading, Check> {
 	let sys = System::new_with_specifics(
 		RefreshKind::nothing().with_memory(MemoryRefreshKind::everything()),
 	);
-	Reading {
-		total: sys.total_memory(),
-		used: sys.used_memory(),
+	let total = sys.total_memory();
+	if total == 0 {
+		return Err(Check::broken(
+			NAME,
+			"memory unreadable",
+			"the operating system reported no total memory",
+		));
 	}
+	Ok(Reading {
+		total,
+		used: sys.used_memory(),
+	})
 }
 
 pub fn grade(Reading { total, used }: Reading) -> Check {

@@ -65,11 +65,17 @@ pub struct MachineInfo {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub os_timezone: Option<String>,
 
-	pub uptime_secs: u64,
+	/// Seconds since boot. Like the processor count and the memory below,
+	/// absent when the operating system gave no reading, which it reports as
+	/// zero, rather than sent as that zero.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub uptime_secs: Option<u64>,
 	/// Logical CPU count (what load average is relative to, i.e. `nproc`).
-	pub cpu_cores: usize,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub cpu_cores: Option<usize>,
 	/// Total physical memory, in bytes.
-	pub total_memory_bytes: u64,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub total_memory_bytes: Option<u64>,
 	pub os_kind: &'static str,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub os_name: Option<String>,
@@ -268,9 +274,9 @@ pub async fn gather_machine(
 		bestool_version: bestool_version.map(str::to_string),
 		hostname: System::host_name(),
 		os_timezone,
-		uptime_secs: System::uptime(),
-		cpu_cores: sys.cpus().len(),
-		total_memory_bytes: sys.total_memory(),
+		uptime_secs: Some(System::uptime()).filter(|&secs| secs > 0),
+		cpu_cores: Some(sys.cpus().len()).filter(|&cores| cores > 0),
+		total_memory_bytes: Some(sys.total_memory()).filter(|&bytes| bytes > 0),
 		os_kind: if cfg!(target_os = "linux") {
 			"linux"
 		} else if cfg!(target_os = "windows") {
@@ -577,14 +583,21 @@ mod tests {
 		assert_eq!(undetermined["nat64"], serde_json::Value::Null);
 	}
 
+	#[test]
+	fn an_unread_hardware_fact_is_left_out() {
+		let json = serde_json::to_value(machine_info()).unwrap();
+		assert_eq!(json["cpuCores"], serde_json::json!(1));
+		assert!(json.get("totalMemoryBytes").is_none());
+	}
+
 	fn machine_info() -> MachineInfo {
 		MachineInfo {
 			bestool_version: None,
 			hostname: None,
 			os_timezone: None,
-			uptime_secs: 0,
-			cpu_cores: 1,
-			total_memory_bytes: 0,
+			uptime_secs: Some(1),
+			cpu_cores: Some(1),
+			total_memory_bytes: None,
 			os_kind: "linux",
 			os_name: None,
 			os_version: None,

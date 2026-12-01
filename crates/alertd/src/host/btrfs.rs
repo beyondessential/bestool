@@ -238,7 +238,8 @@ async fn btrfs_cmd(args: &[&str]) -> Result<String, CmdErr> {
 #[cfg(target_os = "linux")]
 async fn inspect(mount: &Path, mounts: &[super::mountinfo::Mount]) -> Result<Reading, CmdErr> {
 	let mount_str = mount.to_string_lossy().into_owned();
-	let usage = parse_usage(&btrfs_cmd(&["filesystem", "usage", "--raw", &mount_str]).await?);
+	let usage = parse_usage(&btrfs_cmd(&["filesystem", "usage", "--raw", &mount_str]).await?)
+		.map_err(CmdErr::Failed)?;
 	let device_errors = parse_device_errors(&btrfs_cmd(&["device", "stats", &mount_str]).await?);
 	let subvolumes = parse_subvolumes(&btrfs_cmd(&["subvolume", "list", &mount_str]).await?)
 		.into_iter()
@@ -424,37 +425,43 @@ pub struct Usage {
 /// Parse the relevant figures out of `btrfs filesystem usage --raw`. With
 /// `--raw`, every value is a plain byte count, so we just pull the labelled
 /// numbers; the overall block is `Label: <bytes>` and the block-group lines are
-/// `Metadata,<profile>: Size:<bytes>, Used:<bytes>`.
+/// `Metadata,<profile>: Size:<bytes>, Used:<bytes>`. A figure that is missing
+/// or not a number makes the output unreadable, rather than reading as zero.
 #[cfg(any(target_os = "linux", test))]
-fn parse_usage(out: &str) -> Usage {
-	let mut u = Usage::default();
+fn parse_usage(out: &str) -> Result<Usage, String> {
+	let (mut size, mut unallocated, mut metadata) = (None, None, None);
 	for line in out.lines() {
 		let line = line.trim();
 		if let Some(rest) = line.strip_prefix("Device size:") {
-			u.device_size = first_u64(rest);
+			size = first_u64(rest);
 		} else if let Some(rest) = line.strip_prefix("Device unallocated:") {
-			u.device_unallocated = first_u64(rest);
+			unallocated = first_u64(rest);
 		} else if line.starts_with("Metadata,") {
-			u.metadata_size = field_u64(line, "Size:");
-			u.metadata_used = field_u64(line, "Used:");
+			metadata = field_u64(line, "Size:").zip(field_u64(line, "Used:"));
 		}
 	}
-	u
+	let missing = |what: &str| format!("`btrfs filesystem usage` gave no {what}");
+	let (metadata_size, metadata_used) = metadata.ok_or_else(|| missing("metadata figures"))?;
+	Ok(Usage {
+		device_size: size.ok_or_else(|| missing("device size"))?,
+		device_unallocated: unallocated.ok_or_else(|| missing("unallocated space"))?,
+		metadata_size,
+		metadata_used,
+	})
 }
 
 /// First whitespace-separated integer in `s` (trailing comma tolerated).
 #[cfg(any(target_os = "linux", test))]
-fn first_u64(s: &str) -> u64 {
+fn first_u64(s: &str) -> Option<u64> {
 	s.split_whitespace()
 		.next()
 		.map(|t| t.trim_end_matches(','))
 		.and_then(|t| t.parse().ok())
-		.unwrap_or(0)
 }
 
 /// Integer immediately following `key` in `line` (e.g. `Size:` → the bytes).
 #[cfg(any(target_os = "linux", test))]
-fn field_u64(line: &str, key: &str) -> u64 {
+fn field_u64(line: &str, key: &str) -> Option<u64> {
 	line.find(key)
 		.map(|i| &line[i + key.len()..])
 		.and_then(|rest| {
@@ -464,7 +471,6 @@ fn field_u64(line: &str, key: &str) -> u64 {
 				.filter(|t| !t.is_empty())
 				.and_then(|t| t.parse().ok())
 		})
-		.unwrap_or(0)
 }
 
 /// Non-zero counters from `btrfs device stats`, lines like
@@ -523,7 +529,7 @@ mod tests {
 
 	#[test]
 	fn parses_usage_raw() {
-		let u = parse_usage(USAGE);
+		let u = parse_usage(USAGE).unwrap();
 		assert_eq!(u.device_size, 500107862016);
 		assert_eq!(u.device_unallocated, 446420770816);
 		assert_eq!(u.metadata_size, 3221225472);
@@ -532,9 +538,21 @@ mod tests {
 
 	#[test]
 	fn metadata_pct_from_usage() {
-		let u = parse_usage(USAGE);
+		let u = parse_usage(USAGE).unwrap();
 		// 2.0e9 / 3.22e9 ≈ 62%
 		assert!((pct(u.metadata_used, u.metadata_size) - 62.0).abs() < 2.0);
+	}
+
+	#[test]
+	fn usage_missing_a_figure_is_unreadable() {
+		let without_unallocated: String = USAGE
+			.lines()
+			.filter(|line| !line.contains("Device unallocated"))
+			.map(|line| format!("{line}\n"))
+			.collect();
+		let err = parse_usage(&without_unallocated).unwrap_err();
+		assert!(err.contains("unallocated"), "{err}");
+		assert!(parse_usage("garbage\n").is_err());
 	}
 
 	#[test]
@@ -603,7 +621,7 @@ mod tests {
 		Filesystem {
 			mount: mount.into(),
 			reading: Ok(Reading {
-				usage: parse_usage(USAGE),
+				usage: parse_usage(USAGE).unwrap(),
 				device_errors: Vec::new(),
 				subvolumes: subvolumes
 					.iter()

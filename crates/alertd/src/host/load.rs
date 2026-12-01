@@ -43,13 +43,53 @@ pub fn gather() -> Result<Reading, Check> {
 
 	let sys =
 		System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing()));
-	let load = System::load_average();
+	let cores = sys.cpus().len();
+	if cores == 0 {
+		return Err(Check::broken(
+			NAME,
+			"processor count unreadable",
+			"the operating system reported no processors",
+		));
+	}
+	let [one, five, fifteen] = averages()?;
 	Ok(Reading {
-		one: load.one,
-		five: load.five,
-		fifteen: load.fifteen,
-		cores: sys.cpus().len().max(1),
+		one,
+		five,
+		fifteen,
+		cores,
 	})
+}
+
+/// Read from `/proc/loadavg` on Linux, where sysinfo would give zeros for a file
+/// it could not read, indistinguishable from an idle machine.
+#[cfg(target_os = "linux")]
+fn averages() -> Result<[f64; 3], Check> {
+	let text = std::fs::read_to_string("/proc/loadavg").map_err(|err| {
+		Check::broken(
+			NAME,
+			"load average unreadable",
+			format!("could not read /proc/loadavg: {err}"),
+		)
+	})?;
+	parse_loadavg(&text).ok_or_else(|| {
+		Check::broken(
+			NAME,
+			"load average unparseable",
+			format!("/proc/loadavg did not start with three averages: {text:?}"),
+		)
+	})
+}
+
+#[cfg(not(target_os = "linux"))]
+fn averages() -> Result<[f64; 3], Check> {
+	let load = System::load_average();
+	Ok([load.one, load.five, load.fifteen])
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_loadavg(text: &str) -> Option<[f64; 3]> {
+	let mut fields = text.split_whitespace().map(|f| f.parse::<f64>().ok());
+	Some([fields.next()??, fields.next()??, fields.next()??])
 }
 
 pub fn grade(load: Reading) -> Check {
@@ -124,6 +164,16 @@ mod tests {
 		assert!(matches!(tier(6.1, 4), CheckStatus::Warning(_)));
 		assert!(matches!(tier(15.9, 4), CheckStatus::Warning(_)));
 		assert!(matches!(tier(16.1, 4), CheckStatus::Fail(_)));
+	}
+
+	#[test]
+	fn parses_loadavg() {
+		assert_eq!(
+			parse_loadavg("0.52 0.58 0.59 1/389 12345\n"),
+			Some([0.52, 0.58, 0.59])
+		);
+		assert_eq!(parse_loadavg(""), None);
+		assert_eq!(parse_loadavg("0.52 x 0.59"), None);
 	}
 
 	#[test]
