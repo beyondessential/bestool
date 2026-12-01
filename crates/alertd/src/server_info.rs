@@ -89,9 +89,14 @@ pub struct MachineInfo {
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub virtualisation: Option<String>,
 	pub filesystems: Vec<Filesystem>,
-	pub ipv4: bool,
-	pub ipv6: bool,
-	pub nat64: bool,
+	/// Whether the machine reaches the internet over IPv4, IPv6, and NAT64,
+	/// `null` for one nothing determined. Always serialised, including the
+	/// null, for the reason [`virtualised`](Self::virtualised) is: a consumer
+	/// whose own probe could not tell says so, rather than reporting the
+	/// machine unreachable.
+	pub ipv4: Option<bool>,
+	pub ipv6: Option<bool>,
+	pub nat64: Option<bool>,
 	/// EC2 instance tags read from IMDS, when running on an AWS instance that
 	/// exposes them. Absent off-EC2 or when instance metadata tags aren't
 	/// enabled for the instance.
@@ -195,12 +200,36 @@ pub struct ServerFacts {
 	pub tamanu_server_kind: Option<&'static str>,
 }
 
+/// Whether the machine reaches the internet, each way it may.
+///
+/// spec: SUBJ
+#[derive(Debug, Clone, Copy)]
+pub struct Reachability {
+	pub ipv4: bool,
+	pub ipv6: bool,
+	pub nat64: bool,
+}
+
+/// Probe what the machine reaches, by opening a connection each way.
+///
+/// Apart from [`gather_machine`], so a consumer that determines reachability
+/// through its own probes takes the machine's other facts without making these
+/// requests and discarding their answers.
+pub async fn probe_reachability() -> Reachability {
+	let (ipv4, ipv6, nat64) = futures::join!(probe_ipv4(), probe_ipv6(), probe_nat64());
+	Reachability { ipv4, ipv6, nat64 }
+}
+
 /// The machine's own facts, gathered without any application on it.
 ///
 /// `bestool_version` is the version of bestool installed on the machine, when
 /// it is. `excluded_mounts` are the mounts the consumer leaves out of the
 /// `inodes` check, which the filesystems fact leaves out too (see
 /// [`is_excluded_mount`](crate::host::is_excluded_mount)).
+///
+/// Reachability is left undetermined: a consumer that reports it takes it from
+/// [`probe_reachability`], or from its own probes, and attaches it with
+/// [`MachineInfo::with_reachability`].
 ///
 /// spec: SUBJ
 pub async fn gather_machine(
@@ -217,10 +246,7 @@ pub async fn gather_machine(
 		})
 		.collect();
 
-	let (virt, (ipv4, ipv6, nat64, instance_tags)) =
-		futures::join!(detect_virtualisation(), async {
-			futures::join!(probe_ipv4(), probe_ipv6(), probe_nat64(), fetch_imds_tags())
-		},);
+	let (virt, instance_tags) = futures::join!(detect_virtualisation(), fetch_imds_tags());
 	// No answer stays no answer: `None` here means "couldn't tell", never "bare
 	// metal".
 	let virtualised = virt.as_deref().map(|virt| virt != "none");
@@ -258,10 +284,20 @@ pub async fn gather_machine(
 		virtualised,
 		virtualisation: virt,
 		filesystems,
-		ipv4,
-		ipv6,
-		nat64,
+		ipv4: None,
+		ipv6: None,
+		nat64: None,
 		instance_tags,
+	}
+}
+
+impl MachineInfo {
+	/// Report what the machine reaches, as probed.
+	pub fn with_reachability(mut self, reachability: Reachability) -> Self {
+		self.ipv4 = Some(reachability.ipv4);
+		self.ipv6 = Some(reachability.ipv6);
+		self.nat64 = Some(reachability.nat64);
+		self
 	}
 }
 
@@ -287,13 +323,17 @@ pub async fn gather(
 	facts: ServerFacts,
 ) -> (MachineInfo, TamanuInfo, PostgresInfo) {
 	let excluded_mounts = crate::checks::machine::excluded_mounts();
-	let (machine, node_version) = futures::join!(
+	// The probes are the slowest thing here off-network, so they run alongside
+	// the rest rather than after it.
+	let (machine, reachability, node_version) = futures::join!(
 		gather_machine(Some(bestool_version), &excluded_mounts),
+		probe_reachability(),
 		bestool_tamanu::server_info::detect_node_version(
 			facts.tamanu_root.as_deref().map(std::path::Path::new),
 			tamanu_version.as_deref(),
 		),
 	);
+	let machine = machine.with_reachability(reachability);
 
 	let application = TamanuInfo {
 		tamanu_version,
@@ -495,5 +535,65 @@ mod tests {
 				.get("activeMobileDevices")
 				.is_none()
 		);
+	}
+
+	#[tokio::test]
+	async fn the_machine_facts_determine_no_reachability_by_themselves() {
+		let machine = gather_machine(None, &[]).await;
+		assert_eq!(
+			(machine.ipv4, machine.ipv6, machine.nat64),
+			(None, None, None)
+		);
+
+		let machine = machine.with_reachability(Reachability {
+			ipv4: true,
+			ipv6: false,
+			nat64: false,
+		});
+		assert_eq!(
+			(machine.ipv4, machine.ipv6, machine.nat64),
+			(Some(true), Some(false), Some(false))
+		);
+	}
+
+	/// Canopy reads these three by key, and a machine nothing determined them
+	/// for says so rather than reporting itself unreachable.
+	#[test]
+	fn reachability_goes_out_as_a_bool_or_a_null() {
+		let probed = MachineInfo {
+			ipv4: Some(true),
+			ipv6: Some(false),
+			..machine_info()
+		};
+		let probed = serde_json::to_value(&probed).unwrap();
+		assert_eq!(probed["ipv4"], serde_json::json!(true));
+		assert_eq!(probed["ipv6"], serde_json::json!(false));
+
+		let undetermined = serde_json::to_value(machine_info()).unwrap();
+		assert_eq!(undetermined["ipv4"], serde_json::Value::Null);
+		assert_eq!(undetermined["nat64"], serde_json::Value::Null);
+	}
+
+	fn machine_info() -> MachineInfo {
+		MachineInfo {
+			bestool_version: None,
+			hostname: None,
+			os_timezone: None,
+			uptime_secs: 0,
+			cpu_cores: 1,
+			total_memory_bytes: 0,
+			os_kind: "linux",
+			os_name: None,
+			os_version: None,
+			kernel: None,
+			arch: "x86_64".into(),
+			virtualised: None,
+			virtualisation: None,
+			filesystems: Vec::new(),
+			ipv4: None,
+			ipv6: None,
+			nat64: None,
+			instance_tags: None,
+		}
 	}
 }

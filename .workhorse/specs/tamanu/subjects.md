@@ -102,6 +102,8 @@ A machine reports: its hostname, its uptime, its operating system kind, name, ve
 > The version of bestool is there for information and statistics, not to decide whether anything needs upgrading.
 > An agent other than bestool, such as Seedling, reports its own version in a field of its own.
 
+Whether the machine is virtualised, and each way it reaches the internet, are each reported as undetermined where nothing determined them, which is distinct from reporting the machine bare metal or unreachable.
+
 An application reports: its product version, its type, its install root where it has one on disk, the version of the runtime it executes under, its canonical URL, its current sync tick, and its configured timezone.
 
 An mSupply application reports its type and its product version, read from the version its installation pins.

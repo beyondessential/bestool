@@ -1442,9 +1442,9 @@ mod tests {
 			virtualised: None,
 			virtualisation: None,
 			filesystems: Vec::new(),
-			ipv4: true,
-			ipv6: false,
-			nat64: false,
+			ipv4: Some(true),
+			ipv6: Some(false),
+			nat64: Some(false),
 			instance_tags: None,
 		}
 	}
