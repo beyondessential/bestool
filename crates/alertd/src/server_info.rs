@@ -73,6 +73,9 @@ pub struct MachineInfo {
 	pub os_kind: &'static str,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub os_name: Option<String>,
+	/// The operating system's version, such as os-release's `VERSION_ID`.
+	/// Absent where the system names none, as a rolling release does, rather
+	/// than filled with a description of the release.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub os_version: Option<String>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -278,7 +281,7 @@ pub async fn gather_machine(
 			"other"
 		},
 		os_name: System::name(),
-		os_version: System::os_version().or_else(System::long_os_version),
+		os_version: System::os_version(),
 		kernel: System::kernel_version(),
 		arch: std::env::consts::ARCH.to_string(),
 		virtualised,
