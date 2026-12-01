@@ -381,6 +381,44 @@ jobs:
           KOPIA_PROXY_TEST_REGION: us-east-1
         run: cargo test -p bestool-kopia --features barman --test barman_e2e -- --ignored --nocapture
 
+  barman-interop:
+    name: barman-cloud WAL archive / interop
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Configure toolchain
+        run: |
+          rustup toolchain install --profile minimal --no-self-update stable
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # psycopg2, which barman requires, has no Linux wheels and builds
+      # against libpq and the python headers.
+      - run: sudo apt-get update && sudo apt-get install -y postgresql libpq-dev python3-dev python3-venv
+      - name: Start RustFS
+        run: |
+          docker run -d --name rustfs -p 9000:9000 \
+            -e RUSTFS_ADDRESS=:9000 -e RUSTFS_ACCESS_KEY=minioadmin -e RUSTFS_SECRET_KEY=minioadmin123 \
+            rustfs/rustfs:1.0.0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/ready >/dev/null; then echo "rustfs ready"; break; fi
+            sleep 1
+          done
+      - name: Build the interop test
+        run: cargo test -p bestool-kopia --features barman --test barman_interop --no-run
+      # Archives a cluster's WAL with barman-cloud under zstd, gzip and no
+      # compression across a timeline switch, then reads the archives back.
+      - name: Archive with barman-cloud and read back
+        env:
+          BARMAN_INTEROP_ENDPOINT: http://127.0.0.1:9000
+          BARMAN_INTEROP_BUCKET: barman-interop-ci
+          BARMAN_INTEROP_ACCESS_KEY: minioadmin
+          BARMAN_INTEROP_SECRET_KEY: minioadmin123
+          BARMAN_INTEROP_REGION: us-east-1
+        run: crates/kopia/tests/barman_interop/run.sh
+
   vss-wmi:
     name: vss / wmi e2e
     runs-on: windows-latest
@@ -506,7 +544,7 @@ jobs:
   tests-pass:
     if: always()
     name: Tests pass
-    needs: [test, contract, check-docs, alertd-alone, alertd-no-db, kopia-proxy, podman-secret, vss-wmi, hold-test-binary, btrfs-hold, lvm-hold, basebackup-hold]
+    needs: [test, contract, check-docs, alertd-alone, alertd-no-db, kopia-proxy, barman-interop, podman-secret, vss-wmi, hold-test-binary, btrfs-hold, lvm-hold, basebackup-hold]
     runs-on: ubuntu-latest
     steps:
       - uses: re-actors/alls-green@release/v1
