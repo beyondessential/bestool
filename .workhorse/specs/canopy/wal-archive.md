@@ -16,6 +16,10 @@ Requests are signed with AWS Signature Version 4 for the `s3` service.
 Credentials come from the same pluggable, self-refreshing provider the [S3P](s3-sigv4-proxy.md) proxy uses, so a long-lived caller shares one provider between the two.
 As in S3P, the address connected to is a setting separate from the signed host and region.
 
+The library lists, reads and writes objects under `<prefix>/<server>/`, and never deletes one.
+Credentials that allow reading also allow listing there, because without list permission the store answers a request for a missing object with a denial rather than not-found.
+A denial is always reported as a failure, never as a file being absent.
+
 ## Layout
 
 The layout is barman-cloud's, so that this library reads the archives barman-cloud writes.
