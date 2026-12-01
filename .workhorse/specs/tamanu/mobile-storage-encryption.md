@@ -46,6 +46,7 @@ The check does not read the `security.mobile.allowUnencryptedStorage` setting: w
 The check only applies to a central server.
 
 - It skips on a facility server.
+- It skips on a central older than 2.71, which records no status, so it never reads sync sessions there. Before 2.61 that read would cover the whole table.
 - It skips when the database cannot be reached.
 - It skips when the sync sessions table is not present.
 - It reports broken when its query is faulty, and failed when its query fails for any other reason, in either case with no instances.

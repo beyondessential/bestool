@@ -16,10 +16,20 @@
 use super::{TamanuCx, query_error_check, row_error_check};
 use crate::Stat;
 use crate::check::{Check, Instance};
+use node_semver::Version;
 
 const NAME: &str = "mobile_storage_encryption";
 
 const WINDOW_DAYS: i64 = 7;
+
+// The first release whose central records the status. The query filters on
+// `sync_sessions.start_time`, which has no index before 2.61, and there it reads
+// the whole table on every sweep for rows that cannot exist.
+const FIRST_REPORTING_MINOR: u64 = 71;
+
+fn records_status(version: &Version) -> bool {
+	version.major > 2 || (version.major == 2 && version.minor >= FIRST_REPORTING_MINOR)
+}
 
 // A device's facilities are those of the session that carried its latest report,
 // and a facility with no record is named by its id.
@@ -135,6 +145,14 @@ fn report(devices: &[Device]) -> Check {
 }
 
 pub async fn run(ctx: TamanuCx) -> Check {
+	if !records_status(&ctx.version) {
+		return Check::skip(
+			NAME,
+			format!("Tamanu {} does not record storage encryption", ctx.version),
+			"version predates it",
+		);
+	}
+
 	let Some(client) = ctx.db().await else {
 		return Check::skip(NAME, "no DB connection", "db unavailable");
 	};
@@ -166,7 +184,7 @@ pub async fn run(ctx: TamanuCx) -> Check {
 
 #[cfg(test)]
 mod tests {
-	use super::{Device, report};
+	use super::{Device, records_status, report};
 	use crate::check::CheckStatus;
 	use crate::checks::test_support::{central_ctx, facility_ctx};
 
@@ -216,6 +234,16 @@ mod tests {
 		);
 		assert_eq!(check.details["unsupported"], 1);
 		assert_eq!(check.details["not_encrypted"], 2);
+	}
+
+	#[test]
+	fn runs_only_on_versions_that_record_the_status() {
+		let v = |s: &str| node_semver::Version::parse(s).unwrap();
+		assert!(!records_status(&v("0.0.0")));
+		assert!(!records_status(&v("2.54.16")));
+		assert!(!records_status(&v("2.70.9")));
+		assert!(records_status(&v("2.71.0")));
+		assert!(records_status(&v("3.0.0")));
 	}
 
 	#[test]
@@ -303,9 +331,10 @@ mod tests {
 
 	#[tokio::test]
 	async fn runs_against_central() {
-		let Some(ctx) = central_ctx().await else {
+		let Some(mut ctx) = central_ctx().await else {
 			return;
 		};
+		ctx.version = node_semver::Version::parse("2.71.0").unwrap();
 		let check = super::run(ctx).await;
 		assert_eq!(check.name, "mobile_storage_encryption");
 		assert!(matches!(
