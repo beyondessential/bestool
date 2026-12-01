@@ -24,7 +24,8 @@ A denial is always reported as a failure, never as a file being absent.
 
 The layout is barman-cloud's, so that this library reads the archives barman-cloud writes.
 
-A WAL segment is stored at `<prefix>/<server>/wals/<dir>/<name><suffix>`, where `<name>` is the segment's 24-character file name, `<dir>` is its first 16 characters (the timeline and the high half of the segment number), and `<suffix>` names its compression.
+A WAL segment's 24-character name is three groups of eight hex digits: its timeline, its log id (the high 32 bits of the WAL positions it holds), and its position within that log id.
+A segment is stored at `<prefix>/<server>/wals/<dir>/<name><suffix>`, where `<dir>` is the first 16 characters of its name (timeline and log id) and `<suffix>` names its compression.
 A backup history file (`<segment>.<offset>.backup`) and a partial segment (`<segment>.partial`) are stored in the directory of the segment they name.
 A timeline history file (`<timeline>.history`) is stored directly under `wals/`.
 
@@ -83,7 +84,7 @@ Fetching to a path leaves either the complete file there or nothing, and its mem
 ### Classifying keys
 
 Any key under a server is classified, without a request to the store, as a WAL segment, a timeline history file, a backup history file, a partial segment, or foreign.
-A classified key yields its timeline, and for the segment kinds its segment number and compression.
+A classified key yields its kind, timeline and compression, and for the segment kinds its log id and its position within that log id.
 A key that does not follow the [layout](#layout), or carries a compression suffix barman-cloud does not write, is foreign.
 
 > [!NOTE]
