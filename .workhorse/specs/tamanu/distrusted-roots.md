@@ -41,7 +41,7 @@ A trust store that holds no certificates, or that could only be read in part, co
 
 - Failed when any trust store read trusts a distrusted root.
   The reason names each distrusted root that is trusted and the trust stores trusting it.
-- Warning when no trust store read trusts a distrusted root but one or more could not be read.
+- Broken when no trust store read trusts a distrusted root but one or more could not be read, as for any [host check that cannot determine its result](host-checks.md#undetermined-results).
   The reason names the trust stores that could not be read.
 - Passed otherwise.
 
