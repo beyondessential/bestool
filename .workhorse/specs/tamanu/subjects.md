@@ -91,6 +91,8 @@ A machine and each application on it are described alike, so one shape serves bo
 
 A report names the agent that produced it, so several agents reporting on one machine are told apart and each accounts only for the checks it files.
 The alertd daemon's sweep reports under the name `alertd`.
+Seedling reports the machine it manages under the name `alertd` as well, since it grades that machine with the same [host checks](host-checks.md).
+The alertd daemon never runs on a machine Seedling manages, so the two never report the same machine.
 
 The facts reported alongside the checks split by subject on the same terms, so no fact is reported against a subject it is not about.
 
