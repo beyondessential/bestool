@@ -56,6 +56,7 @@ Archiving a file reports one of three outcomes:
 - **Conflict**: an object exists at the key with different content. The archive is left as it was, and the outcome carries both checksums.
 
 An existing object is compared by the checksum in its metadata, or, where it has none (an object written by barman-cloud), by downloading and decompressing it.
+An existing object that does not decompress is a conflict, its checksum unknown.
 
 Archiving reads the file where it lies and writes nothing to local disk, and its memory use does not grow with the size of the file.
 
@@ -73,7 +74,9 @@ Fetching a file by name returns its decompressed content, or reports that the ar
 Not found is distinct from every failure, because a restore asks for files that may not exist yet (the next segment, a later timeline's history file) and treats their absence as the end of the archive.
 Fetching returns only the file named: asking for a segment never returns its `.partial` counterpart.
 Where a file is stored under more than one compression suffix, fetching returns it if their decompressed contents are identical, and otherwise reports it as ambiguous, naming the objects.
+Where any of those copies uses an unsupported compression, fetching reports the unsupported compression, because the copies cannot be compared.
 Where the object records a checksum, the decompressed content is checked against it, and a mismatch is reported as corruption.
+An object that does not decompress is also reported as corruption.
 Fetching to a path leaves either the complete, verified file there or nothing: a fetch that fails, including one reported as corrupt, ambiguous or using an unsupported compression, leaves nothing.
 Its memory use does not grow with the size of the file.
 
@@ -115,7 +118,7 @@ Reachability makes no request to the store; the caller fetches the target timeli
 Replay follows the path to the target timeline.
 On each timeline it leaves, it needs every segment from where it entered that timeline up to the one before the segment holding the switch point.
 The segment holding the switch point comes from the next timeline, or, where the next timeline has no copy of it, from the full copy on the timeline being left.
-Only full segments count: a `.partial` segment never fills a gap.
+Only full segments the library reads count: a `.partial` segment, or a segment stored only under an unsupported compression, never fills a gap.
 The report gives the last segment reachable without a break and its upload time, and every gap beyond it as a range of missing segments on a named timeline.
 
 A start that is not on the path to the target, by its timeline or by a position past where the path leaves that timeline, is reported as an error.
@@ -137,7 +140,7 @@ A failure is reported as one of three kinds, so that a caller can tell lost cred
 
 - **Credentials**: current credentials could not be obtained or refreshed.
 - **Transport**: the store could not be reached, or the connection failed partway.
-- **Store**: the store refused or failed the request, with its status and error code.
+- **Store**: the store refused or failed the request, with its status, and its error code where the response carries one.
 
 Not found, conflict, ambiguity, corruption and unsupported compression are outcomes of their own, apart from these.
 
