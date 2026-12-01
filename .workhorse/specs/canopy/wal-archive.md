@@ -26,7 +26,7 @@ A timeline history file (`<timeline>.history`) is stored directly under `wals/`.
 
 ## Compression
 
-The library writes every file zstd-compressed at level 1, with the `.zst` suffix.
+The library writes every file zstd-compressed, with the `.zst` suffix.
 It reads `.zst`, `.gz` and unsuffixed (uncompressed) objects.
 An object with any other compression suffix that barman-cloud writes (`.bz2`, `.xz`, `.snappy`, `.lz4`) is reported as an unsupported compression, naming it.
 

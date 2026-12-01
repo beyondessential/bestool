@@ -31,12 +31,12 @@ A `barman` feature on bestool-kopia, beside `proxy`.
 
 ### Codecs
 
-- zstd: the `zstd` crate, already used by the psql crate.
+- zstd at level 1: the `zstd` crate, already used by the psql crate.
 - gzip read: `flate2`, already in the lockfile transitively.
 
 ### Interoperability tests
 
-A CI job beside the existing RustFS job (`ci.yml`, kopia proxy end-to-end) installs barman-cloud. It runs postgres with barman-cloud's WAL archive, reads that archive with the library, then archives with the library and restores with barman-cloud's WAL restore.
+A CI job beside the existing RustFS job (`ci.yml`, kopia proxy end-to-end) installs barman-cloud, runs postgres archiving with barman-cloud's WAL archive under each of zstd, gzip and no compression, and reads those archives with the library. Only that direction is tested: barman-cloud reading the library's archives is not a requirement.
 
 ## Risks
 
@@ -48,4 +48,4 @@ A CI job beside the existing RustFS job (`ci.yml`, kopia proxy end-to-end) insta
 - [ ] Signed client: conditional put, head, get, list, with tests against RustFS
 - [ ] Two-pass archiving with outcome reporting
 - [ ] Fetch to path with ambiguity, corruption and not-found results
-- [ ] Interoperability CI job with barman-cloud
+- [ ] Interoperability CI job reading barman-cloud archives
