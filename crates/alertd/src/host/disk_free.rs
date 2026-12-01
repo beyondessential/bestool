@@ -86,12 +86,13 @@ pub fn grade(mounts: &[Mount]) -> Check {
 		let (total, free) = (*total, *free);
 		let used = total.saturating_sub(free);
 		let pct = if total > 0 {
-			((used as f64 / total as f64) * 100.0).round()
+			(used as f64 / total as f64) * 100.0
 		} else {
 			0.0
 		};
+		let reported = pct.round();
 		let described = format!(
-			"{pct:.0}% used ({} of {} free)",
+			"{reported:.0}% used ({} of {} free)",
 			human_bytes(free),
 			human_bytes(total)
 		);
@@ -112,7 +113,7 @@ pub fn grade(mounts: &[Mount]) -> Check {
 				.help("Total disk space"),
 		);
 		stats.push(
-			Stat::gauge("percent_used", pct)
+			Stat::gauge("percent_used", reported)
 				.label("mount", mount.clone())
 				.help("Disk used, percent"),
 		);
@@ -128,7 +129,7 @@ pub fn grade(mounts: &[Mount]) -> Check {
 				.with_detail("mountpoint", mount.as_str())
 				.with_detail("free_bytes", free)
 				.with_detail("total_bytes", total)
-				.with_detail("percent_used", pct),
+				.with_detail("percent_used", reported),
 		);
 	}
 
@@ -224,6 +225,21 @@ mod tests {
 		});
 		let keys: Vec<&str> = mounts.iter().map(|m| m.path.as_str()).collect();
 		assert_eq!(keys, ["/", "/srv"]);
+	}
+
+	#[test]
+	fn grades_on_the_unrounded_percentage() {
+		let check = grade(&[Mount {
+			path: "/".into(),
+			total: 1000,
+			free: 205,
+		}]);
+		assert!(
+			matches!(check.status, CheckStatus::Pass),
+			"{:?}",
+			check.status
+		);
+		assert_eq!(check.instances.unwrap()[0].detail["percent_used"], 80.0);
 	}
 
 	#[test]

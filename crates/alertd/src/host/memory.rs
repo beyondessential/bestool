@@ -35,12 +35,13 @@ pub fn gather() -> Reading {
 
 pub fn grade(Reading { total, used }: Reading) -> Check {
 	let pct = if total > 0 {
-		((used as f64 / total as f64) * 100.0).round()
+		(used as f64 / total as f64) * 100.0
 	} else {
 		0.0
 	};
+	let reported = pct.round();
 
-	let summary = format!("{pct:.0}% used");
+	let summary = format!("{reported:.0}% used");
 	let check = if pct >= FAIL_PCT_USED {
 		Check::fail(NAME, summary.clone(), format!("≥{FAIL_PCT_USED}% used"))
 	} else if pct >= WARN_PCT_USED {
@@ -52,7 +53,7 @@ pub fn grade(Reading { total, used }: Reading) -> Check {
 	check
 		.with_detail("used_bytes", used)
 		.with_detail("total_bytes", total)
-		.with_detail("percent_used", pct)
+		.with_detail("percent_used", reported)
 		.with_stat(
 			Stat::gauge("used_bytes", used as f64)
 				.group("bytes")
@@ -63,7 +64,7 @@ pub fn grade(Reading { total, used }: Reading) -> Check {
 				.group("bytes")
 				.help("Total memory"),
 		)
-		.with_stat(Stat::gauge("percent_used", pct).help("Memory used, percent"))
+		.with_stat(Stat::gauge("percent_used", reported).help("Memory used, percent"))
 }
 
 #[cfg(test)]
@@ -89,5 +90,12 @@ mod tests {
 		assert!(matches!(at(89), CheckStatus::Pass));
 		assert!(matches!(at(90), CheckStatus::Warning(_)));
 		assert!(matches!(at(98), CheckStatus::Fail(_)));
+	}
+
+	#[test]
+	fn grades_on_the_unrounded_percentage() {
+		let at = |used| grade(Reading { total: 1000, used }).status;
+		assert!(matches!(at(895), CheckStatus::Pass));
+		assert!(matches!(at(975), CheckStatus::Warning(_)));
 	}
 }
