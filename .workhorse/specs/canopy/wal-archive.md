@@ -108,10 +108,15 @@ The path to a timeline is the sequence of timelines from the first to it, each w
 ### Reachability
 
 Given a listing, a start (a timeline and a WAL position), a target timeline, and the cluster's WAL segment size, the library reports how far the archive replays without a break.
-Replay follows the path to the target timeline: on each timeline it needs every segment from where it entered that timeline up to the segment holding the switch point, then carries on in the next.
+Replay follows the path to the target timeline.
+On each timeline it leaves, it needs every segment from where it entered that timeline up to the one before the segment holding the switch point.
+The segment holding the switch point comes from the next timeline, or, where the next timeline has no copy of it, from the full copy on the timeline being left.
 The report gives the last segment reachable without a break and its upload time, and every gap beyond it as a range of missing segments.
 
 The segment size is always given by the caller, who takes it from the base backup the start belongs to.
+
+> [!NOTE]
+> Postgres reads the segment holding a switch point from the newer timeline first, and after a promotion the older timeline's copy of it is archived only as a `.partial` segment.
 
 > [!NOTE]
 > A segment name alone does not say how many segments make up one log id, so a rollover to the next log id cannot be told from a gap without the segment size.
