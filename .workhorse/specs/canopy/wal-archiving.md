@@ -42,7 +42,7 @@ alertd changes no setting it does not own, so a cluster is not ready to archive,
 - its `wal_level` is `minimal`;
 - it is a standby, in recovery;
 - `archive_mode` or `archive_command` is set anywhere other than where alertd writes them, or `archive_library` is set anywhere;
-- more than one `postgresql` definition captures it, the reason naming their types.
+- more than one `postgresql` definition captures it, the reason naming their types; its entry in `wal_archives` reports the first of those types in sorted order as its base backup type.
 
 > [!NOTE]
 > A setting in `postgresql.auto.conf` overrides the same setting in `postgresql.conf`, so writing over an archiving configuration someone set up there would silently redirect it.
