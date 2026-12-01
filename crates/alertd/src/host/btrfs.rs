@@ -256,6 +256,11 @@ async fn inspect(mount: &Path, mounts: &[super::mountinfo::Mount]) -> Result<Rea
 /// for each mount whose shown directory holds it, that mount's mount point
 /// joined to the subvolume's path below that directory.
 ///
+/// A mount of the subvolume itself reaches it at the mount point alone, which
+/// is given as the mount point names it: joining the empty remainder would
+/// leave a trailing separator, and a consumer comparing the path as text would
+/// not recognise its own subvolume.
+///
 /// spec: CHK-HST#subvolumes
 #[cfg(any(target_os = "linux", test))]
 fn reachable_at(path: &str, mounts: &[super::mountinfo::Mount]) -> Vec<PathBuf> {
@@ -263,10 +268,13 @@ fn reachable_at(path: &str, mounts: &[super::mountinfo::Mount]) -> Vec<PathBuf> 
 	mounts
 		.iter()
 		.filter_map(|mount| {
-			in_fs
-				.strip_prefix(&mount.root)
-				.ok()
-				.map(|below| mount.mount_point.join(below))
+			in_fs.strip_prefix(&mount.root).ok().map(|below| {
+				if below.as_os_str().is_empty() {
+					mount.mount_point.clone()
+				} else {
+					mount.mount_point.join(below)
+				}
+			})
 		})
 		.collect()
 }
@@ -577,6 +585,17 @@ mod tests {
 		);
 		assert_eq!(reachable_at("@/home", sda), [PathBuf::from("/home")]);
 		assert!(reachable_at("@snapshots/1", sda).is_empty());
+	}
+
+	#[test]
+	fn a_subvolume_mounted_at_its_own_root_is_reached_at_the_mount_point() {
+		let mounts = crate::host::mountinfo::parse(MOUNTINFO);
+		let sda = &btrfs_devices(&mounts)[0];
+		// As text, so a trailing separator is caught: comparing as paths would
+		// accept one, and a consumer holding its records as strings would not.
+		let reached = reachable_at("@data", sda);
+		let reached: Vec<&str> = reached.iter().map(|path| path.to_str().unwrap()).collect();
+		assert_eq!(reached, ["/var/lib/seedling"]);
 	}
 
 	fn filesystem(mount: &str, subvolumes: &[&str]) -> Filesystem {
