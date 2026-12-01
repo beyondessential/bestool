@@ -277,7 +277,7 @@ These are kopia snapshot tags, beside the method's own version and cluster tags:
 | `pg-wal-segment-size` | The cluster's WAL segment size in bytes, in decimal. |
 
 > [!NOTE]
-> Canopy treats a snapshot lacking any of these as a base backup of no archive, so it shows nothing as recoverable from it.
+> Canopy places a snapshot lacking any of these in no archive: it still restores as the moment it was taken, but no later point in time is recoverable from it.
 
 ### What the cluster and host must provide
 
