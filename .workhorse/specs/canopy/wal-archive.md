@@ -15,7 +15,7 @@ The prefix is joined to the server name with a single `/`, a trailing `/` on the
 The library knows nothing of who issued the destination or what the server name means.
 
 Requests are signed with AWS Signature Version 4 for the `s3` service.
-Credentials come from the same pluggable, self-refreshing provider the [S3P](s3-sigv4-proxy.md) proxy uses, so a long-lived caller shares one provider between the two.
+Credentials come from a pluggable provider of the same kind the [S3P](s3-sigv4-proxy.md) proxy takes, which yields current credentials and refreshes them ahead of expiry, so a caller can back both with one implementation.
 As in S3P, the address connected to is a setting separate from the signed host and region.
 
 The library lists, reads and writes objects under `<prefix>/<server>/`, and never deletes one.
