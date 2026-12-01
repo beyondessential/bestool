@@ -183,6 +183,16 @@ pub async fn heal(ctx: TamanuCx) -> HealOutcome {
 		return HealOutcome::Deferred;
 	}
 
+	// pm2's CLI launches a daemon when none is running; restarting workers in a
+	// daemon alertd just started would leave pm2 owned by the wrong process.
+	if matches!(supervisor, Supervisor::Pm2)
+		&& !tokio::task::spawn_blocking(pm2::daemon_running)
+			.await
+			.unwrap_or(false)
+	{
+		return HealOutcome::Deferred;
+	}
+
 	let result = match supervisor {
 		Supervisor::Systemd => systemd::restart_all(&targets)
 			.await

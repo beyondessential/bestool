@@ -117,6 +117,9 @@ pub struct PmProc {
 pub enum Source {
 	Cli,
 	Dump,
+	/// No pm2 daemon is running: the list is the saved `dump.pm2` with every
+	/// entry marked not running. Authoritative, unlike [`Source::Dump`].
+	NoDaemon,
 }
 
 impl Source {
@@ -124,15 +127,41 @@ impl Source {
 		match self {
 			Source::Cli => "cli",
 			Source::Dump => "dump",
+			Source::NoDaemon => "no_daemon",
 		}
 	}
 }
 
-/// Discover pm2-managed processes. Tries the CLI first; if that fails for any
-/// reason, falls back to reading `PM2_HOME/dump.pm2` plus pid files. The
-/// returned `Source` records which path was taken — useful in diagnostics
-/// since the dump-based fallback is stale-tolerant.
+/// Discover pm2-managed processes without ever starting pm2.
+///
+/// The pm2 CLI is connect-or-launch: any invocation, even `jlist` or the
+/// `--version` probe in [`find_command`], starts a God daemon when it can't
+/// reach one. Run from the alertd service at boot, that races the pm2 service:
+/// concurrent probes can each launch a daemon, the probe that launched one can
+/// hang for the daemon's lifetime, and a daemon that wins never resurrects
+/// Tamanu. So the CLI is only invoked when a daemon is already running;
+/// otherwise the saved `dump.pm2` is returned with everything marked down
+/// ([`Source::NoDaemon`]).
+///
+/// With a daemon running, tries the CLI first and falls back to reading
+/// `PM2_HOME/dump.pm2` plus pid files if that fails ([`Source::Dump`]).
 pub fn list() -> Result<(Vec<PmProc>, Source), String> {
+	if !daemon_running() {
+		debug!("no pm2 daemon running, not invoking the pm2 CLI");
+		let procs = list_via_dump()
+			.map(|procs| {
+				procs
+					.into_iter()
+					.map(|p| PmProc {
+						running: false,
+						..p
+					})
+					.collect()
+			})
+			.unwrap_or_default();
+		return Ok((procs, Source::NoDaemon));
+	}
+
 	match list_via_cli() {
 		Ok(procs) => Ok((procs, Source::Cli)),
 		Err(cli_err) => {
@@ -216,6 +245,49 @@ fn daemon_derived_invocation() -> Option<Pm2Invocation> {
 		});
 	}
 	None
+}
+
+/// Whether a pm2 God daemon is running, so a pm2 CLI call would connect to it
+/// rather than launch one.
+///
+/// Recognised by its command line (`<module>/lib/Daemon.js`), or — for callers
+/// that can't read another account's command lines — by a `pm2.pid` under a
+/// PM2_HOME candidate that names a live node process.
+pub fn daemon_running() -> bool {
+	let mut sys = System::new();
+	sys.refresh_processes_specifics(
+		ProcessesToUpdate::All,
+		false,
+		ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+	);
+	let by_cmdline = sys.processes().values().any(|p| {
+		p.cmd()
+			.iter()
+			.any(|a| pm2_module_from_daemon_arg(a).is_some())
+	});
+	by_cmdline
+		|| pm2_home_candidates()
+			.iter()
+			.filter_map(|home| read_daemon_pid(home))
+			.any(|pid| {
+				sys.process(Pid::from_u32(pid))
+					.is_some_and(|p| is_node_process_name(&p.name().to_string_lossy()))
+			})
+}
+
+fn read_daemon_pid(home: &Path) -> Option<u32> {
+	std::fs::read_to_string(home.join("pm2.pid"))
+		.ok()?
+		.trim()
+		.parse()
+		.ok()
+}
+
+/// Guards the pid-file check against a stale `pm2.pid` whose pid has since
+/// been reused by an unrelated process.
+fn is_node_process_name(name: &str) -> bool {
+	let name = name.to_ascii_lowercase();
+	name == "node" || name == "node.exe"
 }
 
 /// If `arg` is the path of pm2's daemon entry point (`<module>/lib/Daemon.js`),
@@ -671,6 +743,31 @@ mod tests {
 			None => pids.join(format!("{name}.pid")),
 		};
 		fs::write(file, pid.to_string()).unwrap();
+	}
+
+	#[test]
+	fn read_daemon_pid_parses_pid_file() {
+		let tmp = tempdir().unwrap();
+		fs::write(tmp.path().join("pm2.pid"), "4242\r\n").unwrap();
+		assert_eq!(read_daemon_pid(tmp.path()), Some(4242));
+	}
+
+	#[test]
+	fn read_daemon_pid_missing_or_garbage_is_none() {
+		let tmp = tempdir().unwrap();
+		assert_eq!(read_daemon_pid(tmp.path()), None);
+		fs::write(tmp.path().join("pm2.pid"), "not a pid").unwrap();
+		assert_eq!(read_daemon_pid(tmp.path()), None);
+	}
+
+	#[test]
+	fn node_process_names() {
+		for name in ["node", "node.exe", "NODE.EXE"] {
+			assert!(is_node_process_name(name), "{name}");
+		}
+		for name in ["nodejs-helper.exe", "cmd.exe", "postgres.exe"] {
+			assert!(!is_node_process_name(name), "{name}");
+		}
 	}
 
 	#[test]

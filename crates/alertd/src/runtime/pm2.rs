@@ -283,6 +283,20 @@ mod tests {
 		assert!(listing.indeterminate.is_none());
 	}
 
+	/// No daemon running is authoritative too: the processes really are down,
+	/// and must not be mistaken for the dump fallback's permissions symptom.
+	#[test]
+	fn a_no_daemon_listing_is_always_believed() {
+		let listing = Listing::new(
+			vec![
+				running_proc("tamanu-api", Some(0), false),
+				running_proc("tamanu-tasks", Some(1), false),
+			],
+			Source::NoDaemon,
+		);
+		assert!(listing.indeterminate.is_none());
+	}
+
 	/// pm2 names a service the same job systemd does, so a check grading duties
 	/// grades the same thing on Windows as on Linux.
 	///
