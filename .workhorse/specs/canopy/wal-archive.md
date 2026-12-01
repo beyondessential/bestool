@@ -131,6 +131,19 @@ The segment size is always given by the caller, who takes it from the base backu
 The last reachable segment's upload time is an approximation of the latest time the archive can restore to.
 A segment uploaded late, for example after an outage, looks newer than the commits it holds, so a target time checked against it can still fail in replay.
 
+## Failures and security
+
+A failure is reported as one of three kinds, so that a caller can tell lost credentials from an unreachable store and from a request the store refused:
+
+- **Credentials**: current credentials could not be obtained or refreshed.
+- **Transport**: the store could not be reached, or the connection failed partway.
+- **Store**: the store refused or failed the request, with its status and error code.
+
+Not found, conflict, ambiguity, corruption and unsupported compression are outcomes of their own, apart from these.
+
+Credential material is never logged or written to disk.
+Connections to the store use TLS, unless the caller explicitly names a plaintext endpoint.
+
 ## Interoperability
 
 An archive written by barman-cloud's WAL archive with zstd, gzip or no compression reads with this library.
