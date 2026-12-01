@@ -33,7 +33,9 @@ const IPV6_PROBE_ADDR: SocketAddr = SocketAddr::new(
 );
 const NAT64_PROBE_HOST: &str = "ipv4only.arpa";
 
-#[derive(Debug, Clone, Serialize)]
+/// One filesystem mounted from a storage device, at the mount point it is
+/// known by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Filesystem {
 	pub mountpoint: String,
@@ -245,17 +247,11 @@ pub async fn gather_machine(
 	bestool_version: Option<&str>,
 	excluded_mounts: &[PathBuf],
 ) -> MachineInfo {
-	let disks = Disks::new_with_refreshed_list();
-	let filesystems = disks
-		.iter()
-		.filter(|d| !crate::host::is_excluded_mount(d.mount_point(), excluded_mounts))
-		.map(|d| Filesystem {
-			mountpoint: d.mount_point().to_string_lossy().to_string(),
-			fs_type: d.file_system().to_string_lossy().to_string(),
-		})
-		.collect();
-
-	let (virt, instance_tags) = futures::join!(detect_virtualisation(), fetch_imds_tags());
+	let (virt, instance_tags, filesystems) = futures::join!(
+		detect_virtualisation(),
+		fetch_imds_tags(),
+		filesystems(excluded_mounts)
+	);
 	// No answer stays no answer: `None` here means "couldn't tell", never "bare
 	// metal".
 	let virtualised = virt.as_deref().map(|virt| virt != "none");
@@ -298,6 +294,46 @@ pub async fn gather_machine(
 		nat64: None,
 		instance_tags,
 	}
+}
+
+/// The filesystems mounted from a storage device, each once, at the mount point
+/// it is known by (see [`known_as`](crate::host::mountinfo::known_as)), less the mounts
+/// `excluded_mounts` names. Without the mount table, sysinfo's list of disks
+/// stands in, one entry per mount.
+///
+/// spec: SUBJ#reported-facts
+#[cfg(target_os = "linux")]
+async fn filesystems(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
+	match crate::host::mountinfo::read().await {
+		Ok(mounts) => crate::host::mountinfo::storage_filesystems(&mounts, excluded_mounts)
+			.into_iter()
+			.map(|(mountpoint, fs_type)| Filesystem {
+				mountpoint: mountpoint.to_string_lossy().into_owned(),
+				fs_type,
+			})
+			.collect(),
+		Err(err) => {
+			debug!(%err, "mount table unreadable; listing filesystems from sysinfo");
+			disks(excluded_mounts)
+		}
+	}
+}
+
+/// The machine's disks, one per mount: a drive letter each on Windows.
+#[cfg(not(target_os = "linux"))]
+async fn filesystems(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
+	disks(excluded_mounts)
+}
+
+fn disks(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
+	Disks::new_with_refreshed_list()
+		.iter()
+		.filter(|d| !crate::host::is_excluded_mount(d.mount_point(), excluded_mounts))
+		.map(|d| Filesystem {
+			mountpoint: d.mount_point().to_string_lossy().into_owned(),
+			fs_type: d.file_system().to_string_lossy().into_owned(),
+		})
+		.collect()
 }
 
 impl MachineInfo {

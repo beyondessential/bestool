@@ -4,7 +4,7 @@
 //! fstype source super-options`, with spaces, tabs, newlines and backslashes
 //! in paths written as octal escapes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// One mount.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +18,9 @@ pub(crate) struct Mount {
 	pub mount_point: PathBuf,
 	pub read_only: bool,
 	pub fs_type: String,
+	/// What the filesystem is mounted from: a device path such as `/dev/sda1`,
+	/// or whatever the filesystem names its source, such as `tmpfs`.
+	pub source: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -38,13 +41,83 @@ fn parse_line(line: &str) -> Option<Mount> {
 	let root = fields.get(3)?;
 	let mount_point = fields.get(4)?;
 	let options = fields.get(5)?;
-	let fs_type = after.split(' ').next()?;
+	let mut after = after.split(' ');
+	let fs_type = after.next()?;
+	let source = after.next()?;
 	Some(Mount {
 		device: (*device).to_string(),
 		root: PathBuf::from(unescape(root)),
 		mount_point: PathBuf::from(unescape(mount_point)),
 		read_only: options.split(',').any(|opt| opt == "ro"),
 		fs_type: unescape(fs_type),
+		source: unescape(source),
+	})
+}
+
+/// The topmost mount at exactly `point`, which is the one a path there reaches.
+pub(crate) fn at<'a>(mounts: &'a [Mount], point: &Path) -> Option<&'a Mount> {
+	mounts.iter().rev().find(|m| m.mount_point == point)
+}
+
+/// The mount point a filesystem is known by: the shortest of its mounts', ties
+/// broken by byte order, so it names the filesystem the same way whatever
+/// order the mount table lists its mounts in.
+pub(crate) fn known_as<'a>(mounts: &'a [Mount], device: &str) -> Option<&'a Path> {
+	shortest(
+		mounts
+			.iter()
+			.filter(|m| m.device == device)
+			.map(|m| m.mount_point.as_path()),
+	)
+}
+
+/// The filesystems mounted from a storage device, each once, as the mount point
+/// it is known by among the mounts kept and its type, in the order the mount
+/// table first lists it. A mount `excluded` names is left out (see
+/// [`is_excluded_mount`](super::is_excluded_mount)).
+///
+/// A storage device is a device node other than a loop device, which serves a
+/// file held on another filesystem: a snap package or a disk image.
+pub(crate) fn storage_filesystems(
+	mounts: &[Mount],
+	excluded: &[PathBuf],
+) -> Vec<(PathBuf, String)> {
+	let kept: Vec<&Mount> = mounts
+		.iter()
+		.filter(|m| m.source.starts_with("/dev/") && !m.source.starts_with("/dev/loop"))
+		.filter(|m| !super::is_excluded_mount(&m.mount_point, excluded))
+		.collect();
+	let mut filesystems: Vec<(&str, PathBuf, String)> = Vec::new();
+	for mount in &kept {
+		if filesystems
+			.iter()
+			.any(|(device, ..)| *device == mount.device)
+		{
+			continue;
+		}
+		let Some(point) = shortest(
+			kept.iter()
+				.filter(|m| m.device == mount.device)
+				.map(|m| m.mount_point.as_path()),
+		) else {
+			continue;
+		};
+		filesystems.push((&mount.device, point.to_path_buf(), mount.fs_type.clone()));
+	}
+	filesystems
+		.into_iter()
+		.map(|(_, point, fs_type)| (point, fs_type))
+		.collect()
+}
+
+/// The shortest of `points`, ties broken by byte order.
+pub(crate) fn shortest<'a>(points: impl Iterator<Item = &'a Path>) -> Option<&'a Path> {
+	points.min_by(|a, b| {
+		let (a, b) = (
+			a.as_os_str().as_encoded_bytes(),
+			b.as_os_str().as_encoded_bytes(),
+		);
+		a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 	})
 }
 
@@ -92,6 +165,7 @@ mod tests {
 				mount_point: "/home".into(),
 				read_only: false,
 				fs_type: "btrfs".into(),
+				source: "/dev/sda2".into(),
 			}
 		);
 	}
@@ -113,6 +187,40 @@ mod tests {
 	fn optional_fields_do_not_shift_the_filesystem_type() {
 		let mounts = parse(MOUNTINFO);
 		assert_eq!(mounts[4].fs_type, "nfs4");
+	}
+
+	#[test]
+	fn a_filesystem_is_known_by_its_shortest_mount_point() {
+		let mounts = parse(
+			"1 0 8:1 / /srv/b rw - ext4 /dev/sda1 rw\n\
+			 2 0 8:1 / /srv/a rw - ext4 /dev/sda1 rw\n\
+			 3 0 8:1 / /srv/data/x rw - ext4 /dev/sda1 rw\n\
+			 4 0 8:2 / /mnt rw - ext4 /dev/sdb1 rw\n",
+		);
+		assert_eq!(known_as(&mounts, "8:1"), Some(Path::new("/srv/a")));
+		assert_eq!(known_as(&mounts, "8:2"), Some(Path::new("/mnt")));
+		assert_eq!(known_as(&mounts, "9:9"), None);
+	}
+
+	#[test]
+	fn storage_filesystems_are_listed_once_each() {
+		let mounts = parse(
+			"1 0 0:21 / / rw - btrfs /dev/sda2 rw\n\
+			 2 1 0:21 /@home /home rw - btrfs /dev/sda2 rw\n\
+			 3 1 7:1 / /snap/core/1 ro - squashfs /dev/loop1 ro\n\
+			 4 1 0:5 / /run rw - tmpfs tmpfs rw\n\
+			 5 1 0:40 / /var/lib/docker/overlay2/x/merged rw - overlay overlay rw\n\
+			 6 1 8:17 / /var/lib/docker/volumes rw - ext4 /dev/sdb1 rw\n\
+			 7 1 0:41 / /srv/nfs rw - nfs4 host:/export rw\n\
+			 8 1 8:33 / /data rw - xfs /dev/sdc1 rw\n",
+		);
+		assert_eq!(
+			storage_filesystems(&mounts, &[PathBuf::from("/var/lib/docker")]),
+			[
+				(PathBuf::from("/"), "btrfs".to_string()),
+				(PathBuf::from("/data"), "xfs".to_string()),
+			]
+		);
 	}
 
 	#[test]

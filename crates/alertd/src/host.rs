@@ -32,7 +32,7 @@ pub mod tailscale_config;
 pub mod time_sync;
 
 #[cfg(any(target_os = "linux", test))]
-mod mountinfo;
+pub(crate) mod mountinfo;
 
 /// Whether `mount` is one of the mounts a consumer leaves out: it is named in
 /// `excluded`, or sits under a directory named there.

@@ -37,17 +37,43 @@ pub fn run(paths: &[PathBuf]) -> Check {
 	grade(&gather(paths))
 }
 
-/// The mounts holding `paths`, one per mount however many paths it holds, in
-/// the order the paths are given.
+/// The filesystems holding `paths`, one per filesystem however many paths it
+/// holds and through however many of its mounts, in the order the paths are
+/// given.
 pub fn gather(paths: &[PathBuf]) -> Vec<Mount> {
 	let disks = Disks::new_with_refreshed_list();
+	let known_as = filesystem_names();
 	mounts_holding(paths, |path| {
 		best_mount_for(&disks, path).map(|disk| Mount {
-			path: disk.mount_point().to_string_lossy().into_owned(),
+			path: known_as(disk.mount_point()).to_string_lossy().into_owned(),
 			total: disk.total_space(),
 			free: disk.available_space(),
 		})
 	})
+}
+
+/// The mount point each filesystem is known by, given any one of its mount
+/// points (see [`known_as`](super::mountinfo::known_as)). Without the mount
+/// table, a mount is known by its own mount point.
+#[cfg(target_os = "linux")]
+fn filesystem_names() -> impl Fn(&Path) -> PathBuf {
+	let table = std::fs::read_to_string("/proc/self/mountinfo")
+		.map(|text| super::mountinfo::parse(&text))
+		.unwrap_or_default();
+	move |point| known_by(&table, point)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn filesystem_names() -> impl Fn(&Path) -> PathBuf {
+	Path::to_path_buf
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn known_by(table: &[super::mountinfo::Mount], point: &Path) -> PathBuf {
+	super::mountinfo::at(table, point)
+		.and_then(|mount| super::mountinfo::known_as(table, &mount.device))
+		.unwrap_or(point)
+		.to_path_buf()
 }
 
 fn mounts_holding(paths: &[PathBuf], mount_of: impl Fn(&Path) -> Option<Mount>) -> Vec<Mount> {
@@ -240,6 +266,24 @@ mod tests {
 			check.status
 		);
 		assert_eq!(check.instances.unwrap()[0].detail["percent_used"], 80.0);
+	}
+
+	#[test]
+	fn a_filesystem_mounted_twice_is_known_by_its_shortest_mount_point() {
+		let table = crate::host::mountinfo::parse(
+			"1 0 8:1 / / rw - ext4 /dev/sda1 rw\n\
+			 2 1 8:1 /var/lib/seedling /var/lib/seedling rw - ext4 /dev/sda1 rw\n\
+			 3 1 8:2 / /srv rw - ext4 /dev/sdb1 rw\n",
+		);
+		assert_eq!(
+			known_by(&table, Path::new("/var/lib/seedling")),
+			Path::new("/")
+		);
+		assert_eq!(known_by(&table, Path::new("/srv")), Path::new("/srv"));
+		assert_eq!(
+			known_by(&table, Path::new("/unknown")),
+			Path::new("/unknown")
+		);
 	}
 
 	#[test]

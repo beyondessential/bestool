@@ -91,7 +91,8 @@ pub struct Subvolume {
 	pub paths: Vec<PathBuf>,
 }
 
-/// Every distinct btrfs filesystem mounted, each read through its first mount.
+/// Every distinct btrfs filesystem mounted, each read through and keyed by its
+/// shortest mount point (see [`known_as`](super::mountinfo::known_as)).
 #[cfg(target_os = "linux")]
 pub async fn gather() -> Result<Vec<Filesystem>, Check> {
 	let mounts = super::mountinfo::read().await.map_err(|err| {
@@ -104,7 +105,12 @@ pub async fn gather() -> Result<Vec<Filesystem>, Check> {
 	let devices = btrfs_devices(&mounts);
 	let mut filesystems = Vec::with_capacity(devices.len());
 	for device_mounts in devices {
-		let mount = device_mounts[0].mount_point.clone();
+		let Some(mount) =
+			super::mountinfo::shortest(device_mounts.iter().map(|m| m.mount_point.as_path()))
+		else {
+			continue;
+		};
+		let mount = mount.to_path_buf();
 		let reading = match inspect(&mount, &device_mounts).await {
 			Ok(reading) => Ok(reading),
 			Err(CmdErr::NotInstalled) => {

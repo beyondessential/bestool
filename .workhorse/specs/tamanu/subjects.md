@@ -96,13 +96,14 @@ The alertd daemon never runs on a machine Seedling manages, so the two never rep
 
 The facts reported alongside the checks split by subject on the same terms, so no fact is reported against a subject it is not about.
 
-A machine reports: its hostname, its uptime, its operating system kind, name, version and kernel, its architecture, whether it is virtualised and by what, its processor count, its total memory, its filesystems other than those the [inodes check](host-checks.md#inodes) leaves out at its consumer's request, its addresses and its IPv4, IPv6 and NAT64 reachability, its clock timezone, its billing tags, and, where bestool is installed on it, the version of bestool.
+A machine reports: its hostname, its uptime, its operating system kind, name, version and kernel, its architecture, whether it is virtualised and by what, its processor count, its total memory, the filesystems mounted on it from a storage device, each once, at the mount point [it is known by](host-checks.md#filesystems-mounted-more-than-once), other than those the [inodes check](host-checks.md#inodes) leaves out at its consumer's request, its addresses and its IPv4, IPv6 and NAT64 reachability, its clock timezone, its billing tags, and, where bestool is installed on it, the version of bestool.
 
 > [!NOTE]
 > The version of bestool is there for information and statistics, not to decide whether anything needs upgrading.
 > An agent other than bestool, such as Seedling, reports its own version in a field of its own.
 
 Whether the machine is virtualised, and each way it reaches the internet, are each reported as undetermined where nothing determined them, which is distinct from reporting the machine bare metal or unreachable.
+Its uptime, processor count, memory and operating system version are left out where nothing determined them, rather than reported as zero or filled with something else.
 
 An application reports: its product version, its type, its install root where it has one on disk, the version of the runtime it executes under, its canonical URL, its current sync tick, and its configured timezone.
 

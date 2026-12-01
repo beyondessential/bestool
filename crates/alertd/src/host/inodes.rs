@@ -104,11 +104,7 @@ fn select(
 		.into_iter()
 		.filter(|fs| {
 			let mount = std::path::Path::new(&fs.mount);
-			let read_only = mounts
-				.iter()
-				.rev()
-				.find(|m| m.mount_point == mount)
-				.is_some_and(|m| m.read_only);
+			let read_only = super::mountinfo::at(mounts, mount).is_some_and(|m| m.read_only);
 			!read_only && !super::is_excluded_mount(mount, excluded)
 		})
 		.collect()

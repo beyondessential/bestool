@@ -36,14 +36,22 @@ One that could read none of them reports broken.
 > By default Canopy still counts brokenness as a warning, and a policy can grade it up or down.
 > A skipped report, by contrast, counts as a recovery, and a warning is read as a problem with the machine, so neither suits a check that could not tell.
 
+## Filesystems mounted more than once
+
+A filesystem mounted at several points, through bind mounts or mounts of its subvolumes, is one filesystem to the `disk_free` and `btrfs` checks and to the machine's [filesystems fact](subjects.md#reported-facts).
+Each reports it once, keyed by its shortest mount point, with ties broken by byte order.
+
+> [!NOTE]
+> Keying by the shortest mount point rather than the first one listed keeps an instance's key the same however the mount table happens to order the mounts.
+
 ## Disk space
 
 The `disk_free` check grades the mounts holding a set of paths the consumer supplies.
 The alertd daemon and the doctor supply the root of the system drive and, where a Tamanu install is found on disk, its root.
 Seedling supplies the root of the system drive and its data directory.
 
-Each path is graded on the mount holding it, as one instance keyed by that mount's mount point.
-Paths on the same mount make one instance.
+Each path is graded on the filesystem holding it, as one instance keyed as [a filesystem mounted more than once](#filesystems-mounted-more-than-once) is.
+Paths on the same filesystem make one instance, including paths reached through different mounts of it.
 
 When no mount holds any of the paths, the check reports broken.
 
@@ -70,7 +78,7 @@ The machine's [filesystems fact](subjects.md) leaves out the same mounts the con
 
 ## BTRFS
 
-The `btrfs` check grades each mounted BTRFS filesystem as one instance, keyed by its mount point.
+The `btrfs` check grades each mounted BTRFS filesystem as one instance, keyed as [a filesystem mounted more than once](#filesystems-mounted-more-than-once) is.
 When BTRFS filesystems are mounted but the tool the check reads them with is missing, the check reports broken.
 
 ### Subvolumes
