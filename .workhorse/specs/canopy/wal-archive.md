@@ -104,16 +104,20 @@ Listing a destination returns the server names beneath it.
 
 A timeline history file is parsed into its switch points: for each ancestor timeline, the position at which the next timeline branched from it.
 The path to a timeline is the sequence of timelines from the first to it, each with the position where replay leaves it for the next.
+The latest timeline in a listing is the highest one with a timeline history file or a segment there.
 
 ### Reachability
 
-Given a listing, a start (a timeline and a WAL position), a target timeline, and the cluster's WAL segment size, the library reports how far the archive replays without a break.
+Given a listing, a start (a timeline and a WAL position), a target timeline with its parsed history where it differs from the start's, and the cluster's WAL segment size, the library reports how far the archive replays without a break.
+Reachability makes no request to the store; the caller fetches the target timeline's history file, and a target that needs one the archive does not hold is reported as an error.
 Replay follows the path to the target timeline.
 On each timeline it leaves, it needs every segment from where it entered that timeline up to the one before the segment holding the switch point.
 The segment holding the switch point comes from the next timeline, or, where the next timeline has no copy of it, from the full copy on the timeline being left.
-The report gives the last segment reachable without a break and its upload time, and every gap beyond it as a range of missing segments.
+Only full segments count: a `.partial` segment never fills a gap.
+The report gives the last segment reachable without a break and its upload time, and every gap beyond it as a range of missing segments on a named timeline.
 
-The segment size is always given by the caller, who takes it from the base backup the start belongs to.
+A start that is not on the path to the target, by its timeline or by a position past where the path leaves that timeline, is reported as an error.
+The segment size is always given by the caller, who takes it from the base backup the start belongs to, and is a power of two from 1 MiB to 1 GiB; any other size is reported as an error.
 
 > [!NOTE]
 > Postgres reads the segment holding a switch point from the newer timeline first, and after a promotion the older timeline's copy of it is archived only as a `.partial` segment.
