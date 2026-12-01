@@ -103,6 +103,8 @@ Listing a destination returns the server names beneath it.
 ### Timeline history
 
 A timeline history file is parsed into its switch points: for each ancestor timeline, the position at which the next timeline branched from it.
+Each line names an ancestor timeline in decimal, the switch point as a WAL position, and a free-text reason; blank lines and lines starting with `#` are skipped.
+A history file that does not parse is reported as an error naming it.
 The path to a timeline is the sequence of timelines from the first to it, each with the position where replay leaves it for the next.
 The latest timeline in a listing is the highest one with a timeline history file or a segment there.
 
