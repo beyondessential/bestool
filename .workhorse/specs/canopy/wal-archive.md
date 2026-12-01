@@ -10,6 +10,8 @@ A library shared by bestool, pgro and Canopy that reads and writes a postgres WA
 
 A destination is a bucket and a key prefix, with the bucket's region, matching barman-cloud's destination URL `s3://<bucket>/<prefix>`.
 The caller also names the server, which is the next path segment beneath the prefix; everything the library reads or writes sits under `<prefix>/<server>/`.
+A server name is one non-empty path segment, without `/`.
+The prefix is joined to the server name with a single `/`, a trailing `/` on the prefix being ignored, and an empty prefix puts servers at the bucket's root.
 The library knows nothing of who issued the destination or what the server name means.
 
 Requests are signed with AWS Signature Version 4 for the `s3` service.
@@ -28,6 +30,9 @@ A WAL segment's 24-character name is three groups of eight hex digits: its timel
 A segment is stored at `<prefix>/<server>/wals/<dir>/<name><suffix>`, where `<dir>` is the first 16 characters of its name (timeline and log id) and `<suffix>` names its compression.
 A backup history file (`<segment>.<offset>.backup`) and a partial segment (`<segment>.partial`) are stored in the directory of the segment they name.
 A timeline history file (`<timeline>.history`) is stored directly under `wals/`.
+
+Names are uppercase hex, as postgres writes them, and a timeline is never zero.
+Archiving and fetching accept only names of these four kinds, and refuse any other name with an error.
 
 ## Compression
 
