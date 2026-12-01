@@ -54,6 +54,23 @@ A conflict, any failure, and a daemon that cannot be reached all fail the comman
 > [!NOTE]
 > Counting a segment archived only once it is offsite keeps postgres's own record of archiving truthful, which is what alertd reports and alerts from.
 
+The daemon archives a file only when it is in the WAL directory of a cluster a `postgresql` definition names, its name is one the library archives, and postgres has marked it ready for archiving; it refuses any other request.
+
+> [!NOTE]
+> Only postgres marks a file ready, and only once it is complete, so a request for a segment still being written cannot store a partial copy under the segment's name, which would conflict with the real one and stop archiving.
+
+### Keeping the database's volume usable
+
+When the handoff fails and the volume holding the cluster's WAL has less than 20% of its space free, `archive_command` succeeds without uploading the file, so postgres recycles it rather than keeping it.
+The command checks this itself, so it holds when the daemon is the thing that is down.
+While the handoff succeeds, nothing is given up however full the volume is.
+
+> [!NOTE]
+> WAL kept for an archive that cannot be reached grows until the volume fills, and the WAL normally shares its volume with the database, so a full volume takes the database down. A segment given up leaves a gap in the archive instead, and Canopy asks for a fresh base backup once archiving resumes after a gap.
+
+> [!NOTE]
+> 20% free is where alertd's `disk_free` check starts warning, so WAL kept for the archive never takes the volume past that line on its own.
+
 ## Reporting
 
 alertd's status push to Canopy carries `wal_archives`, one entry for every cluster a `postgresql` backup definition names, so a cluster whose definition is removed drops out of the list.
