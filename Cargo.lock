@@ -769,27 +769,33 @@ dependencies = [
 name = "bestool-kopia"
 version = "0.5.5"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "clap",
  "dialoguer",
+ "flate2",
  "fs4",
  "hex",
  "hmac 0.13.0",
  "http-body-util",
  "hyper",
  "hyper-rustls",
+ "hyper-timeout",
  "hyper-util",
  "jiff",
  "miette",
+ "quick-xml 0.41.0",
  "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.1",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "whoami",
  "winnow 1.0.5",
+ "zstd 0.13.5",
 ]
 
 [[package]]
@@ -3463,6 +3469,19 @@ dependencies = [
  "tokio-rustls",
  "tower-service",
  "webpki-roots",
+]
+
+[[package]]
+name = "hyper-timeout"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b90d566bffbce6a75bd8b09a05aa8c2cb1fabb6cb348f8840c9e4c90a0d83b0"
+dependencies = [
+ "hyper",
+ "hyper-util",
+ "pin-project-lite",
+ "tokio",
+ "tower-service",
 ]
 
 [[package]]
