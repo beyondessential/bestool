@@ -13,6 +13,7 @@ use hyper::{
 	header::{AUTHORIZATION, CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, LAST_MODIFIED},
 };
 use hyper_rustls::HttpsConnector;
+use hyper_timeout::TimeoutConnector;
 use hyper_util::{
 	client::legacy::{Client as HttpClient, connect::HttpConnector},
 	rt::TokioExecutor,
@@ -39,6 +40,9 @@ pub type ObjectBody = BoxBody<Bytes, Error>;
 const SERVICE: &str = "s3";
 const AMZ_DATE_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a connection may go without reading or writing a byte before the
+/// request on it fails.
+const STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const UNCOMPRESSED_SHA256: &str = "x-amz-meta-uncompressed-sha256";
 const SECURITY_TOKEN: &str = "x-amz-security-token";
 /// Bounds a buffered error body; S3's are a few hundred bytes.
@@ -53,7 +57,7 @@ pub struct Client {
 	/// `scheme://authority` of the destination's endpoint.
 	base: String,
 	provider: Arc<dyn CredentialProvider>,
-	http: HttpClient<HttpsConnector<HttpConnector>, ReqBody>,
+	http: HttpClient<TimeoutConnector<HttpsConnector<HttpConnector>>, ReqBody>,
 }
 
 impl fmt::Debug for Client {
@@ -147,6 +151,14 @@ impl Client {
 		destination: Destination,
 		provider: Arc<dyn CredentialProvider>,
 	) -> Result<Self, SetupError> {
+		Self::with_stall_timeout(destination, provider, STALL_TIMEOUT)
+	}
+
+	fn with_stall_timeout(
+		destination: Destination,
+		provider: Arc<dyn CredentialProvider>,
+		stall_timeout: Duration,
+	) -> Result<Self, SetupError> {
 		let endpoint_error = |problem| SetupError::Endpoint {
 			endpoint: destination.endpoint.clone(),
 			problem,
@@ -183,7 +195,12 @@ impl Client {
 		} else {
 			tls.https_only()
 		};
-		let connector = tls.enable_http1().wrap_connector(http);
+		let mut connector = TimeoutConnector::new(tls.enable_http1().wrap_connector(http));
+		connector.set_read_timeout(Some(stall_timeout));
+		connector.set_write_timeout(Some(stall_timeout));
+		// The store answers a PUT only after taking the whole body, so the
+		// wait for that answer starts from the last write, not the first.
+		connector.set_reset_reader_on_write(true);
 
 		Ok(Self {
 			destination,
@@ -701,6 +718,27 @@ mod tests {
 			),
 			Err(SetupError::Host(_))
 		));
+	}
+
+	#[tokio::test]
+	async fn a_store_that_stops_answering_is_a_transport_failure() {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let endpoint = format!("http://{}", listener.local_addr().unwrap());
+		let silent = tokio::spawn(async move {
+			let (_stream, _) = listener.accept().await.unwrap();
+			std::future::pending::<()>().await;
+		});
+		let client = Client::with_stall_timeout(
+			destination(&endpoint),
+			Arc::new(StaticCredentialProvider(credentials(None))),
+			Duration::from_millis(200),
+		)
+		.unwrap();
+		let result = tokio::time::timeout(Duration::from_secs(10), client.head("k"))
+			.await
+			.expect("the stall timeout ends the request");
+		assert!(matches!(result, Err(Error::Transport(_))), "{result:?}");
+		silent.abort();
 	}
 
 	#[test]
