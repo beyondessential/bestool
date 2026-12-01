@@ -17,7 +17,7 @@ The destination and the credentials to write it are fetched from Canopy and held
 
 ## Archiving settings
 
-alertd prepares a cluster for archiving as soon as it finds the cluster able to archive, before Canopy names it: it turns `archive_mode` on, with an `archive_command` that succeeds without uploading.
+alertd prepares a cluster for archiving as soon as it finds it, unless it is one of the [clusters alertd does not prepare](#clusters-alertd-does-not-prepare), and before Canopy names it: it turns `archive_mode` on, with an `archive_command` that succeeds without uploading.
 `archive_mode` takes effect only when postgres restarts, and alertd never restarts postgres itself, so the setting waits for the cluster's next restart.
 Once it has taken effect, enabling and disabling archiving changes only `archive_command` and `archive_timeout`, and reloads the cluster's configuration.
 
