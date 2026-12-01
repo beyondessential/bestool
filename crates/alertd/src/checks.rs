@@ -616,8 +616,9 @@ pub fn all() -> Vec<CheckEntry> {
 		// CLI-only, so keep it off the wire.
 		entry!("uptime", uptime::run, machine, off_wire),
 		entry!("time_sync", machine::time_sync, machine),
-		// Reads the host's trust store and those of the Tamanu runtime the machine
-		// runs, which is found through the machine rather than an application.
+		// Reads the host's own trust store, which is the machine's rather than
+		// any application's. An application verifying against a trust store
+		// shipped in its own build is graded where that build is made.
 		entry!("distrusted_roots", machine::distrusted_roots, machine),
 		// Needs a reachable Tamanu DB / deployment but not the config files, so it
 		// runs against a `TAMANU_DATABASE_URL`-only host too.
