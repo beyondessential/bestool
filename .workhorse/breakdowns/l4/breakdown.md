@@ -45,6 +45,7 @@ It depends on the WAL archive crate, and on Canopy's enabling, destinations and 
 `bestool canopy restore` for the `postgresql` method restores to a chosen time: it picks the newest base backup frozen before that time, restores it, and replays WAL from the archive Canopy names, which may be another machine's, through a `restore_command` that fetches with bestool.
 
 - A time earlier than any base backup can reach is refused up front, and postgres's own refusal is turned into a message naming the snapshot's time
+- A restored cluster that will archive is promoted onto a new timeline, so its WAL cannot take the keys of the original's later segments: recovery always runs with `recovery.signal`, and with `recovery_target = 'immediate'` where there is no WAL to replay
 - A restore onto the same host as a running original, such as a restore test, has archiving switched off
 - Covers in-place VSS restores on Windows as well as the Linux backends
 
