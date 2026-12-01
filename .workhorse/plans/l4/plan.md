@@ -142,7 +142,7 @@ The archive is barman's layout for WAL only. Canopy hands down barman's destinat
 - **Credentials are scoped to the machine's own archive.** WAL credentials carry a session policy allowing put and get under the machine's destination prefix only, with no delete. The kopia `backup` credentials, which cover the bucket because the repository is shared by the group, gain an explicit deny on `barman/`, so no credential a machine holds can write into another machine's archive. Restore credentials read only the archive Canopy named.
 - The system identifier stays bestool's to append, because the device knows it when it archives and Canopy has no need to scope by it; the device reports it with its heartbeat, so Canopy knows which archives under a machine are current.
 - kopia's repository is at the bucket root. In kopia 0.23.1, blob garbage collection deletes only under `p`, `q` and `s`, index and log cleanup work under `x`, `n`, `m`, `l` and `_log`, and Object Lock retention extension lists only `n`, `x`, `p`, `q` and the `kopia.repository` and `kopia.blobcfg` objects. Nothing kopia does reaches `barman/`.
-- That also means kopia never extends the lock on WAL objects. They keep the bucket's default 30-day lock from upload, so Canopy maintenance extends it on WAL still needed by the recovery window, as kopia does for its own blobs.
+- **Object Lock is left as the bucket sets it.** Canopy sets kopia's repository retention mode to none, so nothing extends a lock on a base backup blob either: every object, WAL and base alike, keeps the bucket's default lock from upload. Canopy card M7 settles WAL retention to follow base backup retention, keeping every segment from the oldest retained base backup of the archive's life, rather than a recovery window of its own.
 
 ### Base backups record where replay starts
 
@@ -261,7 +261,6 @@ The cheaper alternative is to keep the Barman Cloud Plugin as it is and have Can
 
 ## Open design questions
 
-- WAL retention: devices cannot delete, so Canopy maintenance prunes WAL older than the recovery window, keeping whatever the oldest in-window base backup needs.
 - How Canopy represents a continuous archive: staleness of the newest WAL, recoverable window, gaps.
 - Standby credentials: a standby needs standing read access to its source's archive and base backups, which the 24-hour restore window doesn't give. That means a grant of its own in Canopy, and a way to choose which machines get a standby.
 - Exports:
