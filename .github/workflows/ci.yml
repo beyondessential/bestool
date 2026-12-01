@@ -372,6 +372,14 @@ jobs:
           KOPIA_PROXY_TEST_SECRET_KEY: minioadmin123
           KOPIA_PROXY_TEST_REGION: us-east-1
         run: cargo test -p bestool-kopia --features proxy --test proxy_e2e -- --ignored --nocapture
+      - name: Run barman WAL archive end-to-end tests
+        env:
+          KOPIA_PROXY_TEST_ENDPOINT: http://127.0.0.1:9000
+          KOPIA_PROXY_TEST_BUCKET: kopia-proxy-ci
+          KOPIA_PROXY_TEST_ACCESS_KEY: minioadmin
+          KOPIA_PROXY_TEST_SECRET_KEY: minioadmin123
+          KOPIA_PROXY_TEST_REGION: us-east-1
+        run: cargo test -p bestool-kopia --features barman --test barman_e2e -- --ignored --nocapture
 
   vss-wmi:
     name: vss / wmi e2e

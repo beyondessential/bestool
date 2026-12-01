@@ -84,8 +84,8 @@ The client builds its own hyper-rustls connector with `https_only()`, and `https
 
 ### End-to-end tests
 
-- [ ] `crates/kopia/tests/barman_e2e.rs`, `#[ignore]` and gated on the `KOPIA_PROXY_TEST_*` env vars like `proxy_e2e.rs`: archive then fetch round-trip; re-archive of identical content gives already archived; differing content gives conflict and leaves the object; a `.gz` and an uncompressed copy written directly read back; differing duplicates give ambiguous; a tampered `uncompressed-sha256` gives corrupt and leaves no file; missing name gives not found; listing and server names
-- [ ] Extend the `kopia-proxy` job in `.github/workflows/ci.yml` to run `--features barman --test barman_e2e` against the same RustFS service
+- [x] `crates/kopia/tests/barman_e2e.rs`, `#[ignore]` and gated on the `KOPIA_PROXY_TEST_*` env vars like `proxy_e2e.rs`: archive then fetch round-trip; re-archive of identical content gives already archived; differing content gives conflict and leaves the object; a `.gz` and an uncompressed copy written directly read back; differing duplicates give ambiguous; a tampered `uncompressed-sha256` gives corrupt and leaves no file; missing name gives not found; listing and server names
+- [x] Extend the `kopia-proxy` job in `.github/workflows/ci.yml` to run `--features barman --test barman_e2e` against the same RustFS service
 
 ### Interoperability
 
