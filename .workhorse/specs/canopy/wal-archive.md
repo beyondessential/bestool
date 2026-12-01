@@ -47,6 +47,11 @@ Archiving a file reports one of three outcomes:
 
 An existing object is compared by the checksum in its metadata, or, where it has none (an object written by barman-cloud), by downloading and decompressing it.
 
+Archiving reads the file where it lies and writes nothing to local disk, and its memory use does not grow with the size of the file.
+
+> [!NOTE]
+> Archiving falls behind exactly when the disk holding the WAL is filling, so it cannot depend on free space there.
+
 > [!NOTE]
 > barman-cloud overwrites unconditionally.
 > A differing object under the same name for the same server and timeline means a second history has written that name, such as a restore that carried on its source's timeline or a clone of a live host.
@@ -58,6 +63,8 @@ Fetching a file by name returns its decompressed content, or reports that the ar
 Not found is distinct from every failure, because a restore asks for files that may not exist yet (the next segment, a later timeline's history file) and treats their absence as the end of the archive.
 Fetching returns only the file named: asking for a segment never returns its `.partial` counterpart.
 A file stored under more than one compression suffix is reported as ambiguous, naming the objects, rather than one being chosen.
+Where the object records a checksum, the decompressed content is checked against it, and a mismatch is reported as corruption.
+Fetching to a path leaves either the complete file there or nothing, and its memory use does not grow with the size of the file.
 
 > [!NOTE]
 > barman-cloud's restore falls back to a `.partial` segment when the full one is missing, which suits archives fed by a streaming receiver.
