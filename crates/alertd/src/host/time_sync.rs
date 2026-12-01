@@ -139,11 +139,22 @@ async fn gather_windows() -> Result<Reading, Check> {
 		.await
 	{
 		Ok(o) if o.status.success() => o,
-		Ok(_) | Err(_) => {
+		Ok(o) => {
+			return Err(Check::broken(
+				NAME,
+				"w32tm failed",
+				format!(
+					"`w32tm /query /status` exited {}: {}",
+					o.status,
+					String::from_utf8_lossy(&o.stderr).trim()
+				),
+			));
+		}
+		Err(e) => {
 			return Err(Check::broken(
 				NAME,
 				"w32tm unavailable",
-				"could not run w32tm /query /status (W32Time service not running?)",
+				format!("could not run w32tm: {e}"),
 			));
 		}
 	};
