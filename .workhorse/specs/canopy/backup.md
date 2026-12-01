@@ -66,6 +66,7 @@ socket = "/var/run/postgresql"    # optional — override the unix socket direct
 archive_timeout = "5m"            # optional — the cluster's archive_timeout while it archives WAL
 ```
 
+`archive_timeout` is a duration such as `"5m"`, and one that does not parse is a load error.
 The cluster's WAL archiving, and what `archive_timeout` bounds, is described in [WARC](wal-archiving.md).
 
 #### Tamanu secret key
