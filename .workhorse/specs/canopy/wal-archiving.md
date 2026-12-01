@@ -10,7 +10,8 @@ Applies to how a host running the alertd daemon archives the WAL of the postgres
 
 Each backup definition using the `postgresql` method ([BAK](backup.md)) names a cluster, and the definition's type is that cluster's base backup type.
 A cluster's archive is named by its postgres system identifier, in decimal: alertd writes the cluster's WAL through the [WAL](wal-archive.md) library to the destination Canopy hands down for the machine, with the system identifier as the server name.
-The destination and the credentials to write it are fetched from Canopy and held only in memory, as the backup driver holds a repository target.
+The destination and the credentials to write it are fetched from Canopy and held only in memory, never on disk.
+The destination is fetched again each time the credentials are refreshed, so a change Canopy makes to it reaches the device within one credential lifetime, without action on the host.
 
 > [!NOTE]
 > The system identifier is kept across physical restores and promotions, so a restored cluster carries on its archive on a new timeline, and a cluster created afresh, by a reinstall or a major upgrade, starts a new archive rather than writing over the old one's segment names.
