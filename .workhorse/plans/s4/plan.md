@@ -70,11 +70,11 @@ The client builds its own hyper-rustls connector with `https_only()`, and `https
 
 ### Signed client
 
-- [ ] `barman/client.rs`: `Client::new(Destination, Arc<dyn CredentialProvider>)` over the hyper-rustls connector described under TLS; per-request SigV4 with `proxy::sigv4` (`canonical_request`, `canonical_headers`, `signing_key`, `signature`), adding `x-amz-security-token` when present
-- [ ] `quick-xml` and `base64` added to the `barman` feature (`cargo add --optional`, pinned) with their first use, since cargo warns on unused dependencies
-- [ ] Operations: conditional PUT (`If-None-Match: *`, checksum header, `x-amz-meta-uncompressed-sha256`, streamed body of known length), HEAD (metadata, size), GET (streamed body), ListObjectsV2 with continuation and with `delimiter=/` for server names
-- [ ] S3 error responses parsed with quick-xml into the store failure (status and `<Code>`); 403 never mapped to not found; credential-provider errors mapped to the credentials kind; connection errors to transport
-- [ ] Credentials never reach `Debug`, `Display` or tracing fields; a test asserting the error and request `Debug` output carries no key material
+- [x] `barman/client.rs`: `Client::new(Destination, Arc<dyn CredentialProvider>)` over the hyper-rustls connector described under TLS; per-request SigV4 with `proxy::sigv4` (`canonical_request`, `canonical_headers`, `signing_key`, `signature`), adding `x-amz-security-token` when present
+- [x] `quick-xml` and `base64` added to the `barman` feature (`cargo add --optional`, pinned) with their first use, since cargo warns on unused dependencies
+- [x] Operations: conditional PUT (`If-None-Match: *`, checksum header, `x-amz-meta-uncompressed-sha256`, streamed body of known length), HEAD (metadata, size), GET (streamed body), ListObjectsV2 with continuation and with `delimiter=/` for server names
+- [x] S3 error responses parsed with quick-xml into the store failure (status and `<Code>`); 403 never mapped to not found; credential-provider errors mapped to the credentials kind; connection errors to transport
+- [x] Credentials never reach `Debug`, `Display` or tracing fields; a test asserting the error and request `Debug` output carries no key material
 
 ### Archiving and fetching
 

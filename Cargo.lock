@@ -769,6 +769,7 @@ dependencies = [
 name = "bestool-kopia"
 version = "0.5.5"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
  "clap",
  "dialoguer",
@@ -782,6 +783,7 @@ dependencies = [
  "hyper-util",
  "jiff",
  "miette",
+ "quick-xml 0.41.0",
  "rustls",
  "serde",
  "serde_json",

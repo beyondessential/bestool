@@ -3,11 +3,16 @@
 //! The layout layer here makes no requests: it names and classifies keys,
 //! does segment and timeline arithmetic, parses timeline history files,
 //! works out how far an archive replays, and compresses and decompresses
-//! files over synchronous readers.
+//! files over synchronous readers. The [`Client`] makes the signed requests
+//! to the store.
 
 // spec: WAL
 
 pub use self::{
+	client::{
+		Client, Error, ListedObject, Listing, Object, ObjectBody, ObjectMeta, PutOutcome,
+		SetupError, Upload,
+	},
 	codec::{DecoderError, ZSTD_LEVEL, decoder, zstd_encoder},
 	destination::{Destination, InvalidServerName, ServerName, ServerRoot},
 	history::{
@@ -21,6 +26,7 @@ pub use self::{
 	reach::{Gap, ReachError, Reachability, Reached, Start, reachability},
 };
 
+mod client;
 mod codec;
 mod destination;
 mod history;
