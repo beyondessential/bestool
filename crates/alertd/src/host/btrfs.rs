@@ -102,14 +102,6 @@ pub async fn gather() -> Result<Vec<Filesystem>, Check> {
 		)
 	})?;
 	let devices = btrfs_devices(&mounts);
-	if devices.is_empty() {
-		return Err(Check::skip(
-			NAME,
-			"no btrfs filesystems mounted",
-			"nothing to check on this host",
-		));
-	}
-
 	let mut filesystems = Vec::with_capacity(devices.len());
 	for device_mounts in devices {
 		let mount = device_mounts[0].mount_point.clone();
@@ -153,9 +145,18 @@ fn btrfs_devices(mounts: &[super::mountinfo::Mount]) -> Vec<Vec<super::mountinfo
 }
 
 /// One instance per filesystem, keyed by its mount point, so one filling up is
-/// graded and silenced without quieting the others. When not one filesystem
-/// could be read the check could not determine anything, and is broken.
+/// graded and silenced without quieting the others. With no filesystem at all
+/// the check does not apply to this machine, and skips; when not one of them
+/// could be read it could not determine anything, and is broken.
 pub fn grade(filesystems: &[Filesystem], is_recorded: &dyn Fn(&Path) -> bool) -> Check {
+	if filesystems.is_empty() {
+		return Check::skip(
+			NAME,
+			"no btrfs filesystems mounted",
+			"nothing to check on this host",
+		);
+	}
+
 	let unreadable: Vec<String> = filesystems
 		.iter()
 		.filter_map(|fs| {
@@ -165,7 +166,7 @@ pub fn grade(filesystems: &[Filesystem], is_recorded: &dyn Fn(&Path) -> bool) ->
 				.map(|err| format!("{}: {err}", fs.mount.display()))
 		})
 		.collect();
-	if !filesystems.is_empty() && unreadable.len() == filesystems.len() {
+	if unreadable.len() == filesystems.len() {
 		return Check::broken(
 			NAME,
 			"no btrfs filesystem could be read",
@@ -649,6 +650,15 @@ mod tests {
 			instances[1].detail["error"],
 			"`btrfs device stats` exited 1"
 		);
+	}
+
+	#[test]
+	fn no_filesystem_at_all_is_skipped() {
+		// Not an empty instance set, which Canopy reads as everything having
+		// recovered.
+		let check = grade(&[], &|_| false);
+		assert!(check.status.is_skip());
+		assert!(check.instances.is_none());
 	}
 
 	#[test]
