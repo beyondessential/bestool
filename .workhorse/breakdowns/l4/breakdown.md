@@ -16,7 +16,7 @@ It is handed a destination and credentials and knows nothing of Canopy, so both 
 
 Canopy's side of continuous WAL archiving for machines backed up with bestool's `postgresql` method: hosts archive every WAL segment beside their kopia base backups, in barman's layout, so a backup can be restored to any point in time. The design is in the plan on bestool card L4.
 
-What Canopy takes on:
+What bestool proposes that Canopy takes on:
 
 - **Enabling and state.** Canopy enables archiving per machine through the status response, as it does for backup types. The heartbeat reports the effective state (disabled, waiting on a postgres restart, or archiving) with the cluster's system identifier, timeline, written WAL position and last archived segment, and Canopy acts on the reported state, not on what it asked for.
 - **Destinations and credentials.** Canopy owns the layout and hands each machine its destination, `barman/<machine id>/` in the group's backup bucket, beside the kopia repository target; the device writes barman's layout beneath it with the system identifier as the server name. WAL credentials allow put and get under the machine's own destination only, with no delete; the kopia `backup` credentials gain an explicit deny on `barman/`; restore access names an archive, which may be another machine's, and grants read on that alone.
