@@ -78,9 +78,9 @@ The client builds its own hyper-rustls connector with `https_only()`, and `https
 
 ### Archiving and fetching
 
-- [ ] `barman/archive.rs`: `archive(client, server, path) -> Archived | AlreadyArchived | Conflict { ours, theirs }`; pass 1 reads the file through the encoder into hashers only (uncompressed SHA-256, compressed SHA-256, compressed length), pass 2 streams the encoder into the PUT; on 412, HEAD and compare metadata, else GET, decompress and hash
-- [ ] `barman/fetch.rs`: `fetch(client, server, name, dest) -> Fetched | NotFound | Ambiguous(keys) | Corrupt | Unsupported(suffix)`; list the name's prefix, keep exact-name keys with accepted suffixes (never `.partial` for a segment), compare duplicates by metadata or by decompressed hash, stream into a temp file beside `dest` while hashing, verify, then rename; any failure removes the temp file
-- [ ] `list(client, server)` returning classified objects with size and upload time, and `servers(client)` returning server names under the prefix
+- [x] `barman/archive.rs`: `archive(client, server, path) -> Archived | AlreadyArchived | Conflict { ours, theirs }`; pass 1 reads the file through the encoder into hashers only (uncompressed SHA-256, compressed SHA-256, compressed length), pass 2 streams the encoder into the PUT; on 412, HEAD and compare metadata, else GET, decompress and hash
+- [x] `barman/fetch.rs`: `fetch(client, server, name, dest) -> Fetched | NotFound | Ambiguous(keys) | Corrupt | Unsupported(suffix)`; list the name's prefix, keep exact-name keys with accepted suffixes (never `.partial` for a segment), compare duplicates by metadata or by decompressed hash, stream into a temp file beside `dest` while hashing, verify, then rename; any failure removes the temp file
+- [x] `list(client, server)` returning classified objects with size and upload time, and `servers(client)` returning server names under the prefix
 
 ### End-to-end tests
 

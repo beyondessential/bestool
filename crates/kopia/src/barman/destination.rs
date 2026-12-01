@@ -33,6 +33,21 @@ impl Destination {
 	pub fn server_root(&self, server: &ServerName) -> ServerRoot {
 		ServerRoot::new(&self.prefix, server)
 	}
+
+	/// The key prefix server names sit directly beneath: the prefix with one
+	/// trailing `/`, or empty for the bucket root.
+	pub fn servers_prefix(&self) -> String {
+		prefix_dir(&self.prefix)
+	}
+}
+
+fn prefix_dir(prefix: &str) -> String {
+	let prefix = prefix.strip_suffix('/').unwrap_or(prefix);
+	if prefix.is_empty() {
+		String::new()
+	} else {
+		format!("{prefix}/")
+	}
 }
 
 /// The name of a server within a destination: one non-empty path segment.
@@ -93,12 +108,7 @@ impl ServerRoot {
 	/// Join a prefix to a server name with a single `/`, ignoring a trailing
 	/// `/` on the prefix.
 	pub fn new(prefix: &str, server: &ServerName) -> Self {
-		let prefix = prefix.strip_suffix('/').unwrap_or(prefix);
-		if prefix.is_empty() {
-			Self(format!("{server}/"))
-		} else {
-			Self(format!("{prefix}/{server}/"))
-		}
+		Self(format!("{}{server}/", prefix_dir(prefix)))
 	}
 
 	pub fn as_str(&self) -> &str {
@@ -145,6 +155,14 @@ mod tests {
 			host: "s3.ap-southeast-2.amazonaws.com".into(),
 		};
 		assert_eq!(dest.server_root(&server("db")).as_str(), "wal/db/");
+		assert_eq!(dest.servers_prefix(), "wal/");
+		for prefix in ["", "/"] {
+			let dest = Destination {
+				prefix: prefix.into(),
+				..dest.clone()
+			};
+			assert_eq!(dest.servers_prefix(), "");
+		}
 	}
 
 	#[test]
