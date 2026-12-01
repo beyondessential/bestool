@@ -29,14 +29,15 @@ The list is:
 The check reads the host's own trust store.
 On Windows, a root counts as trusted unless it is in the machine's untrusted certificates store, because Windows fetches roots from its root program as they are needed, so a root missing from the local store may still be trusted.
 
-A trust store that holds no certificates, or that could only be read in part, counts as unreadable, unless what was read already trusts a distrusted root.
+A trust store that could only be read in part counts as unreadable, unless what was read already trusts a distrusted root.
 
 ## Outcome
 
 - Failed when the trust store trusts a distrusted root.
   The reason names each distrusted root that is trusted.
+- Warning when the trust store was read and holds no certificates at all, since nothing on the host can then verify a TLS peer.
 - Broken when the trust store could not be read, as for any [host check that cannot determine its result](host-checks.md#undetermined-results).
   The reason says why.
 - Passed otherwise.
 
-The check's details list the distrusted roots the trust store trusts, or why it could not be read.
+The check's details list the distrusted roots the trust store trusts, whether it is empty, or why it could not be read.

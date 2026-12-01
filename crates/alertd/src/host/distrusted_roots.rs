@@ -27,9 +27,16 @@ pub const DISTRUSTED_ROOTS: &[DistrustedRoot] = &[DistrustedRoot {
 	fingerprint: "86:A1:EC:BA:08:9C:4A:8D:3B:BE:27:34:C6:12:BA:34:1D:81:3E:04:3C:F9:E8:A8:62:CD:5C:57:A3:6B:BE:6B",
 }];
 
-/// The distrusted roots the host's trust store trusts, or why it could not be
-/// read.
-pub type Reading = Result<Vec<&'static DistrustedRoot>, String>;
+/// What the host's trust store held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reading {
+	/// It was read, and trusts these distrusted roots, which may be none.
+	Trusts(Vec<&'static DistrustedRoot>),
+	/// It was read, and holds no certificates at all.
+	Empty,
+	/// It could not be read, for this reason.
+	Unreadable(String),
+}
 
 pub fn run() -> Check {
 	grade(&gather())
@@ -42,21 +49,29 @@ pub fn gather() -> Reading {
 /// Windows fetches roots from its root program as they are needed, so absence
 /// from the local root store says nothing; only the untrusted store does.
 #[cfg(windows)]
-fn host_trusted() -> Result<Vec<&'static DistrustedRoot>, String> {
-	let store = schannel::cert_store::CertStore::open_local_machine("Disallowed")
-		.map_err(|err| format!("could not open the untrusted certificates store: {err}"))?;
+fn host_trusted() -> Reading {
+	let store = match schannel::cert_store::CertStore::open_local_machine("Disallowed") {
+		Ok(store) => store,
+		Err(err) => {
+			return Reading::Unreadable(format!(
+				"could not open the untrusted certificates store: {err}"
+			));
+		}
+	};
 	let untrusted: Vec<String> = store
 		.certs()
 		.map(|cert| fingerprint_of(cert.to_der()))
 		.collect();
-	Ok(DISTRUSTED_ROOTS
-		.iter()
-		.filter(|root| !untrusted.iter().any(|fp| fp == root.fingerprint))
-		.collect())
+	Reading::Trusts(
+		DISTRUSTED_ROOTS
+			.iter()
+			.filter(|root| !untrusted.iter().any(|fp| fp == root.fingerprint))
+			.collect(),
+	)
 }
 
 #[cfg(not(windows))]
-fn host_trusted() -> Result<Vec<&'static DistrustedRoot>, String> {
+fn host_trusted() -> Reading {
 	let result = rustls_native_certs::load_native_certs();
 	let fingerprints: Vec<String> = result
 		.certs
@@ -68,27 +83,25 @@ fn host_trusted() -> Result<Vec<&'static DistrustedRoot>, String> {
 }
 
 /// A distrusted root found is trusted whatever else failed to load; otherwise a
-/// store that loaded with errors, or loaded nothing at all, was not fully read.
+/// store that loaded with errors was not fully read, and one that loaded
+/// cleanly with nothing in it is empty.
 // spec: CHK-DTR#the-hosts-trust-store
 #[cfg(any(not(windows), test))]
-fn store_outcome(
-	fingerprints: &[String],
-	errors: &[String],
-) -> Result<Vec<&'static DistrustedRoot>, String> {
+fn store_outcome(fingerprints: &[String], errors: &[String]) -> Reading {
 	let trusted = trusted_among(fingerprints);
 	if !trusted.is_empty() {
-		return Ok(trusted);
+		return Reading::Trusts(trusted);
 	}
 	if !errors.is_empty() {
-		return Err(format!(
+		return Reading::Unreadable(format!(
 			"could not fully load the trust store: {}",
 			errors.join("; ")
 		));
 	}
 	if fingerprints.is_empty() {
-		return Err("the trust store has no certificates".into());
+		return Reading::Empty;
 	}
-	Ok(trusted)
+	Reading::Trusts(trusted)
 }
 
 fn fingerprint_of(der: &[u8]) -> String {
@@ -114,8 +127,11 @@ fn trusted_among(fingerprints: &[String]) -> Vec<&'static DistrustedRoot> {
 // spec: CHK-DTR#outcome
 pub fn grade(reading: &Reading) -> Check {
 	let store = match reading {
-		Ok(roots) => json!({ "trusts": roots.iter().map(|root| root.name).collect::<Vec<_>>() }),
-		Err(err) => json!({ "unreadable": err }),
+		Reading::Trusts(roots) => {
+			json!({ "trusts": roots.iter().map(|root| root.name).collect::<Vec<_>>() })
+		}
+		Reading::Empty => json!({ "trusts": [], "empty": true }),
+		Reading::Unreadable(err) => json!({ "unreadable": err }),
 	};
 	let details = Map::from_iter([(
 		"stores".to_string(),
@@ -123,7 +139,7 @@ pub fn grade(reading: &Reading) -> Check {
 	)]);
 
 	match reading {
-		Ok(roots) if !roots.is_empty() => Check::fail(
+		Reading::Trusts(roots) if !roots.is_empty() => Check::fail(
 			NAME,
 			"distrusted root CA trusted",
 			roots
@@ -132,8 +148,13 @@ pub fn grade(reading: &Reading) -> Check {
 				.collect::<Vec<_>>()
 				.join("; "),
 		),
-		Ok(_) => Check::pass(NAME, "no distrusted root CA trusted"),
-		Err(err) => Check::broken(
+		Reading::Trusts(_) => Check::pass(NAME, "no distrusted root CA trusted"),
+		Reading::Empty => Check::warning(
+			NAME,
+			"trust store empty",
+			format!("the {STORE} holds no certificates, so TLS verification fails"),
+		),
+		Reading::Unreadable(err) => Check::broken(
 			NAME,
 			"trust store unreadable",
 			format!("could not read {STORE}: {err}"),
@@ -192,20 +213,27 @@ RwfSAjEAnbpV/KlK6O3t5nYBQnvI+GDZjVGLVTv7jHvrZQnD+JbNR6iC8hZVdyR+EhCVBCyj
 	}
 
 	#[test]
-	fn load_errors_or_emptiness_are_not_a_clean_read() {
+	fn load_errors_are_not_a_clean_read_and_emptiness_is_its_own() {
 		let other = vec!["00:11".to_string()];
 		let with_g3 = vec!["00:11".to_string(), G3.fingerprint.to_string()];
 		let errors = vec!["unreadable file".to_string()];
 
-		assert_eq!(store_outcome(&with_g3, &errors).unwrap(), vec![G3]);
-		assert!(store_outcome(&other, &errors).is_err());
-		assert!(store_outcome(&[], &[]).is_err());
-		assert!(store_outcome(&other, &[]).unwrap().is_empty());
+		assert_eq!(store_outcome(&with_g3, &errors), Reading::Trusts(vec![G3]));
+		assert!(matches!(
+			store_outcome(&other, &errors),
+			Reading::Unreadable(_)
+		));
+		assert_eq!(store_outcome(&[], &[]), Reading::Empty);
+		assert!(matches!(
+			&store_outcome(&[], &errors),
+			Reading::Unreadable(_)
+		));
+		assert_eq!(store_outcome(&other, &[]), Reading::Trusts(vec![]));
 	}
 
 	#[test]
 	fn fails_naming_each_trusted_root() {
-		let check = grade(&Ok(vec![G3]));
+		let check = grade(&Reading::Trusts(vec![G3]));
 		assert!(matches!(
 			check.status,
 			CheckStatus::Fail(reason)
@@ -219,16 +247,30 @@ RwfSAjEAnbpV/KlK6O3t5nYBQnvI+GDZjVGLVTv7jHvrZQnD+JbNR6iC8hZVdyR+EhCVBCyj
 
 	#[test]
 	fn an_unreadable_store_is_broken() {
-		let check = grade(&Err("the trust store has no certificates".into()));
+		let check = grade(&Reading::Unreadable("permission denied".into()));
 		assert!(matches!(check.status, CheckStatus::Broken(_)));
 		assert_eq!(
 			check.details["stores"][STORE]["unreadable"],
-			"the trust store has no certificates"
+			"permission denied"
 		);
 	}
 
 	#[test]
+	fn an_empty_store_warns() {
+		let check = grade(&Reading::Empty);
+		assert!(
+			matches!(check.status, CheckStatus::Warning(_)),
+			"{:?}",
+			check.status
+		);
+		assert_eq!(check.details["stores"][STORE]["empty"], true);
+	}
+
+	#[test]
 	fn passes_when_nothing_trusts() {
-		assert!(matches!(grade(&Ok(vec![])).status, CheckStatus::Pass));
+		assert!(matches!(
+			grade(&Reading::Trusts(vec![])).status,
+			CheckStatus::Pass
+		));
 	}
 }
