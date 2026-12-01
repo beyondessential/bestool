@@ -87,6 +87,9 @@ jobs:
         run: cargo test -p bestool-tamanu --features canopy-registration
         env:
           DATABASE_URL: ${{ steps.postgres.outputs.connection-uri }}
+      # Likewise the barman WAL archive is behind bestool-kopia's barman feature.
+      - name: bestool-kopia with barman
+        run: cargo test -p bestool-kopia --features barman --lib
 
   contract:
     name: Canopy contract
