@@ -62,7 +62,11 @@ trap cleanup EXIT
 
 echo "installing barman-cloud"
 python3 -m venv "$work/venv"
-"$work/venv/bin/pip" install --quiet --disable-pip-version-check -r "$here/requirements.txt"
+"$work/venv/bin/pip" install --quiet --disable-pip-version-check \
+	'barman[cloud,zstandard]==3.21.0' \
+	'boto3==1.44.15' \
+	'psycopg2==2.9.13' \
+	'zstandard==0.25.0'
 export PATH=$work/venv/bin:$PG_BINDIR:$PATH
 
 python3 - <<'PY'
