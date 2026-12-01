@@ -273,8 +273,11 @@ These are kopia snapshot tags, beside the method's own version and cluster tags:
 | --- | --- |
 | `pg-system-identifier` | The cluster's system identifier, in decimal. |
 | `pg-timeline` | The timeline the capture was taken on, in decimal. |
-| `pg-wal-start` | The WAL position replay starts at, as postgres prints a position: the position at the snapshot, or the start position of a streamed base backup. |
+| `pg-wal-start` | The WAL position replay starts at, as postgres prints a position: for a snapshot, the position postgres has written to when read just before the snapshot is taken; for a streamed base backup, its start position. |
 | `pg-wal-segment-size` | The cluster's WAL segment size in bytes, in decimal. |
+
+A snapshot's start is read before the freeze so that it is never past the end of the WAL the snapshot holds, and the segment holding that end is always among those the archive is asked for.
+Where the cluster is not running at capture, the values come from its control file, the start being its latest checkpoint's position.
 
 > [!NOTE]
 > Canopy places a snapshot lacking any of these in no archive: it still restores as the moment it was taken, but no later point in time is recoverable from it.
