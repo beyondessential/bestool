@@ -63,6 +63,41 @@ A file stored under more than one compression suffix is reported as ambiguous, n
 > barman-cloud's restore falls back to a `.partial` segment when the full one is missing, which suits archives fed by a streaming receiver.
 > In an archive fed by `archive_command`, a `.partial` segment is the unfinished end of a timeline that a promotion left behind, and replaying it as complete would be wrong.
 
+## Reading an archive
+
+### Classifying keys
+
+Any key under a server is classified, without a request to the store, as a WAL segment, a timeline history file, a backup history file, a partial segment, or foreign.
+A classified key yields its timeline, and for the segment kinds its segment number and compression.
+A key that does not follow the [layout](#layout), or carries a compression suffix barman-cloud does not write, is foreign.
+
+> [!NOTE]
+> Classification needs no request so that Canopy can apply it to its own listing, which it takes with its own client to see object versions.
+
+### Listing
+
+Listing a server's archive returns every object under it, classified, with its size and upload time.
+Listing a destination returns the server names beneath it.
+
+### Timeline history
+
+A timeline history file is parsed into its switch points: for each ancestor timeline, the position at which the next timeline branched from it.
+The path to a timeline is the sequence of timelines from the first to it, each with the position where replay leaves it for the next.
+
+### Reachability
+
+Given a listing, a start (a timeline and a WAL position), a target timeline, and the cluster's WAL segment size, the library reports how far the archive replays without a break.
+Replay follows the path to the target timeline: on each timeline it needs every segment from where it entered that timeline up to the segment holding the switch point, then carries on in the next.
+The report gives the last segment reachable without a break and its upload time, and every gap beyond it as a range of missing segments.
+
+The segment size is always given by the caller, who takes it from the base backup the start belongs to.
+
+> [!NOTE]
+> A segment name alone does not say how many segments make up one log id, so a rollover to the next log id cannot be told from a gap without the segment size.
+
+The last reachable segment's upload time is an approximation of the latest time the archive can restore to.
+A segment uploaded late, for example after an outage, looks newer than the commits it holds, so a target time checked against it can still fail in replay.
+
 ## Interoperability
 
 An archive written by this library restores with barman-cloud's WAL restore.
