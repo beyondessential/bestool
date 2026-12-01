@@ -63,7 +63,10 @@ data_dir = "/var/lib/postgresql/16/main"  # optional — override the resolved d
 version = "16"                    # optional — override the resolved major version
 port = 5432                       # optional — override the port used to issue CHECKPOINT
 socket = "/var/run/postgresql"    # optional — override the unix socket directory
+archive_timeout = "5m"            # optional — the cluster's archive_timeout while it archives WAL
 ```
+
+The cluster's WAL archiving, and what `archive_timeout` bounds, is described in [WARC](wal-archiving.md).
 
 #### Tamanu secret key
 
@@ -260,6 +263,21 @@ A capture never silently degrades to an unsafe copy.
 
 Before creating a capture the method sweeps leftovers from a previously crashed run (a hard reboot skips cleanup), so orphaned snapshots and mounts do not accumulate.
 Backups run with the privilege the capture needs.
+
+### Where replay starts
+
+Every capture records where WAL replay from it starts, so a restore and Canopy can ask the cluster's [WAL archive](wal-archiving.md) how far it replays from this backup.
+These are kopia snapshot tags, beside the method's own version and cluster tags:
+
+| Tag | Value |
+| --- | --- |
+| `pg-system-identifier` | The cluster's system identifier, in decimal. |
+| `pg-timeline` | The timeline the capture was taken on, in decimal. |
+| `pg-wal-start` | The WAL position replay starts at, as postgres prints a position: the position at the snapshot, or the start position of a streamed base backup. |
+| `pg-wal-segment-size` | The cluster's WAL segment size in bytes, in decimal. |
+
+> [!NOTE]
+> Canopy treats a snapshot lacking any of these as a base backup of no archive, so it shows nothing as recoverable from it.
 
 ### What the cluster and host must provide
 
