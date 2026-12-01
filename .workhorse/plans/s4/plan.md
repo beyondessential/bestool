@@ -21,7 +21,7 @@ A `barman` feature on bestool-kopia, beside `proxy`.
 - Two passes over the source file, with no spool. Pass 1 computes the uncompressed SHA-256, the compressed length and the compressed upload checksum, discarding the output. Pass 2 recompresses and streams into the PUT. zstd at a fixed level and parameters is deterministic, so the headers match the body. Keep the encoder parameters (level, window, checksum flag, single-threaded) fixed across the two passes.
 - The PUT carries `If-None-Match: *`, `x-amz-checksum-sha256` (which also satisfies Object Lock's integrity-header requirement) and the uncompressed SHA-256 as user metadata.
 - On 412: HEAD the existing key and compare metadata checksums. Without metadata, GET, decompress and hash.
-- A put checks only its own `.zst` key. A same-named `.gz` written by barman-cloud would not be seen at put time, and fetch reports it as ambiguous.
+- A put checks only its own `.zst` key. A same-named `.gz` written by barman-cloud is not seen at put time; fetch returns the file if the copies match and reports ambiguity if they differ.
 
 ### Fetching
 

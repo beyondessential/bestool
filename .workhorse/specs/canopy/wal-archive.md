@@ -35,15 +35,16 @@ An object with any other compression suffix that barman-cloud writes (`.bz2`, `.
 
 ## Archiving a file
 
-Archiving a file never replaces an object already in the archive.
+Archiving a file writes only at the file's `.zst` key, and only where no object exists at that key, so it never replaces an object already in the archive.
+The store holding the archive honours conditional writes, which this relies on.
 Every upload carries an integrity checksum that the store verifies, so an object whose body was damaged in transit is rejected rather than stored.
 Every object the library writes records the SHA-256 of the file's uncompressed content in its user metadata.
 
 Archiving a file reports one of three outcomes:
 
-- **Archived**: no object existed for the file, and it is now stored.
-- **Already archived**: an object for the file exists and its content is identical, as happens when a retry follows an upload whose response was lost.
-- **Conflict**: an object for the file exists with different content. The archive is left as it was, and the outcome carries both checksums.
+- **Archived**: no object existed at the key, and the file is now stored there.
+- **Already archived**: an object exists at the key and its content is identical, as happens when a retry follows an upload whose response was lost.
+- **Conflict**: an object exists at the key with different content. The archive is left as it was, and the outcome carries both checksums.
 
 An existing object is compared by the checksum in its metadata, or, where it has none (an object written by barman-cloud), by downloading and decompressing it.
 
@@ -62,13 +63,16 @@ Archiving reads the file where it lies and writes nothing to local disk, and its
 Fetching a file by name returns its decompressed content, or reports that the archive holds no such file.
 Not found is distinct from every failure, because a restore asks for files that may not exist yet (the next segment, a later timeline's history file) and treats their absence as the end of the archive.
 Fetching returns only the file named: asking for a segment never returns its `.partial` counterpart.
-A file stored under more than one compression suffix is reported as ambiguous, naming the objects, rather than one being chosen.
+Where a file is stored under more than one compression suffix, fetching returns it if their decompressed contents are identical, and otherwise reports it as ambiguous, naming the objects.
 Where the object records a checksum, the decompressed content is checked against it, and a mismatch is reported as corruption.
 Fetching to a path leaves either the complete file there or nothing, and its memory use does not grow with the size of the file.
 
 > [!NOTE]
 > barman-cloud's restore falls back to a `.partial` segment when the full one is missing, which suits archives fed by a streaming receiver.
 > In an archive fed by `archive_command`, a `.partial` segment is the unfinished end of a timeline that a promotion left behind, and replaying it as complete would be wrong.
+
+> [!NOTE]
+> A file stored under two suffixes means barman-cloud and this library have both archived the same cluster, since the server name is per cluster.
 
 ## Reading an archive
 
