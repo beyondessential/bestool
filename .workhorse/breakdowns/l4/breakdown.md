@@ -6,7 +6,7 @@ base: default
 
 Continuous WAL archiving, point-in-time restore, exports and standbys, as designed in this card's plan, in dependency order. Entries are created here and moved to their workspace: the Canopy entry to Canopy, the pgro entry to PGRO, the rest stay in bestool. The Canopy and pgro cards each break themselves down.
 
-## Barman-layout WAL archive crate
+## Barman-layout WAL archive crate · S4
 
 A library crate in the bestool repository that reads and writes barman's WAL layout in S3: segment and timeline history keys under a destination and server name, gzip, put and get, and listing what an archive holds. Requests are signed with the SigV4 signer bestool already carries for the kopia proxy, so no AWS SDK is added.
 
