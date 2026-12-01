@@ -5,22 +5,25 @@
 //! timezone — so the fleet can see which hosts can be harvested by munin
 //! (which scrapes alertd's `/metrics` in munin format).
 
-#[cfg(target_os = "linux")]
-use super::MachineCx;
 use crate::check::Check;
 
 const NAME: &str = "munin";
 #[cfg(target_os = "linux")]
 const UNIT: &str = "munin-node.service";
 
-pub async fn run(_ctx: MachineCx) -> Check {
-	build(detect().await)
+pub async fn run() -> Check {
+	grade(gather().await)
 }
 
-/// Build the fact-check from the detection result. Split from [`run`] so tests
-/// exercise it without opening the shared systemd D-Bus connection, which is
-/// cached process-wide and hangs when reused across per-test tokio runtimes.
-fn build(detected: bool) -> Check {
+/// Whether munin-node is installed.
+pub async fn gather() -> bool {
+	detect().await
+}
+
+/// Report the fact. Split from [`run`] so tests exercise it without opening the
+/// shared systemd D-Bus connection, which is cached process-wide and hangs when
+/// reused across per-test tokio runtimes.
+pub fn grade(detected: bool) -> Check {
 	let summary = if detected {
 		"munin-node present"
 	} else {
@@ -62,7 +65,7 @@ mod tests {
 	#[test]
 	fn reports_the_munin_bool_fact() {
 		for detected in [true, false] {
-			let check = build(detected);
+			let check = grade(detected);
 			assert_eq!(check.name, "munin");
 			assert_eq!(
 				check.payload_extras.get("munin").and_then(|v| v.as_bool()),

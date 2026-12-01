@@ -1,71 +1,77 @@
+//! Free space on the mounts holding the paths a consumer keeps its data under.
+//!
+//! spec: CHK-HST#disk-space
+
 use std::path::{Path, PathBuf};
 
 use sysinfo::Disks;
 
-use super::MachineCx;
 use crate::Stat;
 use crate::check::{Check, Instance};
+
+const NAME: &str = "disk_free";
 
 const WARN_PCT_USED: f64 = 80.0;
 const FAIL_PCT_USED: f64 = 95.0;
 
-pub async fn run(ctx: MachineCx) -> Check {
-	let disks = Disks::new_with_refreshed_list();
+/// One mount holding at least one of the paths graded.
+#[derive(Debug, Clone)]
+pub struct Mount {
+	/// Its mount point, which keys its instance.
+	pub path: String,
+	pub total: u64,
+	pub free: u64,
+}
 
-	// The mount Tamanu's files sit on, alongside the machine's root. A
-	// deployment known only through its database has no files here, so there is
-	// no second mount to consider.
-	let tamanu_mount = ctx
-		.tamanu
-		.as_ref()
-		.and_then(|t| t.root.as_ref())
-		.and_then(|root| best_mount_for(&disks, root));
-	let root_mount = if cfg!(windows) {
-		best_mount_for(&disks, &PathBuf::from(r"C:\"))
+/// The root of the system drive: `C:\` on Windows, `/` elsewhere.
+pub fn system_root() -> PathBuf {
+	if cfg!(windows) {
+		PathBuf::from(r"C:\")
 	} else {
-		best_mount_for(&disks, &PathBuf::from("/"))
-	};
-
-	let mut considered: Vec<&sysinfo::Disk> = Vec::new();
-	if let Some(d) = root_mount {
-		considered.push(d);
+		PathBuf::from("/")
 	}
-	if let Some(d) = tamanu_mount
-		&& !considered
-			.iter()
-			.any(|x| x.mount_point() == d.mount_point())
-	{
-		considered.push(d);
-	}
+}
 
-	if considered.is_empty() {
-		return Check::warning(
-			"disk_free",
-			"no matching mount found",
-			"sysinfo returned no disks for /, C:, or the Tamanu root",
-		);
-	}
+/// Gather and grade the mounts holding `paths`.
+pub fn run(paths: &[PathBuf]) -> Check {
+	grade(&gather(paths))
+}
 
-	let mounts: Vec<Mount> = considered
-		.into_iter()
-		.map(|disk| Mount {
+/// The mounts holding `paths`, one per mount however many paths it holds, in
+/// the order the paths are given.
+pub fn gather(paths: &[PathBuf]) -> Vec<Mount> {
+	let disks = Disks::new_with_refreshed_list();
+	mounts_holding(paths, |path| {
+		best_mount_for(&disks, path).map(|disk| Mount {
 			path: disk.mount_point().to_string_lossy().into_owned(),
 			total: disk.total_space(),
 			free: disk.available_space(),
 		})
-		.collect();
-	grade(&mounts)
+	})
 }
 
-struct Mount {
-	path: String,
-	total: u64,
-	free: u64,
+fn mounts_holding(paths: &[PathBuf], mount_of: impl Fn(&Path) -> Option<Mount>) -> Vec<Mount> {
+	let mut mounts: Vec<Mount> = Vec::new();
+	for mount in paths.iter().filter_map(|path| mount_of(path)) {
+		if !mounts.iter().any(|m| m.path == mount.path) {
+			mounts.push(mount);
+		}
+	}
+	mounts
 }
 
-/// One instance per mount considered, keyed by its path and graded on its own
-/// use. The headline names the fullest.
-fn grade(mounts: &[Mount]) -> Check {
+/// One instance per mount, keyed by its path and graded on its own use. The
+/// headline names the fullest. With no mount at all there is nothing to grade,
+/// which is the check failing to determine anything rather than a finding.
+pub fn grade(mounts: &[Mount]) -> Check {
+	if mounts.is_empty() {
+		return Check::broken(
+			NAME,
+			"no matching mount found",
+			"no mount holds any of the paths to check",
+		);
+	}
+
 	let mut worst_pct: f64 = 0.0;
 	let mut worst_summary = String::new();
 	let mut instances: Vec<Instance> = Vec::new();
@@ -126,7 +132,7 @@ fn grade(mounts: &[Mount]) -> Check {
 		);
 	}
 
-	Check::instanced("disk_free", worst_summary, instances).with_stats(stats)
+	Check::instanced(NAME, worst_summary, instances).with_stats(stats)
 }
 
 fn best_mount_for<'a>(disks: &'a Disks, path: &Path) -> Option<&'a sysinfo::Disk> {
@@ -189,6 +195,35 @@ mod tests {
 			.unwrap();
 		assert_eq!(tamanu.detail["percent_used"], 82.0);
 		assert_eq!(tamanu.detail["total_bytes"], 100 * GB);
+	}
+
+	#[test]
+	fn no_mount_is_broken() {
+		let check = grade(&[]);
+		assert!(
+			matches!(check.status, CheckStatus::Broken(_)),
+			"{:?}",
+			check.status
+		);
+	}
+
+	#[test]
+	fn paths_on_one_mount_make_one_instance() {
+		let paths = [
+			PathBuf::from("/"),
+			PathBuf::from("/var/lib/seedling"),
+			PathBuf::from("/srv/data"),
+		];
+		let mounts = mounts_holding(&paths, |path| {
+			let on = if path.starts_with("/srv") {
+				"/srv"
+			} else {
+				"/"
+			};
+			Some(mount(on, 10))
+		});
+		let keys: Vec<&str> = mounts.iter().map(|m| m.path.as_str()).collect();
+		assert_eq!(keys, ["/", "/srv"]);
 	}
 
 	#[test]

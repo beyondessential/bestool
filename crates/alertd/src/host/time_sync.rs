@@ -1,53 +1,124 @@
+//! Whether the clock is synchronised to an upstream time source.
+//!
+//! spec: CHK-HST#clock-synchronisation
+
 use tokio::process::Command;
 
-use super::MachineCx;
 use crate::check::Check;
 
-pub async fn run(_ctx: MachineCx) -> Check {
-	if cfg!(target_os = "linux") {
-		return run_linux().await;
-	}
-	if cfg!(target_os = "windows") {
-		return run_windows().await;
-	}
-	Check::skip(
-		"time_sync",
-		"not supported on this platform",
-		"no time-sync probe available outside Linux and Windows",
-	)
+const NAME: &str = "time_sync";
+
+/// What the machine's time service reported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reading {
+	/// The service asked: `timedatectl` or `w32tm`.
+	pub service: &'static str,
+	pub synchronized: bool,
+	/// The upstream source, where the service names one.
+	pub source: Option<String>,
 }
 
-async fn run_linux() -> Check {
+pub async fn run() -> Check {
+	match gather().await {
+		Ok(reading) => grade(reading),
+		Err(outcome) => outcome,
+	}
+}
+
+pub async fn gather() -> Result<Reading, Check> {
+	if cfg!(target_os = "linux") {
+		return gather_linux().await;
+	}
+	if cfg!(target_os = "windows") {
+		return gather_windows().await;
+	}
+	Err(Check::skip(
+		NAME,
+		"not supported on this platform",
+		"no time-sync probe available outside Linux and Windows",
+	))
+}
+
+pub fn grade(reading: Reading) -> Check {
+	let check = if reading.synchronized {
+		Check::pass(
+			NAME,
+			format!(
+				"NTP synchronised{}",
+				reading
+					.source
+					.as_deref()
+					.map(|s| format!(" via {s}"))
+					.unwrap_or_default()
+			),
+		)
+	} else {
+		Check::warning(
+			NAME,
+			"NTP not synchronised",
+			reading
+				.source
+				.as_deref()
+				.map(|s| format!("source is {s}"))
+				.unwrap_or_else(|| format!("{} reports unsynchronised", reading.service)),
+		)
+	};
+	let check = check
+		.with_detail("synchronized", reading.synchronized)
+		.with_detail("service", reading.service);
+	match reading.source {
+		Some(source) => check.with_detail("source", source),
+		None => check,
+	}
+}
+
+async fn gather_linux() -> Result<Reading, Check> {
 	let output = match Command::new("timedatectl")
 		.args(["show", "-p", "NTPSynchronized", "--value"])
 		.output()
 		.await
 	{
 		Ok(o) if o.status.success() => o,
-		Ok(_) | Err(_) => {
-			return Check::skip(
-				"time_sync",
+		Ok(o) => {
+			return Err(Check::broken(
+				NAME,
+				"timedatectl failed",
+				format!(
+					"`timedatectl show` exited {}: {}",
+					o.status,
+					String::from_utf8_lossy(&o.stderr).trim()
+				),
+			));
+		}
+		Err(e) => {
+			return Err(Check::broken(
+				NAME,
 				"timedatectl unavailable",
-				"could not run timedatectl",
-			)
-			.with_detail("synchronized", serde_json::Value::Null);
+				format!("could not run timedatectl: {e}"),
+			));
 		}
 	};
-	let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-	let synced = stdout == "yes";
+	let synchronized =
+		parse_timedatectl(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| {
+			Check::broken(
+				NAME,
+				"timedatectl output unparseable",
+				"NTPSynchronized was neither yes nor no",
+			)
+		})?;
+	Ok(Reading {
+		service: "timedatectl",
+		synchronized,
+		source: None,
+	})
+}
 
-	let check = if synced {
-		Check::pass("time_sync", "NTP synchronised")
-	} else {
-		Check::warning(
-			"time_sync",
-			"NTP not synchronised",
-			"timedatectl reports no",
-		)
-	};
-	check
-		.with_detail("synchronized", synced)
-		.with_detail("service", "timedatectl")
+fn parse_timedatectl(stdout: &str) -> Option<bool> {
+	match stdout.trim() {
+		"yes" => Some(true),
+		"no" => Some(false),
+		_ => None,
+	}
 }
 
 /// Probe Windows time service via `w32tm /query /status`.
@@ -59,9 +130,9 @@ async fn run_linux() -> Check {
 ///   * a `Leap Indicator:` line that contains "no warning" — the standard
 ///     "all good" sentinel.
 ///
-/// If neither line is present (older Windows builds, locked-down configs), we
-/// skip rather than guessing.
-async fn run_windows() -> Check {
+/// If neither line is present (older Windows builds, locked-down configs), the
+/// state cannot be told and the check is broken rather than guessing.
+async fn gather_windows() -> Result<Reading, Check> {
 	let output = match Command::new("w32tm")
 		.args(["/query", "/status"])
 		.output()
@@ -69,52 +140,26 @@ async fn run_windows() -> Check {
 	{
 		Ok(o) if o.status.success() => o,
 		Ok(_) | Err(_) => {
-			return Check::skip(
-				"time_sync",
+			return Err(Check::broken(
+				NAME,
 				"w32tm unavailable",
 				"could not run w32tm /query /status (W32Time service not running?)",
-			)
-			.with_detail("synchronized", serde_json::Value::Null);
+			));
 		}
 	};
-	let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-	let parsed = parse_w32tm_status(&stdout);
-
-	let check = match parsed.synchronized {
-		Some(true) => Check::pass(
-			"time_sync",
-			format!(
-				"NTP synchronised{}",
-				parsed
-					.source
-					.as_deref()
-					.map(|s| format!(" via {s}"))
-					.unwrap_or_default()
-			),
-		),
-		Some(false) => Check::warning(
-			"time_sync",
-			"NTP not synchronised",
-			parsed
-				.source
-				.as_deref()
-				.map(|s| format!("source is {s}"))
-				.unwrap_or_else(|| "w32tm reports unsynchronised".to_string()),
-		),
-		None => Check::skip(
-			"time_sync",
+	let parsed = parse_w32tm_status(&String::from_utf8_lossy(&output.stdout));
+	let synchronized = parsed.synchronized.ok_or_else(|| {
+		Check::broken(
+			NAME,
 			"w32tm output unparseable",
 			"could not determine synchronisation state from w32tm output",
-		),
-	};
-	let mut check = check.with_detail("service", "w32tm");
-	if let Some(s) = parsed.source {
-		check = check.with_detail("source", s);
-	}
-	if let Some(b) = parsed.synchronized {
-		check = check.with_detail("synchronized", b);
-	}
-	check
+		)
+	})?;
+	Ok(Reading {
+		service: "w32tm",
+		synchronized,
+		source: parsed.source,
+	})
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -188,6 +233,27 @@ mod tests {
 			Some(false),
 			"any leap indicator that isn't \"no warning\" means out of sync"
 		);
+	}
+
+	#[test]
+	fn timedatectl_answers_yes_or_no() {
+		assert_eq!(parse_timedatectl("yes\n"), Some(true));
+		assert_eq!(parse_timedatectl("no\n"), Some(false));
+		assert_eq!(parse_timedatectl(""), None);
+	}
+
+	#[test]
+	fn an_unsynchronised_clock_warns() {
+		let check = grade(Reading {
+			service: "timedatectl",
+			synchronized: false,
+			source: None,
+		});
+		assert!(matches!(
+			check.status,
+			crate::check::CheckStatus::Warning(_)
+		));
+		assert_eq!(check.details["synchronized"], false);
 	}
 
 	#[test]

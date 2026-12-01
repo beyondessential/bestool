@@ -1,8 +1,13 @@
+//! Load average against the processor count.
+//!
+//! spec: CHK-HST
+
 use sysinfo::{CpuRefreshKind, RefreshKind, System};
 
-use super::MachineCx;
 use crate::Stat;
 use crate::check::{Check, CheckStatus};
+
+const NAME: &str = "load";
 
 /// Multiplier on the logical core count above which the 5-minute load average
 /// is treated as a hard failure.
@@ -11,20 +16,44 @@ const FAIL_PER_CORE: f64 = 4.0;
 /// is treated as a warning.
 const WARN_PER_CORE: f64 = 1.5;
 
-pub async fn run(_ctx: MachineCx) -> Check {
+/// The load averages and the logical core count they are relative to.
+#[derive(Debug, Clone, Copy)]
+pub struct Reading {
+	pub one: f64,
+	pub five: f64,
+	pub fifteen: f64,
+	pub cores: usize,
+}
+
+pub fn run() -> Check {
+	match gather() {
+		Ok(reading) => grade(reading),
+		Err(outcome) => outcome,
+	}
+}
+
+pub fn gather() -> Result<Reading, Check> {
 	if cfg!(target_os = "windows") {
-		return Check::skip(
-			"load",
+		return Err(Check::skip(
+			NAME,
 			"not available on Windows",
 			"sysinfo does not report load average on Windows",
-		);
+		));
 	}
 
 	let sys =
 		System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing()));
-	let cores = sys.cpus().len().max(1);
-
 	let load = System::load_average();
+	Ok(Reading {
+		one: load.one,
+		five: load.five,
+		fifteen: load.fifteen,
+		cores: sys.cpus().len().max(1),
+	})
+}
+
+pub fn grade(load: Reading) -> Check {
+	let cores = load.cores;
 	let summary = format!(
 		"load average: {:.2}, {:.2}, {:.2} ({cores} cores)",
 		load.one, load.five, load.fifteen
@@ -32,7 +61,7 @@ pub async fn run(_ctx: MachineCx) -> Check {
 
 	let check = match tier(load.five, cores) {
 		CheckStatus::Fail(_) => Check::fail(
-			"load",
+			NAME,
 			summary,
 			format!(
 				"5-min load {:.2} over {:.1}x cores ({cores})",
@@ -40,14 +69,14 @@ pub async fn run(_ctx: MachineCx) -> Check {
 			),
 		),
 		CheckStatus::Warning(_) => Check::warning(
-			"load",
+			NAME,
 			summary,
 			format!(
 				"5-min load {:.2} over {:.1}x cores ({cores})",
 				load.five, WARN_PER_CORE
 			),
 		),
-		_ => Check::pass("load", summary),
+		_ => Check::pass(NAME, summary),
 	};
 
 	check
