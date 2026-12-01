@@ -188,6 +188,11 @@ impl FsInodes {
 /// `Filesystem Type Inodes IUsed IFree IUse% Mounted on`; the mountpoint is
 /// last and may contain spaces, so it's rejoined from the remaining fields.
 /// btrfs and any filesystem reporting a zero inode total are dropped.
+///
+/// `df` prints a mount point as it reads, undoing the octal escapes the kernel
+/// writes it with, so a path here holds its spaces literally and matches one
+/// from the mount table, which [`mountinfo`](super::mountinfo) unescapes to the
+/// same form.
 #[cfg(any(target_os = "linux", test))]
 fn parse_df(output: &str) -> Vec<FsInodes> {
 	let mut out = Vec::new();
