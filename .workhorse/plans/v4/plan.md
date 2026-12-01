@@ -15,7 +15,10 @@ Device API is Canopy card M7's (`crates/public-server/openapi.json` on Canopy's 
 - A cluster captured by two definitions is `not-ready`, naming both types.
 - alertd neither checks nor grants the postgres service account's permission to run the command; an account that can't run it makes archiving fail, which `wal_archive` grades critical.
 - `archive_command` runs bestool rather than curl: the 20% floor and the record of a given-up segment have to run in the command while the daemon is down, and writing them once in Rust beats per-shell `/bin/sh` and `cmd.exe` variants.
+- The disabled `archive_command` is the shell's own no-op. alertd records the clusters it prepared and switches one whose definition is removed back to it.
+- A handoff fails after two minutes without upload progress; the daemon streams progress to the command.
 
 ## Explicitly rejected
 
 - A direct-upload fallback in `archive_command` when the daemon is unreachable. The command fails and postgres keeps the WAL until the daemon is back, under the free-space floor above. This also removes the need to give the postgres service account access to Canopy credentials on either platform.
+- Guarding `archive_command` against the bestool binary having been removed by hand: Tamanu doesn't start without bestool, so that's a hard outage noticed long before WAL matters.
