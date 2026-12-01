@@ -75,7 +75,8 @@ Not found is distinct from every failure, because a restore asks for files that 
 Fetching returns only the file named: asking for a segment never returns its `.partial` counterpart.
 Where a file is stored under more than one compression suffix, fetching returns it if their decompressed contents are identical, and otherwise reports it as ambiguous, naming the objects.
 Where the object records a checksum, the decompressed content is checked against it, and a mismatch is reported as corruption.
-Fetching to a path leaves either the complete file there or nothing, and its memory use does not grow with the size of the file.
+Fetching to a path leaves either the complete, verified file there or nothing: a fetch that fails, including one reported as corrupt, ambiguous or using an unsupported compression, leaves nothing.
+Its memory use does not grow with the size of the file.
 
 > [!NOTE]
 > barman-cloud's restore falls back to a `.partial` segment when the full one is missing, which suits archives fed by a streaming receiver.
