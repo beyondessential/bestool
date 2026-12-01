@@ -107,6 +107,7 @@ While it does, the check reads postgres's archiver statistics, and fails as crit
 - a segment has been given up to keep the volume usable since the last segment was archived.
 
 It passes otherwise, including while `archive_mode` waits for a restart.
+Where it cannot read the archiver statistics, because postgres is not running or cannot be reached, it reports broken with the reason, unless a segment has been given up, which it still fails as critical.
 
 The check's detail carries the archiver's failure count, the last segment archived and the last that failed with when each happened, and the state reported for the cluster in `wal_archives`.
 
