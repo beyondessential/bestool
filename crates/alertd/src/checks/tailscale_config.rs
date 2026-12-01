@@ -46,11 +46,9 @@ pub async fn run(_ctx: MachineCx) -> Check {
 
 #[cfg(target_os = "linux")]
 async fn run_linux() -> Check {
-	use bestool_tamanu::systemd;
-
 	const UNIT: &str = "tailscaled.service";
 
-	match systemd::unit_file_exists(UNIT).await {
+	match bestool_systemd::unit_file_exists(UNIT).await {
 		Ok(false) => {
 			return Check::skip(
 				CHECK_NAME,
@@ -68,7 +66,7 @@ async fn run_linux() -> Check {
 		Ok(true) => {}
 	}
 
-	match systemd::is_enabled(UNIT).await {
+	match bestool_systemd::is_enabled(UNIT).await {
 		Ok(true) => {
 			Check::pass(CHECK_NAME, format!("{UNIT} enabled at boot")).with_detail("enabled", true)
 		}

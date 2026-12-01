@@ -9,7 +9,6 @@ use tracing::warn;
 use bestool_tamanu::{
 	seedling,
 	services::{self, ExpectedState, Expectation, Supervisor},
-	systemd,
 	versions::{self, ExpectedVersions, VersionStatus},
 };
 
@@ -78,7 +77,7 @@ pub async fn run(args: StatusArgs, ctx: Context) -> Result<()> {
 			.filter(|(exp, _)| matches!(exp.state, ExpectedState::Down))
 			.flat_map(|(_, instances)| instances.iter().map(Instance::unit))
 			.collect();
-		let enabled = systemd::collect_enabled(candidates).await;
+		let enabled = bestool_systemd::collect_enabled(candidates).await;
 		drop_disabled_down(&mut groups, |unit| enabled.contains(unit));
 	}
 	if !args.all && args.names.is_empty() {

@@ -6,8 +6,6 @@
 //! (which scrapes alertd's `/metrics` in munin format).
 
 #[cfg(target_os = "linux")]
-use bestool_tamanu::systemd;
-
 use super::MachineCx;
 use crate::check::Check;
 
@@ -34,7 +32,10 @@ fn build(detected: bool) -> Check {
 /// True when munin-node's systemd unit is installed, or its binary is on `PATH`.
 #[cfg(target_os = "linux")]
 async fn detect() -> bool {
-	if systemd::unit_file_exists(UNIT).await.unwrap_or(false) {
+	if bestool_systemd::unit_file_exists(UNIT)
+		.await
+		.unwrap_or(false)
+	{
 		return true;
 	}
 	binary_on_path("munin-node")

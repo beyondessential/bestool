@@ -43,6 +43,7 @@ tokio-postgres = { version = "0.7.17", features = ["with-jiff-0_2", "with-serde_
 tracing = { workspace = true }
 url = { version = "2.5.8", features = ["serde"] }
 uuid = { version = "1.23.2", features = ["v4"] }
+bestool-systemd = { version = "0.1.0", path = "../systemd" }
 
 [dev-dependencies]
 tempfile = "3.21.0"
@@ -52,4 +53,3 @@ tokio = { workspace = true, features = ["full"] }
 # geteuid(), to tell whether we're root (so we know whether reading rootful
 # podman needs sudo) without parsing /proc.
 rustix = { version = "1", features = ["process"] }
-zbus_systemd = { version = "0.26100.0", default-features = false, features = ["systemd1", "zbus-async-tokio"] }

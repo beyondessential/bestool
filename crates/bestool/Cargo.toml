@@ -86,6 +86,7 @@ walkdir = { version = "2.5.0", optional = true }
 zeromq = { version = "0.6.0", default-features = false, features = ["tokio-runtime", "tcp-transport"], optional = true }
 zip = { version = "9.0.5", optional = true, default-features = false, features = ["time"] }
 filetime = { version = "0.2.29", optional = true }
+bestool-systemd = { version = "0.1.0", path = "../systemd", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # `O_NOFOLLOW`, so the in-place restore's marker cannot be written through a
@@ -196,7 +197,7 @@ tamanu-doctor = [
 tamanu-url = ["__tamanu", "tamanu-config", "dep:percent-encoding"]
 tamanu-download = ["__tamanu", "download"]
 tamanu-find = ["__tamanu"]
-tamanu-lifecycle = ["__tamanu", "tamanu-config", "dep:bestool-postgres", "dep:comfy-table", "dep:owo-colors", "dep:privilege", "bestool-tamanu/seedling"]
+tamanu-lifecycle = ["__tamanu", "tamanu-config", "dep:bestool-postgres", "dep:bestool-systemd", "dep:comfy-table", "dep:owo-colors", "dep:privilege", "bestool-tamanu/seedling"]
 tamanu-logs = ["__tamanu", "tamanu-config", "dep:bestool-postgres", "dep:owo-colors", "bestool-tamanu/seedling"]
 # Windows-only PostgreSQL tuning. Reuses the lifecycle restart to bounce the
 # Tamanu workloads, and drives the postgres Windows service directly.

@@ -18,8 +18,6 @@ pub mod server_info;
 pub mod services;
 pub mod versions;
 
-pub mod systemd;
-
 /// What kind of server to interact with.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ApiServerKind {

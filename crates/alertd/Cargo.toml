@@ -39,6 +39,7 @@ tracing = { workspace = true }
 url = { version = "2.5.8", features = ["serde"] }
 x509-parser = "0.18.1"
 rustls-native-certs = "0.8.4"
+bestool-systemd = { version = "0.1.0", path = "../systemd" }
 
 [dev-dependencies]
 rcgen.workspace = true
