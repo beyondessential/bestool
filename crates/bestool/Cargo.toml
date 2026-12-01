@@ -122,6 +122,7 @@ download = ["dep:binstalk-downloader", "dep:detect-targets", "dep:hickory-resolv
 # and the device key from Tamanu's DB, plus the Tamanu-specific checks.
 alertd = [
 	"dep:bestool-alertd",
+	"bestool-alertd/daemon",
 	"dep:bestool-canopy",
 	# The daemon holds the caller's pool, confines its children via pm2, and
 	# caches canopy tags after a sweep.
@@ -185,6 +186,7 @@ tamanu-doctor = [
 	"__tamanu",
 	"tamanu-config",
 	"dep:bestool-alertd",
+	"bestool-alertd/daemon",
 	"bestool-tamanu/canopy-registration",
 	"dep:bestool-canopy",
 	"dep:bestool-postgres",

@@ -5,7 +5,7 @@ use std::{
 	collections::BTreeMap,
 	io,
 	net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-	path::Path,
+	path::PathBuf,
 	time::Duration,
 };
 
@@ -15,7 +15,9 @@ use tokio::net::TcpStream;
 use tracing::debug;
 use url::Url;
 
-use bestool_tamanu::server_info::{detect_node_version, detect_virtualisation};
+pub use virtualisation::detect_virtualisation;
+
+mod virtualisation;
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -49,10 +51,13 @@ pub struct Filesystem {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineInfo {
-	/// The version of bestool running on this machine. A machine fact: it
-	/// answers whether the agent here needs upgrading, and an application with
-	/// no agent alongside it has none.
-	pub bestool_version: String,
+	/// The version of bestool installed on this machine, for information and
+	/// statistics. Absent where the reporting agent is not bestool and bestool
+	/// is not installed. A machine fact: an application has none.
+	///
+	/// spec: SUBJ
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub bestool_version: Option<String>,
 	pub hostname: Option<String>,
 	/// OS-level system timezone. Distinct from an application's configured
 	/// zone, which is reported against the application; drift between the two
@@ -190,41 +195,35 @@ pub struct ServerFacts {
 	pub tamanu_server_kind: Option<&'static str>,
 }
 
-/// Build the machine's, Tamanu's, and Postgres's fact blocks.
+/// The machine's own facts, gathered without any application on it.
 ///
-/// The two are gathered together because one pass over the host answers both,
-/// but nothing crosses between them: each field lands on the subject it is
-/// actually about, so a fact is absent when its subject genuinely lacks it.
-/// The application block is meaningful only when the host has an application;
-/// on a machine with none the caller discards it.
-///
-/// `bestool_version` is the version of the *calling* binary — it must be
-/// provided by the caller (`env!("CARGO_PKG_VERSION")` resolved in the bestool
-/// crate) rather than evaluated here, since in this library crate it would
-/// resolve to the library's own version instead of the running binary's.
+/// `bestool_version` is the version of bestool installed on the machine, when
+/// it is. `excluded_mounts` are the mounts the consumer leaves out of the
+/// `inodes` check, which the filesystems fact leaves out too (see
+/// [`is_excluded_mount`](crate::host::is_excluded_mount)).
 ///
 /// spec: SUBJ
-pub async fn gather(
-	bestool_version: &str,
-	tamanu_version: Option<String>,
-	facts: ServerFacts,
-) -> (MachineInfo, TamanuInfo, PostgresInfo) {
+pub async fn gather_machine(
+	bestool_version: Option<&str>,
+	excluded_mounts: &[PathBuf],
+) -> MachineInfo {
 	let disks = Disks::new_with_refreshed_list();
 	let filesystems = disks
 		.iter()
+		.filter(|d| !crate::host::is_excluded_mount(d.mount_point(), excluded_mounts))
 		.map(|d| Filesystem {
 			mountpoint: d.mount_point().to_string_lossy().to_string(),
 			fs_type: d.file_system().to_string_lossy().to_string(),
 		})
 		.collect();
 
-	let virt = detect_virtualisation().await;
+	let (virt, (ipv4, ipv6, nat64, instance_tags)) =
+		futures::join!(detect_virtualisation(), async {
+			futures::join!(probe_ipv4(), probe_ipv6(), probe_nat64(), fetch_imds_tags())
+		},);
 	// No answer stays no answer: `None` here means "couldn't tell", never "bare
 	// metal".
 	let virtualised = virt.as_deref().map(|virt| virt != "none");
-
-	let (ipv4, ipv6, nat64, instance_tags) =
-		futures::join!(probe_ipv4(), probe_ipv6(), probe_nat64(), fetch_imds_tags());
 
 	let os_timezone = jiff::tz::TimeZone::system()
 		.iana_name()
@@ -235,37 +234,14 @@ pub async fn gather(
 			.with_cpu(CpuRefreshKind::nothing())
 			.with_memory(MemoryRefreshKind::nothing().with_ram()),
 	);
-	let cpu_cores = sys.cpus().len();
-	let total_memory_bytes = sys.total_memory();
 
-	let node_version = detect_node_version(
-		facts.tamanu_root.as_deref().map(Path::new),
-		tamanu_version.as_deref(),
-	)
-	.await;
-
-	let application = TamanuInfo {
-		tamanu_version,
-		tamanu_server_kind: facts.tamanu_server_kind,
-		tamanu_root: facts.tamanu_root,
-		node_version,
-		canonical_url: facts.canonical_url,
-		current_sync_tick: facts.current_sync_tick,
-		timezone: facts.timezone,
-		active_mobile_devices: facts.active_mobile_devices,
-	};
-
-	let postgres = PostgresInfo {
-		pg_version: facts.pg_version,
-	};
-
-	let machine = MachineInfo {
-		bestool_version: bestool_version.to_string(),
+	MachineInfo {
+		bestool_version: bestool_version.map(str::to_string),
 		hostname: System::host_name(),
 		os_timezone,
 		uptime_secs: System::uptime(),
-		cpu_cores,
-		total_memory_bytes,
+		cpu_cores: sys.cpus().len(),
+		total_memory_bytes: sys.total_memory(),
 		os_kind: if cfg!(target_os = "linux") {
 			"linux"
 		} else if cfg!(target_os = "windows") {
@@ -286,6 +262,52 @@ pub async fn gather(
 		ipv6,
 		nat64,
 		instance_tags,
+	}
+}
+
+/// Build the machine's, Tamanu's, and Postgres's fact blocks, as the alertd
+/// daemon and the doctor report them.
+///
+/// The three are gathered together because one pass over the host answers
+/// them all, but nothing crosses between them: each field lands on the subject
+/// it is actually about, so a fact is absent when its subject genuinely lacks
+/// it. The application block is meaningful only when the host has an
+/// application; on a machine with none the caller discards it.
+///
+/// `bestool_version` is the version of the *calling* binary — it must be
+/// provided by the caller (`env!("CARGO_PKG_VERSION")` resolved in the bestool
+/// crate) rather than evaluated here, since in this library crate it would
+/// resolve to the library's own version instead of the running binary's.
+///
+/// spec: SUBJ
+#[cfg(feature = "daemon")]
+pub async fn gather(
+	bestool_version: &str,
+	tamanu_version: Option<String>,
+	facts: ServerFacts,
+) -> (MachineInfo, TamanuInfo, PostgresInfo) {
+	let excluded_mounts = crate::checks::machine::excluded_mounts();
+	let (machine, node_version) = futures::join!(
+		gather_machine(Some(bestool_version), &excluded_mounts),
+		bestool_tamanu::server_info::detect_node_version(
+			facts.tamanu_root.as_deref().map(std::path::Path::new),
+			tamanu_version.as_deref(),
+		),
+	);
+
+	let application = TamanuInfo {
+		tamanu_version,
+		tamanu_server_kind: facts.tamanu_server_kind,
+		tamanu_root: facts.tamanu_root,
+		node_version,
+		canonical_url: facts.canonical_url,
+		current_sync_tick: facts.current_sync_tick,
+		timezone: facts.timezone,
+		active_mobile_devices: facts.active_mobile_devices,
+	};
+
+	let postgres = PostgresInfo {
+		pg_version: facts.pg_version,
 	};
 
 	(machine, application, postgres)

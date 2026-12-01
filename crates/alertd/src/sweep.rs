@@ -1428,7 +1428,7 @@ mod tests {
 
 	fn machine_info() -> server_info::MachineInfo {
 		server_info::MachineInfo {
-			bestool_version: "0.0.0-test".into(),
+			bestool_version: Some("0.0.0-test".into()),
 			hostname: Some("box".into()),
 			os_timezone: Some("Pacific/Auckland".into()),
 			uptime_secs: 1,

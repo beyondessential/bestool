@@ -13,10 +13,6 @@ use miette::{IntoDiagnostic, Result, WrapErr as _};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-pub use virtualisation::detect_virtualisation;
-
-mod virtualisation;
-
 /// Standard on-disk location for the Tamanu device key PEM.
 ///
 /// - Linux: `/etc/tamanu/device-key.pem`

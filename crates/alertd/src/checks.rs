@@ -27,7 +27,7 @@ use super::subject::{ApplicationKind, ApplicationRef, HostedScope, TamanuScope};
 
 pub mod util;
 
-mod machine;
+pub mod machine;
 
 pub mod billing_tags;
 pub mod caddy_certs;
