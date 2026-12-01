@@ -18,7 +18,7 @@ As in S3P, the address connected to is a setting separate from the signed host a
 
 ## Layout
 
-The layout is barman-cloud's, so that barman-cloud and this library read and write each other's archives.
+The layout is barman-cloud's, so that this library reads the archives barman-cloud writes.
 
 A WAL segment is stored at `<prefix>/<server>/wals/<dir>/<name><suffix>`, where `<name>` is the segment's 24-character file name, `<dir>` is its first 16 characters (the timeline and the high half of the segment number), and `<suffix>` names its compression.
 A backup history file (`<segment>.<offset>.backup`) and a partial segment (`<segment>.partial`) are stored in the directory of the segment they name.
@@ -107,5 +107,4 @@ A segment uploaded late, for example after an outage, looks newer than the commi
 
 ## Interoperability
 
-An archive written by this library restores with barman-cloud's WAL restore.
-An archive written by barman-cloud's WAL archive with gzip or no compression reads with this library.
+An archive written by barman-cloud's WAL archive with zstd, gzip or no compression reads with this library.
