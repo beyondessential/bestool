@@ -51,7 +51,7 @@ pub async fn run() -> Check {
 
 #[cfg(target_os = "linux")]
 pub async fn gather() -> Result<Reading, Check> {
-	match bestool_systemd::unit_file_state(UNIT).await {
+	match super::unit_file::state(UNIT).await {
 		Ok(Some(unit_file_state)) => Ok(Reading::Systemd { unit_file_state }),
 		Ok(None) => Err(Check::skip(
 			CHECK_NAME,

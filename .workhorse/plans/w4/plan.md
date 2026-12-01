@@ -51,6 +51,13 @@ The host checks read the unit file state with `systemctl is-enabled` (option 1).
 - Empty stdout means the state can't be determined: older systemd prints only an error on stderr for a missing unit, and systemd that isn't running prints nothing useful. The same goes for `systemctl` failing to start. The stderr text goes into the reason. For `tailscale_config` that is broken, as with systemd failing to answer today. `munin` keeps its fallback: the binary on `PATH` still settles it.
 - The read is bounded by a timeout, with the child killed when it's dropped. This keeps the protection 4ac86c1a gave the D-Bus reads, so a hung manager can't stall a sweep.- The helper is tested on its parsing (state line, `not-found`, empty output), separately from running the command.
 
+## Build steps
+
+- [x] `systemctl is-enabled` helper in alertd's host module, with parsing tests; `munin` and `tailscale_config` use it
+- [ ] Move the client back to `bestool_tamanu::systemd`, repoint every caller, remove `crates/systemd`
+- [ ] Fix the two `bail!` calls in expression position
+- [ ] clippy, fmt, alertd tests with and without `daemon`, Windows GNU check
+
 ## Explicitly rejected
 
 - Keeping `bestool-systemd` and publishing it for the first time by hand.

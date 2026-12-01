@@ -40,6 +40,8 @@ pub mod time_sync;
 
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod mountinfo;
+#[cfg(any(target_os = "linux", test))]
+mod unit_file;
 
 /// Whether `mount` is one of the mounts a consumer leaves out: it is named in
 /// `excluded`, or sits under a directory named there.
