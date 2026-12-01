@@ -14,11 +14,8 @@ Device API is Canopy card M7's (`crates/public-server/openapi.json` on Canopy's 
 - "Failing for ten minutes" needs the time archiving started failing, which `pg_stat_archiver` doesn't give; alertd tracks it across sweeps. Segments given up at the floor need recording by the command so the check can see them even when the daemon was down.
 - A cluster captured by two definitions is `not-ready`, naming both types.
 - alertd neither checks nor grants the postgres service account's permission to run the command; an account that can't run it makes archiving fail, which `wal_archive` grades critical.
+- `archive_command` runs bestool rather than curl: the 20% floor and the record of a given-up segment have to run in the command while the daemon is down, and writing them once in Rust beats per-shell `/bin/sh` and `cmd.exe` variants.
 
 ## Explicitly rejected
 
 - A direct-upload fallback in `archive_command` when the daemon is unreachable. The command fails and postgres keeps the WAL until the daemon is back, under the free-space floor above. This also removes the need to give the postgres service account access to Canopy credentials on either platform.
-
-## Open questions
-
-- Whether `archive_command` runs bestool or curl: curl drops the dependency on the bestool binary, but the 20% floor has to be checked by the command itself while the daemon is down.
