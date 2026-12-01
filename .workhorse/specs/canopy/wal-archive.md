@@ -48,7 +48,7 @@ An object with any other compression suffix that barman-cloud writes (`.bz2`, `.
 Archiving a file writes only at the file's `.zst` key, and only where no object exists at that key, so it never replaces an object already in the archive.
 The store holding the archive honours conditional writes, which this relies on.
 Every upload carries an integrity checksum that the store verifies, so an object whose body was damaged in transit is rejected rather than stored.
-Every object the library writes records the SHA-256 of the file's uncompressed content in its user metadata.
+Every object the library writes records the SHA-256 of the file's uncompressed content, as lowercase hex, in its `uncompressed-sha256` user metadata.
 
 Archiving a file reports one of three outcomes:
 
