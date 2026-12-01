@@ -31,11 +31,12 @@ pub enum ArchiveOutcome {
 	AlreadyArchived,
 	/// An object with different content exists at the key, and was left as it
 	/// was. Each checksum is the lowercase hex SHA-256 of the uncompressed
-	/// content.
+	/// content; `theirs` is `None` when the existing object records no
+	/// checksum and does not decompress.
 	Conflict {
 		key: String,
 		ours: String,
-		theirs: String,
+		theirs: Option<String>,
 	},
 }
 
@@ -46,14 +47,6 @@ pub enum ArchiveError {
 	#[error("could not read {}", path.display())]
 	Read {
 		path: PathBuf,
-		#[source]
-		source: io::Error,
-	},
-	/// The object already at the key, which records no checksum, could not
-	/// be decompressed to compare it.
-	#[error("the existing object at {key} does not decompress")]
-	Undecodable {
-		key: String,
 		#[source]
 		source: io::Error,
 	},
@@ -96,21 +89,26 @@ pub async fn archive(
 		if put(client, &key, &upload, path).await? == PutOutcome::Created {
 			return Ok(ArchiveOutcome::Archived);
 		}
-		let theirs = transfer::content_checksum(client, &key, Compression::Zstd)
-			.await
-			.map_err(|err| match err {
-				TransferError::Request(err) => ArchiveError::Request(err),
-				TransferError::Decode(source) | TransferError::Local(source) => {
-					ArchiveError::Undecodable {
-						key: key.clone(),
-						source,
-					}
-				}
-			})?;
-		match theirs {
-			Some(theirs) if theirs == ours => return Ok(ArchiveOutcome::AlreadyArchived),
-			Some(theirs) => return Ok(ArchiveOutcome::Conflict { key, ours, theirs }),
-			None => tracing::debug!(key, "refused object is gone; writing again"),
+		match transfer::content_checksum(client, &key, Compression::Zstd).await {
+			Ok(Some(theirs)) if theirs == ours => return Ok(ArchiveOutcome::AlreadyArchived),
+			Ok(Some(theirs)) => {
+				return Ok(ArchiveOutcome::Conflict {
+					key,
+					ours,
+					theirs: Some(theirs),
+				});
+			}
+			Ok(None) => tracing::debug!(key, "refused object is gone; writing again"),
+			Err(TransferError::Decode(err)) => {
+				tracing::debug!(key, %err, "existing object does not decompress");
+				return Ok(ArchiveOutcome::Conflict {
+					key,
+					ours,
+					theirs: None,
+				});
+			}
+			Err(TransferError::Request(err)) => return Err(err.into()),
+			Err(TransferError::Local(source)) => return Err(read_error(path, source)),
 		}
 	}
 	Err(Error::Store {

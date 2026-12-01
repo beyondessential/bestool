@@ -17,7 +17,7 @@ pub use self::{
 	},
 	codec::{DecoderError, ZSTD_LEVEL, decoder, zstd_encoder},
 	destination::{Destination, InvalidServerName, ServerName, ServerRoot},
-	fetch::{FetchError, FetchOutcome, fetch},
+	fetch::{Corruption, FetchError, FetchOutcome, fetch},
 	history::{
 		HistoryError, HistoryProblem, PathStep, SwitchPoint, TimelineHistory, latest_timeline,
 	},

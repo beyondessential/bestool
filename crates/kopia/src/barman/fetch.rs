@@ -31,13 +31,8 @@ pub enum FetchOutcome {
 	/// The file is stored under several compressions whose decompressed
 	/// contents differ; these are their keys.
 	Ambiguous(Vec<String>),
-	/// The object's decompressed content does not match its checksum. Each
-	/// checksum is lowercase hex SHA-256.
-	Corrupt {
-		key: String,
-		expected: String,
-		actual: String,
-	},
+	/// The object at `key` is corrupt.
+	Corrupt { key: String, cause: Corruption },
 	/// The file is stored under a compression this library does not read.
 	Unsupported {
 		key: String,
@@ -45,16 +40,28 @@ pub enum FetchOutcome {
 	},
 }
 
+/// How an object is corrupt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Corruption {
+	/// The decompressed content does not match the object's checksum. Each
+	/// checksum is lowercase hex SHA-256.
+	ChecksumMismatch { expected: String, actual: String },
+	/// The object does not decompress under its key's compression.
+	Undecodable { reason: String },
+}
+
+impl Corruption {
+	fn undecodable(err: &io::Error) -> Self {
+		Self::Undecodable {
+			reason: err.to_string(),
+		}
+	}
+}
+
 #[derive(Debug, Error)]
 pub enum FetchError {
 	#[error(transparent)]
 	Request(#[from] Error),
-	#[error("the object at {key} does not decompress")]
-	Undecodable {
-		key: String,
-		#[source]
-		source: io::Error,
-	},
 	#[error("could not write {}", path.display())]
 	Write {
 		path: PathBuf,
@@ -117,12 +124,17 @@ pub async fn fetch(
 	} else {
 		let mut checksums = Vec::with_capacity(candidates.len());
 		for candidate in candidates {
-			let checksum =
-				transfer::content_checksum(client, &candidate.key, candidate.compression)
-					.await
-					.map_err(|err| fetch_error(err, &candidate.key, dest))?;
-			if let Some(checksum) = checksum {
-				checksums.push((candidate, checksum));
+			match transfer::content_checksum(client, &candidate.key, candidate.compression).await {
+				Ok(Some(checksum)) => checksums.push((candidate, checksum)),
+				Ok(None) => {}
+				Err(TransferError::Decode(err)) => {
+					return Ok(FetchOutcome::Corrupt {
+						key: candidate.key,
+						cause: Corruption::undecodable(&err),
+					});
+				}
+				Err(TransferError::Request(err)) => return Err(err.into()),
+				Err(TransferError::Local(source)) => return Err(write_error(dest, source)),
 			}
 		}
 		let Some((first, agreed)) = checksums.first().cloned() else {
@@ -153,26 +165,17 @@ pub async fn fetch(
 			Written::Fetched => FetchOutcome::Fetched {
 				key: chosen.key.clone(),
 			},
-			Written::Corrupt { expected, actual } => FetchOutcome::Corrupt {
+			Written::Corrupt(cause) => FetchOutcome::Corrupt {
 				key: chosen.key.clone(),
-				expected,
-				actual,
+				cause,
 			},
 		})
-		.map_err(|err| fetch_error(err, &chosen.key, dest))
 }
 
-fn fetch_error(err: TransferError, key: &str, dest: &Path) -> FetchError {
-	match err {
-		TransferError::Request(err) => FetchError::Request(err),
-		TransferError::Decode(source) => FetchError::Undecodable {
-			key: key.into(),
-			source,
-		},
-		TransferError::Local(source) => FetchError::Write {
-			path: dest.into(),
-			source,
-		},
+fn write_error(dest: &Path, source: io::Error) -> FetchError {
+	FetchError::Write {
+		path: dest.into(),
+		source,
 	}
 }
 
@@ -224,11 +227,12 @@ fn preference(compression: Compression) -> u8 {
 #[derive(Debug, PartialEq, Eq)]
 enum Written {
 	Fetched,
-	Corrupt { expected: String, actual: String },
+	Corrupt(Corruption),
 }
 
 /// Decompress `body` into a temporary file beside `dest`, and move it to
-/// `dest` if its checksum matches `expected` (lowercase hex), when given.
+/// `dest` if it decompresses and its checksum matches `expected` (lowercase
+/// hex), when given.
 ///
 /// On any other result, the temporary file is removed.
 async fn write(
@@ -236,23 +240,33 @@ async fn write(
 	compression: Compression,
 	expected: Option<String>,
 	dest: &Path,
-) -> Result<Written, TransferError> {
+) -> Result<Written, FetchError> {
 	let staging = dest.to_owned();
 	let (temp, actual) =
-		transfer::decode(body, compression, move |decoded| stage(decoded, &staging)).await?;
+		match transfer::decode(body, compression, move |decoded| stage(decoded, &staging)).await {
+			Ok(staged) => staged,
+			Err(TransferError::Decode(err)) => {
+				return Ok(Written::Corrupt(Corruption::undecodable(&err)));
+			}
+			Err(TransferError::Request(err)) => return Err(err.into()),
+			Err(TransferError::Local(source)) => return Err(write_error(dest, source)),
+		};
 	let actual = hex::encode(actual);
 	if let Some(expected) = expected
 		&& expected != actual
 	{
-		return Ok(Written::Corrupt { expected, actual });
+		return Ok(Written::Corrupt(Corruption::ChecksumMismatch {
+			expected,
+			actual,
+		}));
 	}
-	let dest = dest.to_owned();
+	let target = dest.to_owned();
 	transfer::joined(spawn_blocking(move || {
-		temp.persist(dest).map_err(|err| err.error)
+		temp.persist(target).map_err(|err| err.error)
 	}))
 	.await
 	.and_then(|persisted| persisted)
-	.map_err(TransferError::Local)?;
+	.map_err(|source| write_error(dest, source))?;
 	Ok(Written::Fetched)
 }
 
@@ -464,10 +478,10 @@ mod tests {
 		.unwrap();
 		assert_eq!(
 			written,
-			Written::Corrupt {
+			Written::Corrupt(Corruption::ChecksumMismatch {
 				expected,
 				actual: hex::encode(Sha256::digest(&input)),
-			}
+			})
 		);
 		assert!(entries(dir.path()).is_empty());
 	}
@@ -479,7 +493,7 @@ mod tests {
 		let result = write(body(&sample(), true), Compression::None, None, &dest).await;
 		assert!(matches!(
 			result,
-			Err(TransferError::Request(Error::Transport(_)))
+			Err(FetchError::Request(Error::Transport(_)))
 		));
 		assert!(entries(dir.path()).is_empty());
 	}
@@ -491,13 +505,19 @@ mod tests {
 		let mut stored = zstd(&sample());
 		let middle = stored.len() / 2;
 		stored[middle] ^= 0xFF;
-		let result = write(body(&stored, false), Compression::Zstd, None, &dest).await;
-		assert!(matches!(result, Err(TransferError::Decode(_))));
-		assert!(entries(dir.path()).is_empty());
-
-		let result = write(body(b"not gzip", false), Compression::Gzip, None, &dest).await;
-		assert!(matches!(result, Err(TransferError::Decode(_))));
-		assert!(entries(dir.path()).is_empty());
+		for (compression, stored) in [
+			(Compression::Zstd, stored),
+			(Compression::Gzip, b"not gzip".to_vec()),
+		] {
+			let written = write(body(&stored, false), compression, None, &dest)
+				.await
+				.unwrap();
+			assert!(
+				matches!(written, Written::Corrupt(Corruption::Undecodable { .. })),
+				"{compression:?}"
+			);
+			assert!(entries(dir.path()).is_empty());
+		}
 	}
 
 	#[tokio::test]
@@ -505,6 +525,6 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let dest = dir.path().join("absent").join("RECOVERYXLOG");
 		let result = write(body(b"wal", false), Compression::None, None, &dest).await;
-		assert!(matches!(result, Err(TransferError::Local(_))));
+		assert!(matches!(result, Err(FetchError::Write { path, .. }) if path == dest));
 	}
 }
