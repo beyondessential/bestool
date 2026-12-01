@@ -18,7 +18,7 @@ Canopy's side of continuous WAL archiving for machines backed up with bestool's 
 
 What bestool proposes that Canopy take on:
 
-- **Enabling and state.** Canopy enables archiving per machine through the status response, as it does for backup types. The heartbeat reports the effective state (disabled, waiting on a postgres restart, or archiving) with the cluster's system identifier, timeline, written WAL position and last archived segment, and Canopy acts on the reported state, not on what it asked for.
+- **Enabling and state.** Canopy names the clusters to archive, by system identifier, through the status response, as it does for backup types. alertd's status push reports each cluster's effective state (not ready, ready, waiting on a postgres restart, or archiving) with its timeline, written WAL position, the segment being written and the last archived segment, and Canopy acts on the reported state, not on what it asked for.
 - **Destinations and credentials.** Canopy owns the layout and hands each machine its destination, `barman/<machine id>/` in the group's backup bucket, beside the kopia repository target; the device writes barman's layout beneath it with the system identifier as the server name. WAL credentials allow put, get and list under the machine's own destination only, with no delete; the kopia `backup` credentials gain an explicit deny on `barman/`; restore access names an archive, which may be another machine's, and grants get and list on that alone. List is needed to read an archive at all, since without it a get for a key that isn't there comes back as a denial rather than a not-found.
 - **Health and cadence.** Show each archive's staleness, recoverable window and gaps. A machine that reports archiving defaults to weekly base backups through the existing per-type interval. When written WAL stays ahead of the archive for more than 12 hours, ask for a base backup at once and then daily until it resumes; on resuming, and on a new timeline, ask for one straight away.
 - **Retention.** WAL retention follows base backup retention, keeping every segment from the oldest retained base backup of the archive's life, and devices cannot delete, so Canopy prunes. Object Lock is left as the bucket sets it, since Canopy sets kopia's repository retention mode to none and nothing extends a lock on a base backup blob either.
@@ -29,13 +29,13 @@ The bestool archiving and restore cards depend on the enabling, state, destinati
 
 ## Continuous WAL archiving for postgresql backups
 
-Hosts running the `postgresql` method archive every WAL segment to the destination Canopy hands down, under the cluster's postgres system identifier, once Canopy enables archiving for the machine.
+Hosts running the `postgresql` method archive every WAL segment to the destination Canopy hands down, under the cluster's postgres system identifier, once Canopy names the cluster to archive. The device API it meets is in the plan, as Canopy card M7 built it.
 
 - bestool sets `archive_mode` once and flags a pending postgres restart rather than restarting it; enabling and disabling archiving after that is a reload, with `archive_command` succeeding without uploading while disabled
 - `archive_timeout` comes from the backup definition, with a five-minute default
 - `archive_command` hands each segment to the alertd daemon over its loopback HTTP API, and uploads it directly with its own credentials when the daemon is unreachable; a segment counts as archived only once it is offsite
 - Each base backup carries the kopia snapshot tags `pg-system-identifier`, `pg-timeline`, `pg-wal-start` and `pg-wal-segment-size`, which is what a restore and Canopy start from when they ask the archive how far it replays unbroken; Canopy shows nothing as recoverable until they are written
-- The heartbeat reports the effective archiving state (disabled, waiting on a postgres restart, or archiving), the system identifier, timeline, how far postgres has written WAL and the last segment archived
+- alertd's status push reports every cluster in `wal_archives`, with its effective state (`not-ready` with a reason, `ready`, `waiting-restart` or `archiving`), base backup type, major version, segment size, and while waiting or archiving its timeline, written WAL position, the segment being written and the last segment archived
 - alertd alerts on archive failures from `pg_stat_archiver`
 - Linux and Windows alike: on Windows the commands are quoted for `cmd.exe`, the postgres service account is given what it needs to run them, and the VSS end-to-end CI job covers archiving
 

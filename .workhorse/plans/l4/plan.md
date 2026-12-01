@@ -143,7 +143,7 @@ Compatibility runs one way: the archive library reads what barman-cloud and CNPG
 - **A restore asks for the source's destination**, which can belong to another machine: a replacement device, or pgro restoring for an export or a standby. Canopy decides whose archive a caller may read.
 - **Credentials are scoped to the machine's own archive.** WAL credentials carry a session policy allowing put, get and list under the machine's destination prefix only, with no delete. The kopia `backup` credentials, which cover the bucket because the repository is shared by the group, gain an explicit deny on `barman/`, so no credential a machine holds can write into another machine's archive. Restore credentials get and list only the archive Canopy named.
 - **List is part of reading the archive**, not an extra. Without it on the prefix, S3 answers a get for a key that isn't there with a denial rather than a not-found, so a restore can't tell the end of the archive from a credential problem; and a segment is found by listing its name prefix, since the suffix depends on which compression wrote it.
-- The system identifier stays bestool's to append, because the device knows it when it archives and Canopy has no need to scope by it; the device reports it with its heartbeat, so Canopy knows which archives under a machine are current.
+- The system identifier stays bestool's to append, because the device knows it when it archives and Canopy has no need to scope by it; alertd reports it in its status push, so Canopy knows which archives under a machine are current.
 - kopia's repository is at the bucket root. In kopia 0.23.1, blob garbage collection deletes only under `p`, `q` and `s`, index and log cleanup work under `x`, `n`, `m`, `l` and `_log`, and Object Lock retention extension lists only `n`, `x`, `p`, `q` and the `kopia.repository` and `kopia.blobcfg` objects. Nothing kopia does reaches `barman/`.
 - **Object Lock is left as the bucket sets it.** Canopy sets kopia's repository retention mode to none, so nothing extends a lock on a base backup blob either: every object, WAL and base alike, keeps the bucket's default lock from upload. Canopy card M7 settles WAL retention to follow base backup retention, keeping every segment from the oldest retained base backup of the archive's life, rather than a recovery window of its own.
 
@@ -162,11 +162,11 @@ Every `postgresql` base backup records where replay from it starts in four kopia
 
 - Every question asked of the archive starts from a base backup: how far the archive replays unbroken from here, which a restore uses to check a target time before replaying, and which Canopy uses for the recoverable window, gap reporting and the retention cut-off. The starting segment name follows from the timeline and the WAL position.
 - The segment size is needed to tell a gap from the ordinary step to the next log id: a segment name alone does not say how many segments make up one log id, 256 at the default 16 MiB and fewer with a larger `--wal-segsize`.
-- These belong on the base backup rather than in the heartbeat, because they describe one backup rather than the machine's current state, and a restore asks them of a backup that may be weeks old.
+- These belong on the base backup rather than in the status push, because they describe one backup rather than the machine's current state, and a restore asks them of a backup that may be weeks old.
 
 ### Base backup interval: weekly by default
 
-Once a machine reports that it is archiving WAL, its base backups default to weekly, set through Canopy's existing per-type interval so a machine can be tuned without new mechanism.
+Once a cluster reports that it is archiving WAL, its base backups default to weekly, set through Canopy's existing per-type interval so a machine can be tuned without new mechanism.
 
 - The saving is snapshot I/O. kopia already uploads only what changed, but each run takes a snapshot and re-reads every changed 1 GiB segment file.
 - Worst-case restore replays up to seven days of WAL on top of downloading the base backup. Replay is single-threaded, so on a busy server this is long. Where that matters, a server's interval is shortened, judged from its WAL volume (`pg_stat_wal`) and a timed replay.
@@ -177,18 +177,28 @@ Once a machine reports that it is archiving WAL, its base backups default to wee
 
 Canopy controls the cadence, so it narrows the week-old fallback itself. When a machine's WAL archive has stalled for more than 12 hours, Canopy asks for a base backup at once and then daily, until archiving resumes.
 
-- **Stalled is not the same as quiet.** An idle server writes no WAL, and has nothing to lose. So no new segment arriving is not enough on its own. The device reports, with its heartbeat, how far postgres has written WAL and the last segment postgres archived (from `pg_stat_archiver`). The archive has stalled when written WAL is ahead of what has reached the archive and has stayed that way for the threshold.
+- **Stalled is not the same as quiet.** An idle server writes no WAL, and has nothing to lose. So no new segment arriving is not enough on its own. alertd reports, in its status push, the segment postgres is writing and the last segment postgres archived (from `pg_stat_archiver`). The archive has stalled when a completed segment has stayed unarchived for the threshold.
 - **When archiving resumes,** the archive has a hole. Point-in-time recovery can't cross it, so Canopy asks for one more base backup straight away to start a recoverable chain again, then returns to weekly.
 - **A new timeline** gets an immediate base backup for the same reason. That means a host that was restored or promoted.
 - **A device that has stopped heartbeating** can't be told to back up. That case belongs to the existing staleness alerts, not to this backstop.
 
-### Canopy turns archiving on per machine
+### Canopy turns archiving on per cluster
 
-Canopy enables the WAL archive per machine, and the device learns it from its status response as it does which backup types are enabled. Canopy owns the switch because the same moment moves the machine to weekly base backups and starts tracking archive health.
+Canopy names the clusters to archive, by system identifier, and the device learns it from its status response as it does which backup types are enabled. Canopy owns the switch because the same moment moves the cluster's base backups to weekly and starts tracking archive health.
 
 - `archive_mode` needs a postgres restart, so bestool sets it on once and flags a restart that is still pending (`pg_settings.pending_restart`) rather than restarting postgres itself.
-- From then on, enabling and disabling is a reload: while archiving is disabled, `archive_command` succeeds without uploading, so WAL doesn't pile up.
-- The device reports its effective archiving state with its heartbeat: disabled, enabled but waiting on a postgres restart, or archiving. Canopy acts on the reported state, not on what it asked for: the weekly base backup cadence and archive health tracking start only once the machine reports archiving, and a machine stuck waiting on a restart shows as such.
+- From then on, enabling and disabling is a reload: while a cluster isn't named, `archive_command` succeeds without uploading, so WAL doesn't pile up.
+- alertd reports each cluster's effective state in its status push: not ready (with the reason), ready, waiting on a postgres restart, or archiving. Canopy acts on the reported state, not on what it asked for: the weekly base backup cadence and archive health tracking start only once the cluster reports archiving, and a cluster stuck waiting on a restart shows as such.
+
+### Canopy's device API for the archive
+
+Canopy card M7 built these; the shapes are in Canopy's public-server OpenAPI document and the `bes-canopy-api` client.
+
+- **Status push, from alertd only.** An optional `wal_archives` list, the machine's whole set of clusters: a cluster left out of a later push is no longer archivable, and a push without the field leaves the set as it was. Each entry has `system_identifier` (a decimal string), `base_backup_type` (the backup type whose runs are its base backups), `major_version`, `state` (`not-ready`, `ready`, `waiting-restart` or `archiving`), `not_ready_reason` when not ready, and `segment_size` in bytes, left out at the 16 MiB default. While waiting or archiving it adds `timeline`, `written_lsn`, `writing_segment`, `last_archived_segment` and `last_archived_at`. Canopy refuses unknown fields with a 400.
+- **Status response.** `wal_archive` lists the system identifiers to archive. It goes only to alertd, and only while the group's backup configuration is ready.
+- **Destination.** `GET /wal-archive-target` returns `storage`, `bucket`, `region` and `prefix` (`barman/<machine id>/`) for the machine's own archive, and 409 while no cluster is named. With `?machine_id=…&system_identifier=…` it names an archive to read for a restore, which may be another machine's in the same group, and needs the restore window open.
+- **Archive credentials.** `POST /wal-archive-credentials` with `{type}`, the base backup type of a named cluster, returns credentials for put, get and multipart upload under `barman/<machine id>/*` and list on that prefix, with no delete. They last up to an hour, and no run is reported for them.
+- **Restore credentials.** `POST /backup-credentials` with purpose `restore` and `archive: {machine_id, system_identifier}` returns credentials that get and list only `barman/<machine id>/<system identifier>/`. kopia's own backup and restore credentials deny `barman/`.
 
 ### WAL transport: `archive_command` hands off to the daemon
 
