@@ -4,7 +4,7 @@ base: default
 
 # Barman-style live postgres backups
 
-Continuous WAL archiving, point-in-time restore, exports and standbys, as designed in this card's plan, in dependency order. Entries are created here and moved to their workspace: the Canopy entry to Canopy, the pgro entry to PGRO, the rest stay in bestool. The Canopy and pgro cards each break themselves down.
+Continuous WAL archiving, point-in-time restore, exports and replicas, as designed in this card's plan, in dependency order. Entries are created here and moved to their workspace: the Canopy entry to Canopy, the pgro entry to PGRO, the rest stay in bestool. The Canopy and pgro cards each break themselves down.
 
 ## Barman-layout WAL archive crate · S4
 
@@ -23,7 +23,7 @@ What bestool proposes that Canopy take on:
 - **Health and cadence.** Show each archive's staleness, recoverable window and gaps. A machine that reports archiving defaults to weekly base backups through the existing per-type interval. When written WAL stays ahead of the archive for more than 12 hours, ask for a base backup at once and then daily until it resumes; on resuming, and on a new timeline, ask for one straight away.
 - **Retention.** WAL retention follows base backup retention, keeping every segment from the oldest retained base backup of the archive's life, and devices cannot delete, so Canopy prunes. Object Lock is left as the bucket sets it, since Canopy sets kopia's repository retention mode to none and nothing extends a lock on a base backup blob either.
 - **Export requests.** Let an operator ask for a backup to be exported as a dump, optionally to a point in time, for pgro to carry out, and hand the result back. Still open: where the dump is written and pgro's write access to it, an audited expiring download link, encryption beyond S3's own, whether role password hashes are kept, packaging, and who may request an export under which gate.
-- **Standby grants.** A standing read grant for pgro's continuous standbys, and a way to choose which machines get one.
+- **Replica grants.** A standing read grant for pgro's continuous replicas, and a way to choose which machines get one.
 
 The bestool archiving and restore cards depend on the enabling, state, destinations and credentials parts.
 
@@ -62,4 +62,4 @@ What bestool proposes that pgro take on:
 - **Exports to a dump.** Pick up an export request from Canopy, restore into a PVC as for a physical restore, replaying to the requested time when there is one, run a throwaway postgres from the official `postgres:<major>` image with archiving and replication settings stripped, dump the globals as SQL plus a custom-format dump of every database, upload, and tear down. (This can be broken out.)
 - **Continuous replicas.** For chosen machines, restore the latest base backup and run postgres as a hot replica that follows the archive. The replica verifies the archive continuously with Canopy alerting when it falls behind, and an export as of now dumps from it with replay paused. It's rebuilt from the next base backup after an archive gap, a major upgrade or a restore of the source to an earlier point, and follows promotions as long as timeline history files are archived. Unclear yet how that works with dbt workloads etc for analytics.
 
-It depends on the WAL archive crate, and on Canopy's restore access, export requests and standby grants.
+It depends on the WAL archive crate, and on Canopy's restore access, export requests and replica grants.

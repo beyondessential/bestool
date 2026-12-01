@@ -140,7 +140,7 @@ Compatibility runs one way: the archive library reads what barman-cloud and CNPG
 - The machine id is Canopy's, from the host's registration record (which still calls it the server id): the same id kopia's snapshots use as their source host, so the archive sits under the same backup subject as the base backups and carries on across a device replacement, as kopia's history does. It stays first because a copy restored onto another host keeps the system identifier; under its own machine id, two copies promoting to the same timeline number can't collide. A restore onto the same host as a running original, such as a restore test, has archiving switched off, since it would share both parts of the key.
 - **A restored cluster that will archive is promoted onto a new timeline.** The archive never overwrites a segment: a put whose key already holds different content is reported as a conflict, and archiving fails loudly rather than interleaving two histories under one timeline. Plain crash recovery from a snapshot carries on writing on the original's timeline from the snapshot's position, so its segments would take the keys of the original's later WAL under the same machine id and system identifier. Every restore of a cluster that goes on to archive therefore runs recovery proper, with `recovery.signal` and, where there is no WAL to replay, `recovery_target = 'immediate'`, so that promotion starts a new timeline. A conflict then means a genuine clone, one registration and system identifier live on two hosts, or a bug.
 - **Canopy owns the layout.** It reads the archive for retention, inspection and restores, so it decides where the archive lives and hands the destination down beside the repository target, as the existing fetch-target call does for kopia. bestool knows nothing of `barman/` or machine ids, and the layout can move without a bestool release.
-- **A restore asks for the source's destination**, which can belong to another machine: a replacement device, or pgro restoring for an export or a standby. Canopy decides whose archive a caller may read.
+- **A restore asks for the source's destination**, which can belong to another machine: a replacement device, or pgro restoring for an export or a replica. Canopy decides whose archive a caller may read.
 - **Credentials are scoped to the machine's own archive.** WAL credentials carry a session policy allowing put, get and list under the machine's destination prefix only, with no delete. The kopia `backup` credentials, which cover the bucket because the repository is shared by the group, gain an explicit deny on `barman/`, so no credential a machine holds can write into another machine's archive. Restore credentials get and list only the archive Canopy named.
 - **List is part of reading the archive**, not an extra. Without it on the prefix, S3 answers a get for a key that isn't there with a denial rather than a not-found, so a restore can't tell the end of the archive from a credential problem; and a segment is found by listing its name prefix, since the suffix depends on which compression wrote it.
 - The system identifier stays bestool's to append, because the device knows it when it archives and Canopy has no need to scope by it; alertd reports it in its status push, so Canopy knows which archives under a machine are current.
@@ -235,19 +235,19 @@ Backups are physical (volume snapshots, base backups, WAL), so none is directly 
 - The export holds every database in the cluster: the globals (roles, tablespaces) as SQL, plus one custom-format dump per database, so a single database can be restored selectively with `pg_restore`.
 - Reading barman-layout objects (WAL for PITR, CNPG base backups) is needed by both bestool and pgro, so that code lives in a crate both depend on, as the Canopy client already does.
 
-### Continuous standby restores in pgro
+### Continuous replicas in pgro, for analytics and tests
 
-Once the WAL archive exists, pgro can keep a restore current instead of restoring from scratch each time. It restores the latest base backup into a PVC and starts postgres as a log-shipping standby: `standby.signal`, `hot_standby = on`, and a `restore_command` that fetches from the archive through the shared barman-layout reader. Postgres replays each segment and retries until the next one arrives, so the standby follows the archive indefinitely.
+pgro is for analytics and test workloads, and is never on the recovery path: nothing it runs is promoted to stand in for a production server. Once the WAL archive exists, pgro can keep a restore current for those workloads instead of restoring from scratch each time. It restores the latest base backup into a PVC and starts postgres as a log-shipping replica: `standby.signal`, `hot_standby = on`, and a `restore_command` that fetches from the archive through the shared barman-layout reader. Postgres replays each segment and retries until the next one arrives, so the replica follows the archive indefinitely and is never promoted.
 
-- **Fast restores.** Bringing a server back is `pg_promote()` on the standby rather than a base backup download plus up to a week of replay, which offsets the weekly base backup's replay cost.
-- **Continuous archive verification.** The standby is a restore that never stops: a missing or corrupt segment stalls it within minutes rather than surfacing at restore time. Canopy alerts on a standby that falls behind the archive.
-- **Current exports.** An export as of now runs `pg_dump` on the hot standby, with replay paused by `pg_wal_replay_pause()` for the dump's duration so replay neither conflicts with it nor cancels it. An export to a past time still restores afresh.
-- **Opt-in per machine.** Each standby is a running postgres plus a PVC the size of the database, so it runs for the machines that warrant it, not the whole fleet.
+- **Current data for analytics and tests**, a few minutes behind the source, without a fresh restore per run.
+- **Continuous archive verification** as a side effect: the replica is a restore that never stops, so a missing or corrupt segment stalls it within minutes rather than surfacing at restore time. Canopy alerts on a replica that falls behind the archive.
+- **Current exports.** An export as of now runs `pg_dump` on the replica, with replay paused by `pg_wal_replay_pause()` for the dump's duration so replay neither conflicts with it nor cancels it. An export to a past time still restores afresh.
+- **Opt-in per machine.** Each replica is a running postgres plus a PVC the size of the database, so it runs for the machines that warrant it, not the whole fleet.
 - **Rebuilds** come from the next base backup, which the stalled-archive backstop takes promptly after:
   - a gap in the archive, which stalls replay
   - a major version upgrade of the source
-  - the source being restored to an earlier point, since the standby is already past the new timeline's branch point
-- **Timeline changes** without a rewind, such as a promotion, are followed with `recovery_target_timeline = 'latest'`, as long as timeline `.history` files are archived alongside the segments.
+  - the source being restored to an earlier point, since the replica is already past the new timeline's branch point
+- **Timeline changes** on the source without a rewind, such as a promotion there, are followed with `recovery_target_timeline = 'latest'`, as long as timeline `.history` files are archived alongside the segments.
 
 ## Set aside: a Canopy CNPG-I plugin in place of the Barman Cloud Plugin
 
@@ -284,7 +284,8 @@ The cheaper alternative is to keep the Barman Cloud Plugin as it is and have Can
 ## Open design questions
 
 - How Canopy represents a continuous archive: staleness of the newest WAL, recoverable window, gaps.
-- Standby credentials: a standby needs standing read access to its source's archive and base backups, which the 24-hour restore window doesn't give. That means a grant of its own in Canopy, and a way to choose which machines get a standby.
+- Replica credentials: a pgro replica needs standing read access to its source's archive and base backups, which the 24-hour restore window doesn't give. That means a grant of its own in Canopy, and a way to choose which machines get a replica.
+- How a replica serves analytics that write, such as dbt models, when a hot replica is read-only.
 - Exports:
   - Where the dump is written: an exports prefix in the group bucket, or a separate exports bucket. Either way it needs write access pgro's read-only restore credentials don't grant, and an expiry lifecycle.
   - How the operator gets it: an expiring presigned download link from Canopy, with every request and download in the audit log.
