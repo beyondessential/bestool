@@ -42,4 +42,17 @@ So the undo is: the client goes back to `bestool-tamanu`, and the two host check
 
 ## Decision
 
-Pending: which option for the host-check reads.
+The host checks read the unit file state with `systemctl is-enabled` (option 1). Option 2 is rejected below.
+
+## Reading `systemctl is-enabled`
+
+- One shared helper in the host module, Linux only, gives the unit file state of one unit: `Some(state)`, `None` when the unit has no unit file, or an error when the answer can't be determined. `munin` and `tailscale_config` both use it. It takes the place of `unit_file_exists` and `unit_file_state` for them.
+- The first line of stdout is the state, whatever the exit status: the command exits non-zero for `disabled`, `masked` and `not-found` but still prints the state. `not-found` means `None`.
+- Empty stdout means the state can't be determined: older systemd prints only an error on stderr for a missing unit, and systemd that isn't running prints nothing useful. The same goes for `systemctl` failing to start. The stderr text goes into the reason. For `tailscale_config` that is broken, as with systemd failing to answer today. `munin` keeps its fallback: the binary on `PATH` still settles it.
+- The read is bounded by a timeout, with the child killed when it's dropped. This keeps the protection 4ac86c1a gave the D-Bus reads, so a hung manager can't stall a sweep.- The helper is tested on its parsing (state line, `not-found`, empty output), separately from running the command.
+
+## Explicitly rejected
+
+- Keeping `bestool-systemd` and publishing it for the first time by hand.
+- A private zbus reader in alertd's host module: it duplicates the client's connection and timeout code, and it keeps `zbus_systemd` in the non-daemon build.
+- Moving the client into `bestool-alertd`: `bestool-tamanu` would have to depend on it, which is a cycle.
