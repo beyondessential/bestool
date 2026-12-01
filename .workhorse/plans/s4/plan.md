@@ -89,5 +89,5 @@ The client builds its own hyper-rustls connector with `https_only()`, and `https
 
 ### Interoperability
 
-- [ ] New CI job beside `kopia-proxy`: RustFS service, postgres, `pip install 'barman[cloud,zstandard]'` at a pinned version; a throwaway cluster whose `archive_command` runs `barman-cloud-wal-archive` to three server names (`--zstd`, `--gzip`, none) and also copies to a local directory; generate WAL, force a timeline switch with a promote of a restored copy, archive its history file; then an ignored test (`barman_interop.rs`, gated on its own env vars) lists, classifies, checks reachability across the switch and fetches every file from each server, comparing against the local copies
-- [ ] `cargo clippy --features barman` and `cargo fmt` clean
+- [x] New CI job beside `kopia-proxy`: RustFS service, postgres, `pip install 'barman[cloud,zstandard]'` at a pinned version; a throwaway cluster whose `archive_command` runs `barman-cloud-wal-archive` to three server names (`--zstd`, `--gzip`, none) and also copies to a local directory; generate WAL, force a timeline switch with a promote of a restored copy, archive its history file; then an ignored test (`barman_interop.rs`, gated on its own env vars) lists, classifies, checks reachability across the switch and fetches every file from each server, comparing against the local copies
+- [x] `cargo clippy --features barman` and `cargo fmt` clean
