@@ -23,10 +23,11 @@ Once it has taken effect, enabling and disabling archiving changes only `archive
 
 alertd writes these settings to the cluster's `postgresql.auto.conf`, and owns `archive_mode`, `archive_command` and `archive_timeout` there.
 While Canopy names the cluster, `archive_command` hands each segment to the daemon, and `archive_timeout` is the one the backup definition sets, or five minutes where it sets none.
-While Canopy does not name it, `archive_command` succeeds without uploading anything, and `archive_timeout` is postgres's default.
+While Canopy does not name it, `archive_command` is the shell's own command for succeeding, which runs nothing of bestool's, and `archive_timeout` is postgres's default.
 
-alertd turns archiving off only on a status response that leaves the cluster out of those to archive.
+alertd turns archiving off on a status response that leaves the cluster out of those to archive, and when no `postgresql` definition names the cluster any longer; alertd keeps a record of the clusters it has prepared, so it finds a cluster whose definition has been removed.
 A status push that fails or goes unanswered changes nothing.
+Turning archiving off leaves `archive_mode` on, so archiving the cluster again is a reload.
 
 > [!NOTE]
 > A segment the disabled command accepts is recycled by postgres and never reaches the archive, so turning archiving off on anything short of Canopy's answer would leave gaps in the archive.
