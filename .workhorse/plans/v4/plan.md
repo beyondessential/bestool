@@ -13,6 +13,7 @@ Device API is Canopy card M7's (`crates/public-server/openapi.json` on Canopy's 
 - Archive alerting is a `wal_archive` check on the Postgres application. Every cluster a `postgresql` definition names becomes a Postgres application (keyed by port, merged with the discovered one on a matching port), and all the server checks run on it, not just `wal_archive`. This touches the sweep's subject discovery in `crates/alertd/src/sweep.rs`.
 - "Failing for ten minutes" needs the time archiving started failing, which `pg_stat_archiver` doesn't give; alertd tracks it across sweeps. Segments given up at the floor need recording by the command so the check can see them even when the daemon was down.
 - A cluster captured by two definitions is `not-ready`, naming both types.
+- alertd neither checks nor grants the postgres service account's permission to run the command; an account that can't run it makes archiving fail, which `wal_archive` grades critical.
 
 ## Explicitly rejected
 
@@ -20,4 +21,4 @@ Device API is Canopy card M7's (`crates/public-server/openapi.json` on Canopy's 
 
 ## Open questions
 
-- Whether alertd checks or grants the postgres service account's permission to run bestool (Windows in particular).
+- Whether `archive_command` runs bestool or curl: curl drops the dependency on the bestool binary, but the 20% floor has to be checked by the command itself while the daemon is down.
