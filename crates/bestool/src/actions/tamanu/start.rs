@@ -12,6 +12,7 @@ use bestool_tamanu::{
 	seedling,
 	pm2,
 	services::{self, ExpectedState, Expectation, Supervisor},
+	systemd,
 };
 
 use crate::actions::{
@@ -121,7 +122,7 @@ pub async fn run(args: StartArgs, ctx: Context) -> Result<()> {
 			})
 			.collect();
 		let enabled = if matches!(supervisor, Supervisor::Systemd) {
-			bestool_systemd::collect_enabled(candidates).await
+			systemd::collect_enabled(candidates).await
 		} else {
 			HashSet::new()
 		};

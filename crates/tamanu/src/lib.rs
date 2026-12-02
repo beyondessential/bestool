@@ -16,6 +16,7 @@ pub mod secret_key;
 pub mod seedling;
 pub mod server_info;
 pub mod services;
+pub mod systemd;
 pub mod versions;
 
 /// What kind of server to interact with.

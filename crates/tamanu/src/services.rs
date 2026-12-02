@@ -416,7 +416,7 @@ pub fn match_names<'a>(
 /// layout, which is the historical default and a safe fallback when the
 /// expectation is Down anyway.
 pub async fn systemd_patient_portal_instanced() -> bool {
-	bestool_systemd::unit_file_exists("tamanu-patientportal@.service")
+	crate::systemd::unit_file_exists("tamanu-patientportal@.service")
 		.await
 		.unwrap_or(false)
 }

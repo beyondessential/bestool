@@ -38,7 +38,7 @@ So the undo is: the client goes back to `bestool-tamanu`, and the two host check
 
 ## Side finding
 
-- The two `bail!` calls in expression position in the client (`bounded`, and the job-wait loop) rely on a trailing-semicolon behaviour that rustc is phasing out. Fixing them goes with the move.
+- The release build warned that two `bail!` calls in the client, used in expression position, rely on a trailing-semicolon behaviour rustc is phasing out. The same warning comes from miette's `bail!` at about 60 sites across the workspace, so it is recorded as needing a card of its own rather than fixed here.
 
 ## Decision
 
@@ -49,14 +49,14 @@ The host checks read the unit file state with `systemctl is-enabled` (option 1).
 - One shared helper in the host module, Linux only, gives the unit file state of one unit: `Some(state)`, `None` when the unit has no unit file, or an error when the answer can't be determined. `munin` and `tailscale_config` both use it. It takes the place of `unit_file_exists` and `unit_file_state` for them.
 - The first line of stdout is the state, whatever the exit status: the command exits non-zero for `disabled`, `masked` and `not-found` but still prints the state. `not-found` means `None`.
 - Empty stdout means the state can't be determined: older systemd prints only an error on stderr for a missing unit, and systemd that isn't running prints nothing useful. The same goes for `systemctl` failing to start. The stderr text goes into the reason. For `tailscale_config` that is broken, as with systemd failing to answer today. `munin` keeps its fallback: the binary on `PATH` still settles it.
-- The read is bounded by a timeout, with the child killed when it's dropped. This keeps the protection 4ac86c1a gave the D-Bus reads, so a hung manager can't stall a sweep.- The helper is tested on its parsing (state line, `not-found`, empty output), separately from running the command.
+- The read is bounded by a timeout, with the child killed when it's dropped. This keeps the protection 4ac86c1a gave the D-Bus reads, so a hung manager can't stall a sweep.
+- The helper is tested on its parsing (state line, `not-found`, empty output), separately from running the command.
 
 ## Build steps
 
 - [x] `systemctl is-enabled` helper in alertd's host module, with parsing tests; `munin` and `tailscale_config` use it
-- [ ] Move the client back to `bestool_tamanu::systemd`, repoint every caller, remove `crates/systemd`
-- [ ] Fix the two `bail!` calls in expression position
-- [ ] clippy, fmt, alertd tests with and without `daemon`, Windows GNU check
+- [x] Move the client back to `bestool_tamanu::systemd`, repoint every caller, remove `crates/systemd`
+- [x] clippy, fmt, alertd tests with and without `daemon`, Windows GNU check of the libraries
 
 ## Explicitly rejected
 

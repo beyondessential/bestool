@@ -15,6 +15,7 @@ use bestool_tamanu::{
 	config::TamanuConfig,
 	pm2,
 	services::{ExpectedState, Supervisor, expected},
+	systemd,
 };
 use tracing::{info, warn};
 
@@ -169,7 +170,7 @@ pub async fn heal(ctx: TamanuCx) -> HealOutcome {
 	}
 
 	let result = match supervisor {
-		Supervisor::Systemd => bestool_systemd::restart_all(&targets).await,
+		Supervisor::Systemd => systemd::restart_all(&targets).await,
 		// pm2's restart is a blocking stop→pause→start, so keep it off the async
 		// worker thread.
 		Supervisor::Pm2 => tokio::task::spawn_blocking(move || pm2::restart_targets(&targets))

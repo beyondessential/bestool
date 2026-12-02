@@ -31,6 +31,7 @@ use tracing::debug;
 use super::{
 	DAEMON_UNIT, DATA_DIR, HostIdentity, elevate, fingerprint_path, host_identity, host_key_path,
 };
+use crate::systemd;
 
 /// The port the daemon's operator interface listens on for local clients.
 const OI_PORT: u16 = 7891;
@@ -55,7 +56,7 @@ pub enum Reach {
 /// the daemon, so a host whose daemon is stopped or broken is still recognised
 /// as a Seedling host.
 pub async fn reach() -> Reach {
-	if !bestool_systemd::unit_file_exists(DAEMON_UNIT)
+	if !systemd::unit_file_exists(DAEMON_UNIT)
 		.await
 		.unwrap_or(false)
 	{

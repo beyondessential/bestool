@@ -18,6 +18,7 @@ use bestool_tamanu::{
 	pm2,
 	server_info::query_patient_portal_enabled,
 	services::{self, Expectation, Supervisor, parse_systemd_unit, systemd_patient_portal_instanced},
+	systemd,
 };
 
 use super::{TamanuArgs, find_tamanu};
@@ -227,7 +228,7 @@ pub async fn discover(supervisor: Supervisor) -> Result<Vec<Instance>> {
 }
 
 async fn discover_systemd() -> Result<Vec<Instance>> {
-	let units = bestool_systemd::list_units(&["tamanu-*.service"]).await?;
+	let units = systemd::list_units(&["tamanu-*.service"]).await?;
 	let mut out = Vec::new();
 	for u in units {
 		let Some((base, instance)) = parse_systemd_unit(&u.name) else {
@@ -353,10 +354,10 @@ pub async fn retire_systemd_units(units: &[String]) {
 	if units.is_empty() {
 		return;
 	}
-	if let Err(e) = bestool_systemd::stop(units).await {
+	if let Err(e) = systemd::stop(units).await {
 		warn!(?units, "could not stop leftover units: {e}");
 	}
-	if let Err(e) = bestool_systemd::disable(units).await {
+	if let Err(e) = systemd::disable(units).await {
 		warn!(?units, "could not disable leftover units: {e}");
 	}
 }
@@ -406,7 +407,7 @@ pub async fn stop_targets(supervisor: Supervisor, targets: &[String]) -> Result<
 		return Ok(());
 	}
 	match supervisor {
-		Supervisor::Systemd => bestool_systemd::stop(targets).await,
+		Supervisor::Systemd => systemd::stop(targets).await,
 		Supervisor::Pm2 => {
 			let status = pm2::command()
 				.arg("stop")
@@ -433,7 +434,7 @@ pub async fn start_targets(supervisor: Supervisor, targets: &[String]) -> Result
 		return Ok(());
 	}
 	match supervisor {
-		Supervisor::Systemd => bestool_systemd::start(targets).await,
+		Supervisor::Systemd => systemd::start(targets).await,
 		Supervisor::Pm2 => {
 			let status = pm2::command()
 				.arg("start")
@@ -474,9 +475,9 @@ pub fn delete_pm2(names: &[String]) -> Result<()> {
 
 /// Disable a batch of systemd units. No-op for an empty slice. Errors
 /// bubble up — callers that want best-effort behaviour should filter the
-/// list with `bestool_systemd::collect_enabled` first (the typical pattern).
+/// list with `systemd::collect_enabled` first (the typical pattern).
 pub async fn disable_systemd_units(units: &[String]) -> Result<()> {
-	bestool_systemd::disable(units).await
+	systemd::disable(units).await
 }
 
 async fn wait_for(
@@ -518,7 +519,7 @@ async fn wait_for(
 /// (systemd unit name, or pm2 pm_id).
 pub async fn restart_one(supervisor: Supervisor, instance: &Instance) -> Result<()> {
 	match supervisor {
-		Supervisor::Systemd => bestool_systemd::restart(&instance.unit()).await,
+		Supervisor::Systemd => systemd::restart(&instance.unit()).await,
 		Supervisor::Pm2 => {
 			let id = instance
 				.pm_id
@@ -592,7 +593,7 @@ fn is_pm2_pm_id_online(pm_id: Option<i64>) -> bool {
 /// Mirror of the ansible "Reload caddy" handler from #313.
 #[cfg(target_os = "linux")]
 pub async fn reload_caddy() {
-	match bestool_systemd::reload("caddy.service").await {
+	match systemd::reload("caddy.service").await {
 		Ok(()) => debug!("caddy reloaded"),
 		Err(e) => warn!("could not reload caddy: {e}"),
 	}
@@ -749,7 +750,7 @@ pub fn pm2_port_for(pm_id: i64) -> Result<Option<u16>> {
 
 async fn is_running(supervisor: Supervisor, target: &str) -> bool {
 	match supervisor {
-		Supervisor::Systemd => bestool_systemd::is_active(target).await.unwrap_or(false),
+		Supervisor::Systemd => systemd::is_active(target).await.unwrap_or(false),
 		Supervisor::Pm2 => match pm2::list() {
 			Ok((procs, _)) => procs.iter().any(|p| p.name == target && p.running),
 			Err(_) => false,
