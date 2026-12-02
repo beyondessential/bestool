@@ -18,7 +18,7 @@
 //!   * v<9  and Tamanu >= 2.46.0         → fail
 //!   * v<9  and Tamanu <  2.46.0         → warn
 
-use node_semver::Version;
+use semver::Version;
 use tokio::task::spawn_blocking;
 
 use bestool_tamanu::caddy;

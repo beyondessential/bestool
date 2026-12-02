@@ -545,7 +545,7 @@ mod tests {
 
 	use bestool_alertd::subject::{ApplicationKind, ApplicationRef, Subject};
 
-	use node_semver::Version;
+	use semver::Version;
 
 	use bestool_tamanu::config::{Database, TamanuConfig};
 

@@ -16,7 +16,7 @@
 
 use std::{collections::HashMap, path::Path, time::Duration};
 
-use node_semver::Version;
+use semver::Version;
 use tracing::{debug, instrument};
 
 #[cfg(target_os = "linux")]
@@ -307,10 +307,11 @@ fn is_tamanu_server_container(name: &str) -> bool {
 		.is_some_and(|rest| rest.starts_with("central-") || rest.starts_with("facility-"))
 }
 
-/// Parse a version string leniently, tolerating a leading `v` (image tags and
-/// env values both occur in `v2.48.5` form) and surrounding whitespace.
+/// Parse a version string leniently, tolerating a leading `v` or `V` (image tags
+/// and env values both occur in `v2.48.5` form) and surrounding whitespace.
 pub fn parse_version_loose(s: &str) -> Option<Version> {
-	Version::parse(s.trim().trim_start_matches('v')).ok()
+	let s = s.trim();
+	Version::parse(s.strip_prefix(['v', 'V']).unwrap_or(s).trim_start()).ok()
 }
 
 /// Pick the running server version out of a unit→tag map (as returned by
@@ -460,7 +461,7 @@ pub fn classify(actual: Option<&str>, expected: Option<&str>) -> VersionStatus {
 /// install-root's version on pm2 deployments.
 pub fn expected_for_supervisor(
 	supervisor: super::services::Supervisor,
-	install_version: &node_semver::Version,
+	install_version: &semver::Version,
 ) -> ExpectedVersions {
 	use super::services::Supervisor;
 
@@ -671,7 +672,8 @@ TAMANU_VERSION = v2.10.0
 		let v: Version = "2.48.5".parse().unwrap();
 		assert_eq!(parse_version_loose("2.48.5"), Some(v.clone()));
 		assert_eq!(parse_version_loose("v2.48.5"), Some(v.clone()));
-		assert_eq!(parse_version_loose(" v2.48.5 "), Some(v));
+		assert_eq!(parse_version_loose(" v2.48.5 "), Some(v.clone()));
+		assert_eq!(parse_version_loose("V 2.48.5"), Some(v));
 		assert_eq!(parse_version_loose("latest"), None);
 		assert_eq!(parse_version_loose(""), None);
 	}

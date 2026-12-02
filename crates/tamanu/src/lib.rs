@@ -4,7 +4,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use node_semver::Version;
+use semver::Version;
 use snafu::{OptionExt as _, ResultExt as _, Snafu};
 use tracing::{debug, instrument, warn};
 

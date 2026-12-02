@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use bes_errors::Result;
 use clap::{Parser, Subcommand};
-use node_semver::Version;
+use semver::Version;
 use snafu::ResultExt as _;
 
 use crate::args::Args;

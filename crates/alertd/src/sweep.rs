@@ -16,7 +16,7 @@ use futures::{
 	future::BoxFuture,
 	stream::{FuturesUnordered, StreamExt},
 };
-use node_semver::Version;
+use semver::Version;
 use serde_json::{Map, Value};
 use snafu::{ResultExt as _, Snafu};
 use tokio_postgres::Client as PgClient;

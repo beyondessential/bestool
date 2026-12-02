@@ -6,7 +6,7 @@ use std::{string::FromUtf8Error, sync::Arc};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use bes_errors::one_line;
 use bestool_canopy::CanopyClient;
-use node_semver::Version;
+use semver::Version;
 use sha2::{Digest as _, Sha256};
 use snafu::{ResultExt as _, Snafu, ensure};
 
@@ -175,7 +175,10 @@ fn stamp_of(comment: String) -> Option<(Version, Option<String>)> {
 		build => build.map(str::to_owned),
 	};
 
-	Some((Version::parse(version).ok()?, build))
+	// Build metadata does not name a different schema, as SemVer has it.
+	let mut version = bestool_tamanu::versions::parse_version_loose(version)?;
+	version.build = semver::BuildMetadata::EMPTY;
+	Some((version, build))
 }
 
 /// The hash a `sha256-<base64>` SRI digest names. Other algorithms are

@@ -6,8 +6,8 @@ use std::{
 
 use leon::Template;
 use leon_macros::template;
-use node_semver::Version;
 use regex::Regex;
+use semver::Version;
 use serde::Deserialize;
 use snafu::{ResultExt as _, Snafu};
 use tracing::{instrument, trace};
@@ -78,7 +78,7 @@ pub fn version_of_root(root: impl AsRef<Path> + std::fmt::Debug) -> Result<Optio
 	if let Some(name) = root.file_name().and_then(|name| name.to_str()) {
 		static RE: LazyLock<Regex> =
 			LazyLock::new(|| Regex::new(r"(release-)?v?(\d+\.\d+\.\d+)($|/)").unwrap());
-		if let Some(ver) = RE.find(name)
+		if let Some(ver) = RE.captures(name).and_then(|caps| caps.get(2))
 			&& let Ok(semver) = Version::parse(ver.as_str())
 		{
 			trace!(?semver, "parsed version from path");
@@ -124,6 +124,20 @@ pub fn find_versions() -> Result<Vec<(Version, PathBuf)>, Error> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn version_comes_from_the_directory_name() {
+		for name in ["2.40.1", "v2.40.1", "release-v2.40.1", "release-2.40.1"] {
+			let parent = tempfile::tempdir().unwrap();
+			let root = parent.path().join(name);
+			std::fs::create_dir(&root).unwrap();
+			assert_eq!(
+				version_of_root(&root).unwrap(),
+				Some(Version::new(2, 40, 1)),
+				"{name}"
+			);
+		}
+	}
 
 	#[test]
 	fn version_comes_from_package_json() {

@@ -4,9 +4,8 @@ use std::{
 };
 
 use bes_errors::Result;
-use bestool_tamanu::{ApiServerKind, config::load_config, detect_kind, roots};
+use bestool_tamanu::{ApiServerKind, config::load_config, detect_kind, roots, versions};
 use clap::Parser;
-use node_semver::Version;
 use snafu::{OptionExt as _, ResultExt as _, whatever};
 
 use crate::actions::Context;
@@ -59,7 +58,7 @@ pub struct PreUpgradeArgs {
 }
 
 pub async fn run(args: PreUpgradeArgs, ctx: Context) -> Result<()> {
-	let target = Version::parse(args.version.trim_start_matches('v'))
+	let target = versions::parse_version_loose(&args.version)
 		.whatever_context("parsing the target version")?;
 	let tamanu = ctx.require::<TamanuArgs>();
 

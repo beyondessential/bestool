@@ -12,7 +12,7 @@ use std::{path::PathBuf, sync::Arc};
 use bes_errors::one_line;
 use bestool_postgres::pool::{PgConnection, PgPool};
 use futures::future::BoxFuture;
-use node_semver::Version;
+use semver::Version;
 
 use bestool_canopy::CanopyClient;
 use bestool_tamanu::{
@@ -726,7 +726,7 @@ pub mod test_support {
 	use std::sync::Arc;
 
 	use bestool_postgres::pool::PgPool;
-	use node_semver::Version;
+	use semver::Version;
 
 	use bestool_tamanu::config::{Database, TamanuConfig};
 
@@ -890,7 +890,7 @@ mod tests {
 	/// fail fast.
 	fn db_only_ctx() -> TamanuCx {
 		use bestool_tamanu::config::{Database, TamanuConfig};
-		use node_semver::Version;
+		use semver::Version;
 
 		use crate::subject::{ApplicationKind, ApplicationRef};
 

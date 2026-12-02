@@ -15,7 +15,7 @@
 
 use std::collections::BTreeSet;
 
-use node_semver::Version;
+use semver::Version;
 use serde_json::Value;
 use tracing::warn;
 

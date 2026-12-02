@@ -639,7 +639,6 @@ dependencies = [
  "mimalloc",
  "minisign",
  "minisign-verify",
- "node-semver",
  "notify",
  "owo-colors 4.4.0",
  "percent-encoding",
@@ -698,13 +697,13 @@ dependencies = [
  "futures",
  "hickory-resolver",
  "jiff",
- "node-semver",
  "rcgen",
  "reqwest",
  "rustix 1.1.6",
  "rustls",
  "rustls-native-certs",
  "schannel",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -882,13 +881,13 @@ dependencies = [
  "json5",
  "leon",
  "leon-macros",
- "node-semver",
  "percent-encoding",
  "quinn",
  "regex",
  "rustix 1.1.6",
  "rustls",
  "seedling-protocol",
+ "semver",
  "serde",
  "serde_json",
  "snafu",
@@ -4772,19 +4771,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
-]
-
-[[package]]
-name = "node-semver"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1a233ea5dc37d2cfba31cfc87a5a56cc2a9c04e3672c15d179ca118dae40a7"
-dependencies = [
- "bytecount",
- "miette",
- "nom 7.1.3",
- "serde",
- "thiserror 1.0.69",
 ]
 
 [[package]]
