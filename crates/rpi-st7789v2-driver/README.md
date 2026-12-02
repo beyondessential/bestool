@@ -41,11 +41,6 @@ fn main() -> Result<()> {
 SPI0/CE0, DC on GPIO 25, RESET on GPIO 27, backlight on GPIO 18, 20 MHz SCK.
 Override any field you have wired differently.
 
-## Features
-
-- `miette` — derive `miette::Diagnostic` on the crate's error type, for nicer
-  CLI error reporting.
-
 ## Platform
 
 Linux-only; uses [`rppal`] to talk to `/dev/spidev` and `/dev/gpiochip`.
