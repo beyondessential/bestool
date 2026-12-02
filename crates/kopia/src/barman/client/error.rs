@@ -2,9 +2,11 @@
 
 // spec: WAL
 
+use std::fmt::Display;
+
 use hyper::StatusCode;
 use serde::Deserialize;
-use thiserror::Error;
+use snafu::Snafu;
 
 use crate::proxy::BoxError;
 
@@ -12,19 +14,21 @@ use crate::proxy::BoxError;
 ///
 /// Not found and a failed precondition are results of the operations that
 /// can meet them, not errors.
-#[derive(Debug, Error)]
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+#[snafu(visibility(pub(super)))]
 pub enum Error {
 	/// Current credentials could not be obtained or refreshed.
-	#[error("could not obtain credentials for the store")]
-	Credentials(#[source] BoxError),
+	#[snafu(display("could not obtain credentials for the store"))]
+	Credentials { source: BoxError },
 	/// The store could not be reached, or the connection failed partway.
-	#[error("could not reach the store, or the connection failed")]
-	Transport(#[source] BoxError),
+	#[snafu(display("could not reach the store, or the connection failed"))]
+	Transport { source: BoxError },
 	/// The store refused or failed the request.
-	#[error(
+	#[snafu(display(
 		"the store answered {status}{}: {message}",
 		code.as_deref().map(|code| format!(" {code}")).unwrap_or_default()
-	)]
+	))]
 	Store {
 		status: StatusCode,
 		/// The S3 error code, such as `AccessDenied`, when the response had one.
@@ -35,15 +39,15 @@ pub enum Error {
 
 impl Error {
 	pub(super) fn transport(err: impl Into<BoxError>) -> Self {
-		Self::Transport(err.into())
+		Self::Transport { source: err.into() }
 	}
 
 	/// A success status whose response could not be understood.
-	pub(super) fn malformed(status: StatusCode, problem: impl Into<String>) -> Self {
+	pub(super) fn malformed(status: StatusCode, problem: impl Display) -> Self {
 		Self::Store {
 			status,
 			code: None,
-			message: format!("malformed response: {}", problem.into()),
+			message: format!("malformed response: {problem}"),
 		}
 	}
 

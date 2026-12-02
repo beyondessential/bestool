@@ -8,8 +8,8 @@ use std::{
 	path::{Path, PathBuf},
 };
 
+use snafu::{IntoError as _, ResultExt as _, Snafu};
 use tempfile::NamedTempFile;
-use thiserror::Error;
 use tokio::task::spawn_blocking;
 
 use super::{
@@ -58,16 +58,13 @@ impl Corruption {
 	}
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum FetchError {
-	#[error(transparent)]
-	Request(#[from] Error),
-	#[error("could not write {}", path.display())]
-	Write {
-		path: PathBuf,
-		#[source]
-		source: io::Error,
-	},
+	#[snafu(transparent)]
+	Request { source: Error },
+	#[snafu(display("could not write {}", path.display()))]
+	Write { path: PathBuf, source: io::Error },
 }
 
 /// An object holding the file asked for.
@@ -134,7 +131,9 @@ pub async fn fetch(
 					});
 				}
 				Err(TransferError::Request(err)) => return Err(err.into()),
-				Err(TransferError::Local(source)) => return Err(write_error(dest, source)),
+				Err(TransferError::Local(source)) => {
+					return Err(WriteSnafu { path: dest }.into_error(source));
+				}
 			}
 		}
 		let Some((first, agreed)) = checksums.first().cloned() else {
@@ -170,13 +169,6 @@ pub async fn fetch(
 				cause,
 			},
 		})
-}
-
-fn write_error(dest: &Path, source: io::Error) -> FetchError {
-	FetchError::Write {
-		path: dest.into(),
-		source,
-	}
 }
 
 /// Pick out the listed objects holding exactly `file`, under any compression.
@@ -249,7 +241,9 @@ async fn write(
 				return Ok(Written::Corrupt(Corruption::undecodable(&err)));
 			}
 			Err(TransferError::Request(err)) => return Err(err.into()),
-			Err(TransferError::Local(source)) => return Err(write_error(dest, source)),
+			Err(TransferError::Local(source)) => {
+				return Err(WriteSnafu { path: dest }.into_error(source));
+			}
 		};
 	let actual = hex::encode(actual);
 	if let Some(expected) = expected
@@ -266,7 +260,7 @@ async fn write(
 	}))
 	.await
 	.and_then(|persisted| persisted)
-	.map_err(|source| write_error(dest, source))?;
+	.context(WriteSnafu { path: dest })?;
 	Ok(Written::Fetched)
 }
 
@@ -493,7 +487,9 @@ mod tests {
 		let result = write(body(&sample(), true), Compression::None, None, &dest).await;
 		assert!(matches!(
 			result,
-			Err(FetchError::Request(Error::Transport(_)))
+			Err(FetchError::Request {
+				source: Error::Transport { .. }
+			})
 		));
 		assert!(entries(dir.path()).is_empty());
 	}
