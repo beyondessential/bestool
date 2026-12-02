@@ -9,6 +9,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
+use bes_errors::one_line;
 use bestool_postgres::pool::{PgConnection, PgPool};
 use futures::future::BoxFuture;
 use node_semver::Version;
@@ -385,7 +386,7 @@ pub fn fmt_db_error(err: &tokio_postgres::Error) -> String {
 		return s;
 	}
 
-	fmt_chain(err)
+	one_line(err).to_string()
 }
 
 /// The version a sweep reports when it could not resolve the deployment's.
@@ -421,24 +422,6 @@ pub fn row_error_check(name: &'static str, err: &tokio_postgres::Error) -> Check
 		"healthcheck query broken",
 		format!("unreadable result: {err}"),
 	)
-}
-
-/// Walk a `std::error::Error`'s source chain and join all the messages.
-///
-/// `reqwest::Error`'s Display is just "error sending request for url (...)";
-/// the actual cause (DNS error, connection refused, timed out, proxy failure)
-/// is one or two `.source()` calls down. Without walking the chain, doctor
-/// `FAIL` rows lose the only diagnostic that matters.
-pub fn fmt_chain<E: std::error::Error + ?Sized>(err: &E) -> String {
-	use std::error::Error;
-
-	let mut parts = vec![err.to_string()];
-	let mut src: Option<&dyn Error> = err.source();
-	while let Some(s) = src {
-		parts.push(s.to_string());
-		src = s.source();
-	}
-	parts.join(": ")
 }
 
 /// What to run for one check, and the self-heal action that goes with it.
