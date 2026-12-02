@@ -15,9 +15,9 @@ use futures::{
 	future::BoxFuture,
 	stream::{FuturesUnordered, StreamExt},
 };
-use miette::{IntoDiagnostic, Result, miette};
 use node_semver::Version;
 use serde_json::{Map, Value};
+use snafu::{ResultExt as _, Snafu};
 use tokio_postgres::Client as PgClient;
 use tracing::{debug, warn};
 
@@ -40,6 +40,49 @@ use crate::{
 	sweep_cache::SweepCache,
 	tupaia,
 };
+
+/// Why a sweep could not be set up or its report assembled.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("discovering the Tamanu install"))]
+	DiscoverTamanu { source: bestool_tamanu::Error },
+	#[snafu(display("loading the Tamanu config under {}", root.display()))]
+	LoadConfig {
+		root: PathBuf,
+		source: bestool_tamanu::config::LoadError,
+	},
+	#[snafu(display("reading the database URL to sweep"))]
+	ParseDatabaseUrl {
+		source: bestool_tamanu::config::DatabaseUrlError,
+	},
+	#[snafu(display(
+		"unknown check `{name}` in {flag}; checks are named by subject, e.g. `machine:disk_free`"
+	))]
+	UnknownBareCheck { name: String, flag: String },
+	#[snafu(display("`{name}` in {flag} needs the subject it reports for: {}", forms.join(", ")))]
+	UnqualifiedCheck {
+		name: String,
+		flag: String,
+		forms: Vec<String>,
+	},
+	#[snafu(display("unknown check `{name}` in {flag}; known checks: {}", known.join(", ")))]
+	UnknownCheck {
+		name: String,
+		flag: String,
+		known: Vec<String>,
+	},
+	#[snafu(display("serialising the machine's facts"))]
+	SerialiseMachineFacts { source: serde_json::Error },
+	#[snafu(display("serialising the facts of application {key}"))]
+	SerialiseApplicationFacts {
+		key: String,
+		source: serde_json::Error,
+	},
+}
+
+/// A result defaulting to this module's [`Error`].
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The name bestool's daemon reports under.
 ///
@@ -123,7 +166,11 @@ pub struct SweepTamanu {
 /// in-place upgrade changes the version, the install root, and the config, and
 /// only re-running discovery picks that up.
 pub async fn discover_sweep_targets(root: Option<&Path>) -> Result<Option<SweepTargets>> {
-	resolve_sweep_targets(bestool_tamanu::try_find_tamanu(root).await?)
+	resolve_sweep_targets(
+		bestool_tamanu::try_find_tamanu(root)
+			.await
+			.context(DiscoverTamanuSnafu)?,
+	)
 }
 
 /// Resolve the database context for a sweep from an optionally-discovered
@@ -158,7 +205,7 @@ fn resolve_sweep_targets_from(
 
 	match install {
 		Some((version, root)) => {
-			let config = load_config(&root, None)?;
+			let config = load_config(&root, None).context(LoadConfigSnafu { root: &root })?;
 			let database_url = config.database_url();
 			Ok(Some(SweepTargets {
 				database_url,
@@ -179,7 +226,7 @@ fn resolve_sweep_targets_from(
 				(None, Some(url)) => (url, false),
 				(None, None) => return Ok(None),
 			};
-			let db = Database::from_url(&url)?;
+			let db = Database::from_url(&url).context(ParseDatabaseUrlSnafu)?;
 			Ok(Some(SweepTargets {
 				config: Arc::new(TamanuConfig::from_database(db)),
 				// No install to read a version from, and the sweep fills it in
@@ -742,23 +789,20 @@ pub fn validate_selection(
 				})
 				.collect();
 			return Err(if forms.is_empty() {
-				miette!(
-					"unknown check `{name}` in {flag}; checks are named by subject, e.g. `machine:disk_free`"
-				)
+				UnknownBareCheckSnafu { name, flag }.build()
 			} else {
-				miette!(
-					"`{name}` in {flag} needs the subject it reports for: {}",
-					forms.join(", ")
-				)
+				UnqualifiedCheckSnafu { name, flag, forms }.build()
 			});
 		}
 		if !known.contains(name) {
-			let mut sorted: Vec<&str> = known.iter().map(String::as_str).collect();
+			let mut sorted: Vec<String> = known.into_iter().collect();
 			sorted.sort_unstable();
-			return Err(miette!(
-				"unknown check `{name}` in {flag}; known checks: {}",
-				sorted.join(", ")
-			));
+			return UnknownCheckSnafu {
+				name,
+				flag,
+				known: sorted,
+			}
+			.fail();
 		}
 	}
 	Ok(())
@@ -1173,7 +1217,8 @@ pub async fn perform_sweep(
 					tupaia_version: tupaia::version(),
 				}),
 			};
-			Ok((app.clone(), info.into_diagnostic()?))
+			let info = info.context(SerialiseApplicationFactsSnafu { key: &app.key })?;
+			Ok((app.clone(), info))
 		})
 		.collect::<Result<_>>()?;
 
@@ -1315,7 +1360,7 @@ fn build_payload(
 ) -> Result<StatusPayload> {
 	let machine = TargetReport::builder()
 		.detail(detail_for(
-			serde_json::to_value(machine_info).into_diagnostic()?,
+			serde_json::to_value(machine_info).context(SerialiseMachineFactsSnafu)?,
 			results,
 			&Subject::Machine,
 		))
