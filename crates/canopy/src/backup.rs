@@ -9,7 +9,6 @@
 
 use http::StatusCode;
 use jiff::Timestamp;
-use miette::{IntoDiagnostic, Result};
 use serde::Serialize;
 
 use crate::{
@@ -53,7 +52,9 @@ impl TargetOutcome {
 	/// a `412`/`409` (the device isn't yet authorised for backups) becomes
 	/// [`Dormant`](Self::Dormant), a target becomes [`Ready`](Self::Ready), and
 	/// any other error propagates.
-	pub fn from_result(result: bes_canopy_api::Result<BackupTarget>) -> Result<Self> {
+	pub fn from_result(
+		result: bes_canopy_api::Result<BackupTarget>,
+	) -> bes_canopy_api::Result<Self> {
 		match result {
 			Ok(target) => Ok(Self::Ready(target)),
 			Err(err)
@@ -64,7 +65,7 @@ impl TargetOutcome {
 			{
 				Ok(Self::Dormant)
 			}
-			Err(err) => Err(err).into_diagnostic(),
+			Err(err) => Err(err),
 		}
 	}
 }
@@ -98,6 +99,26 @@ mod tests {
 		);
 		// No SessionToken key leaks through.
 		assert!(out.get("SessionToken").is_none());
+	}
+
+	fn http_error(status: StatusCode) -> bes_canopy_api::Error {
+		bes_canopy_api::Error::Http(crate::CanopyHttpError {
+			status,
+			path: "/backup-target".into(),
+			body: Default::default(),
+		})
+	}
+
+	#[test]
+	fn an_unauthorised_device_is_dormant_and_other_errors_propagate() {
+		for status in [StatusCode::PRECONDITION_FAILED, StatusCode::CONFLICT] {
+			let outcome = TargetOutcome::from_result(Err(http_error(status))).unwrap();
+			assert!(matches!(outcome, TargetOutcome::Dormant), "{status}");
+		}
+
+		let err = TargetOutcome::from_result(Err(http_error(StatusCode::INTERNAL_SERVER_ERROR)))
+			.unwrap_err();
+		assert_eq!(err.status(), Some(StatusCode::INTERNAL_SERVER_ERROR));
 	}
 
 	#[test]
