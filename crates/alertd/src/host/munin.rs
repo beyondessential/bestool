@@ -24,9 +24,8 @@ pub async fn gather() -> Result<bool, String> {
 	detect().await
 }
 
-/// Report the fact. Split from [`run`] so tests exercise it without opening the
-/// shared systemd D-Bus connection, which is cached process-wide and hangs when
-/// reused across per-test tokio runtimes.
+/// Report the fact. Split from [`run`] so tests exercise it without asking
+/// systemd.
 pub fn grade(detected: Result<bool, String>) -> Check {
 	let detected = match detected {
 		Ok(detected) => detected,
@@ -50,11 +49,11 @@ pub fn grade(detected: Result<bool, String>) -> Check {
 /// Systemd failing to answer is undetermined unless the binary settles it.
 #[cfg(target_os = "linux")]
 async fn detect() -> Result<bool, String> {
-	match bestool_systemd::unit_file_exists(UNIT).await {
-		Ok(true) => Ok(true),
-		Ok(false) => Ok(binary_on_path("munin-node")),
+	match super::unit_file::state(UNIT).await {
+		Ok(Some(_)) => Ok(true),
+		Ok(None) => Ok(binary_on_path("munin-node")),
 		Err(_) if binary_on_path("munin-node") => Ok(true),
-		Err(err) => Err(format!("systemd did not answer: {err}")),
+		Err(err) => Err(format!("could not ask systemd: {err}")),
 	}
 }
 

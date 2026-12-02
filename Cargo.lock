@@ -617,7 +617,6 @@ dependencies = [
  "bestool-kopia",
  "bestool-postgres",
  "bestool-psql",
- "bestool-systemd",
  "bestool-tamanu",
  "binstalk-downloader",
  "blake3",
@@ -703,7 +702,6 @@ dependencies = [
  "base64 0.23.1",
  "bestool-canopy",
  "bestool-postgres",
- "bestool-systemd",
  "bestool-tamanu",
  "bon",
  "bytes",
@@ -880,23 +878,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "bestool-systemd"
-version = "0.1.0"
-dependencies = [
- "futures",
- "miette",
- "tokio",
- "tracing",
- "zbus_systemd",
-]
-
-[[package]]
 name = "bestool-tamanu"
 version = "0.21.0"
 dependencies = [
  "bestool-canopy",
  "bestool-postgres",
- "bestool-systemd",
  "dirs",
  "duct",
  "futures",
@@ -923,6 +909,7 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+ "zbus_systemd",
 ]
 
 [[package]]

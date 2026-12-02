@@ -16,6 +16,7 @@
 
 use async_trait::async_trait;
 use bestool_postgres::pool::PgPool;
+use bestool_tamanu::systemd;
 use tokio::sync::OnceCell;
 
 use super::{
@@ -82,15 +83,13 @@ impl PgRuntime {
 				};
 
 				let unit = match (self.local, row.try_get::<_, i32>(0)) {
-					(true, Ok(pid)) if pid > 0 => {
-						match bestool_systemd::unit_for_pid(pid as u32).await {
-							Ok(unit) => unit,
-							Err(err) => {
-								tracing::debug!(%err, "could not ask systemd which unit runs postgres");
-								None
-							}
+					(true, Ok(pid)) if pid > 0 => match systemd::unit_for_pid(pid as u32).await {
+						Ok(unit) => unit,
+						Err(err) => {
+							tracing::debug!(%err, "could not ask systemd which unit runs postgres");
+							None
 						}
-					}
+					},
 					_ => None,
 				};
 
@@ -134,12 +133,10 @@ impl ServiceRuntime for PgRuntime {
 		let up = self.pool.is_some() && resolved.duty.is_some();
 
 		let resources = match resolved.unit.as_deref() {
-			Some(unit) => bestool_systemd::unit_resources(unit)
-				.await
-				.unwrap_or_else(|err| {
-					tracing::debug!(unit, %err, "could not read unit resources");
-					Default::default()
-				}),
+			Some(unit) => systemd::unit_resources(unit).await.unwrap_or_else(|err| {
+				tracing::debug!(unit, %err, "could not read unit resources");
+				Default::default()
+			}),
 			None => Default::default(),
 		};
 

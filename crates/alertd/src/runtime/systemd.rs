@@ -14,8 +14,12 @@ use std::{
 };
 
 use async_trait::async_trait;
-use bestool_systemd::{UnitResources, UnitState};
-use bestool_tamanu::{ApiServerKind, services::parse_systemd_unit, versions};
+use bestool_tamanu::{
+	ApiServerKind,
+	services::parse_systemd_unit,
+	systemd::{self, UnitResources, UnitState},
+	versions,
+};
 use tokio::sync::OnceCell;
 
 use super::{Compute, Duty, Service, ServiceFacts, ServiceId, ServiceRuntime, Unavailable};
@@ -80,12 +84,10 @@ impl SystemdRuntime {
 		};
 		*cell
 			.get_or_init(|| async {
-				bestool_systemd::unit_resources(unit)
-					.await
-					.unwrap_or_else(|err| {
-						tracing::debug!(unit, %err, "could not read unit resources");
-						Default::default()
-					})
+				systemd::unit_resources(unit).await.unwrap_or_else(|err| {
+					tracing::debug!(unit, %err, "could not read unit resources");
+					Default::default()
+				})
 			})
 			.await
 	}
@@ -93,7 +95,7 @@ impl SystemdRuntime {
 	async fn units(&self) -> Result<&[UnitState], Unavailable> {
 		self.units
 			.get_or_init(|| async {
-				bestool_systemd::list_units(&[UNIT_PATTERN])
+				systemd::list_units(&[UNIT_PATTERN])
 					.await
 					.map_err(|err| Unavailable::new(format!("could not list systemd units: {err}")))
 			})
@@ -110,7 +112,7 @@ impl SystemdRuntime {
 	async fn unit_files(&self) -> &HashMap<String, bool> {
 		self.unit_files
 			.get_or_init(|| async {
-				match bestool_systemd::list_unit_files(&[UNIT_PATTERN]).await {
+				match systemd::list_unit_files(&[UNIT_PATTERN]).await {
 					Ok(files) => files
 						.into_iter()
 						.map(|file| (file.name.clone(), file.enabled()))
