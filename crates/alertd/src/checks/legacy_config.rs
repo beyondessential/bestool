@@ -1184,6 +1184,7 @@ mod tests {
 			"db": { "name": "tamanu", "verbose": false },
 			"serverFacilityIds": ["facility-a"],
 			"deviceId": "device-a",
+			"sync": { "awaitPreparation": true },
 		});
 		let check = evaluate(
 			&config,
@@ -1192,7 +1193,13 @@ mod tests {
 			Some(&v("2.70.0")),
 			Some(&Recorded::default()),
 		);
-		for path in ["db.name", "serverFacilityIds", "db.verbose", "deviceId"] {
+		for path in [
+			"db.name",
+			"serverFacilityIds",
+			"db.verbose",
+			"deviceId",
+			"sync.awaitPreparation",
+		] {
 			assert!(
 				matches!(status_of(&check, path), CheckStatus::Pass),
 				"{path}"
