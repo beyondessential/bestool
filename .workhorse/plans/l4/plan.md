@@ -147,6 +147,17 @@ Compatibility runs one way: the archive library reads what barman-cloud and CNPG
 - kopia's repository is at the bucket root. In kopia 0.23.1, blob garbage collection deletes only under `p`, `q` and `s`, index and log cleanup work under `x`, `n`, `m`, `l` and `_log`, and Object Lock retention extension lists only `n`, `x`, `p`, `q` and the `kopia.repository` and `kopia.blobcfg` objects. Nothing kopia does reaches `barman/`.
 - **Object Lock is left as the bucket sets it.** Canopy sets kopia's repository retention mode to none, so nothing extends a lock on a base backup blob either: every object, WAL and base alike, keeps the bucket's default lock from upload. Canopy card M7 settles WAL retention to follow base backup retention, keeping every segment from the oldest retained base backup of the archive's life, rather than a recovery window of its own.
 
+### The WAL archive is encrypted on the device, to keys Canopy holds
+
+With full-page writes, WAL carries whole data pages as well as every row change, so an unencrypted archive is a plaintext copy of the database sitting beside kopia's encrypted base backups. Every segment and history file bestool archives is compressed, then encrypted, before it leaves the host; the bucket's own at-rest encryption is not relied on.
+
+- **Format: age**, with an X25519 recipient. It streams in 64 KiB authenticated chunks, so it fits the crate's streaming uploads and downloads and multipart, and a truncated or altered object fails to decrypt rather than replaying wrong. Encryption comes after compression, since ciphertext doesn't compress.
+- **Encrypted objects carry `.age` after the compression suffix** (`<segment>.zst.age`), so the reader tells them from barman-cloud's and CNPG's unencrypted objects, which it still reads. Compatibility already runs one way, so nothing else has to read ours.
+- **Keys are Canopy's, one X25519 identity per group**, matching kopia's repository, which is also per group. The archiving device is handed only the recipient (the public half) with its destination: it can encrypt and never decrypt, so a compromised host can't read the archive back, its own or another machine's, which is stronger than kopia's shared repository password. The identity goes only to a restore, with the archive Canopy names under the restore window, and to Canopy's own readers.
+- **Rotation without re-encryption.** Canopy can issue a new recipient at any time; every object records the id of the key it was encrypted to in its metadata, and a restore is handed every identity the archive still needs. An identity retires once no retained object names it, which Canopy knows from its pruning.
+- **The checksum becomes keyed.** The crate stores the SHA-256 of an object's uncompressed content in its metadata, to tell a repeat archive of the same segment from a conflict. Beside ciphertext, a plain hash would let anyone with bucket access confirm a guessed segment, so it becomes an HMAC-SHA256 under a per-group checksum key Canopy hands down with the recipient. The archiving device can't decrypt to recompute it, so an object of ours without it is treated as a conflict, not downloaded.
+- **Nothing archives in the clear.** The crate's writer requires a recipient, so bestool never writes an unencrypted segment, and V4 doesn't archive real WAL until the recipient comes from Canopy.
+
 ### Base backups record where replay starts
 
 Every `postgresql` base backup records where replay from it starts in four kopia snapshot tags, beside the `pg-version` and `pg-cluster` tags the method already writes. Canopy reads them under these names, written into its device backup spec (BAK, "Base backups"):
@@ -199,6 +210,7 @@ Canopy card M7 built these; the shapes are in Canopy's public-server OpenAPI doc
 - **Destination.** `GET /wal-archive-target` returns `storage`, `bucket`, `region` and `prefix` (`barman/<machine id>/`) for the machine's own archive, and 409 while no cluster is named. With `?machine_id=…&system_identifier=…` it names an archive to read for a restore, which may be another machine's in the same group, and needs the restore window open.
 - **Archive credentials.** `POST /wal-archive-credentials` with `{type}`, the base backup type of a named cluster, returns credentials for put, get and multipart upload under `barman/<machine id>/*` and list on that prefix, with no delete. They last up to an hour, and no run is reported for them.
 - **Restore credentials.** `POST /backup-credentials` with purpose `restore` and `archive: {machine_id, system_identifier}` returns credentials that get and list only `barman/<machine id>/<system identifier>/`. kopia's own backup and restore credentials deny `barman/`.
+- **Encryption keys, still to build.** The machine's own destination also carries the group's current recipient with its key id, and the checksum key; the destination for a restore carries the checksum key and every identity the archive still needs, by key id. M7 merged without them, so they are a Canopy card of their own in the breakdown.
 
 ### WAL transport: `archive_command` hands off to the daemon
 

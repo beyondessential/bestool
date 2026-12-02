@@ -4,7 +4,7 @@ base: default
 
 # Barman-style live postgres backups
 
-Continuous WAL archiving, point-in-time restore, exports and replicas, as designed in this card's plan, in dependency order. Entries are created here and moved to their workspace: the Canopy entry to Canopy, the pgro entry to PGRO, the rest stay in bestool. The Canopy and pgro cards each break themselves down.
+Continuous WAL archiving, point-in-time restore, exports and replicas, as designed in this card's plan, in dependency order. Entries are created here and moved to their workspace: the Canopy entries to Canopy, the pgro entry to PGRO, the rest stay in bestool. The Canopy and pgro cards each break themselves down.
 
 ## Barman-layout WAL archive crate · S4
 
@@ -27,19 +27,41 @@ What bestool proposes that Canopy take on:
 
 The bestool archiving and restore cards depend on the enabling, state, destinations and credentials parts.
 
+## Encrypt WAL archive objects
+
+The WAL archive crate encrypts what it writes and decrypts what it reads, as the plan's encryption decision sets out. It follows S4, which merged without encryption.
+
+- Writing compresses, then encrypts in the age format to an X25519 recipient the caller passes in, and stores the object as `<name>.<compression>.age` with the recipient's key id in its metadata; the writer requires a recipient, so nothing is written in the clear
+- Reading takes a set of identities by key id and decrypts `.age` objects with the one the object names, and reads barman-cloud's and CNPG's unencrypted objects as before
+- The uncompressed checksum in metadata becomes an HMAC-SHA256 under a checksum key the caller passes in; the repeat-or-conflict check compares that, and treats an `.age` object without it as a conflict rather than downloading it, since the archiving side can't decrypt
+- Listing, gap finding and reachability recognise the `.age` suffix
+- Interop and end-to-end tests cover encrypted round trips, a wrong or missing identity, a truncated object, and mixed archives of encrypted and unencrypted objects
+
+## Canopy keys for encrypted WAL archives
+
+Canopy's side of WAL archive encryption, following M7, which merged without it. The design is in the plan on bestool card L4.
+
+- Generate one X25519 identity and one checksum key per group, kept as secrets the way the kopia repository password is
+- `GET /wal-archive-target` for a machine's own archive returns the current recipient with its key id and the checksum key, and never an identity
+- The same endpoint for a restore, under the restore window, returns the checksum key and every identity the archive still needs, by key id
+- Rotation issues a new identity without re-encrypting; an old identity retires once pruning leaves no retained object naming it
+- Canopy's own reading of archives, for inspection and corruption checks, passes the identities to the shared library
+- The public API stays semver-compatible, with the client regenerated
+
 ## Continuous WAL archiving for postgresql backups · V4
 
 Hosts running the `postgresql` method archive every WAL segment to the destination Canopy hands down, under the cluster's postgres system identifier, once Canopy names the cluster to archive. The device API it meets is in the plan, as Canopy card M7 built it.
 
 - bestool sets `archive_mode` once and flags a pending postgres restart rather than restarting it; enabling and disabling archiving after that is a reload, with `archive_command` succeeding without uploading while disabled
 - `archive_timeout` comes from the backup definition, with a five-minute default
+- The daemon encrypts every segment to the recipient Canopy hands down with the destination, and archives nothing until it has one
 - `archive_command` hands each segment to the alertd daemon over its loopback HTTP API, with no fallback: an unreachable daemon fails the command, and below a free-space floor on the WAL volume the command succeeds without uploading and alertd alerts; a segment counts as archived only once it is offsite
 - Each base backup carries the kopia snapshot tags `pg-system-identifier`, `pg-timeline`, `pg-wal-start` and `pg-wal-segment-size`, which is what a restore and Canopy start from when they ask the archive how far it replays unbroken; Canopy shows nothing as recoverable until they are written
 - alertd's status push reports every cluster in `wal_archives`, with its effective state (`not-ready` with a reason, `ready`, `waiting-restart` or `archiving`), base backup type, major version, segment size, and while waiting or archiving its timeline, written WAL position, the segment being written and the last segment archived
 - alertd alerts on archive failures from `pg_stat_archiver`
 - Linux and Windows alike: on Windows the commands are quoted for `cmd.exe`, the postgres service account is given what it needs to run them, and the VSS end-to-end CI job covers archiving
 
-It depends on the WAL archive crate, and on Canopy's enabling, destinations and credentials.
+It depends on the WAL archive crate and its encryption, and on Canopy's enabling, destinations, credentials and encryption keys.
 
 ## Point-in-time restore from the WAL archive
 
@@ -50,7 +72,7 @@ It depends on the WAL archive crate, and on Canopy's enabling, destinations and 
 - A restore onto the same host as a running original, such as a restore test, has archiving switched off
 - Covers in-place VSS restores on Windows as well as the Linux backends
 
-It depends on the WAL archive crate, and on Canopy issuing restore access to the archive.
+It depends on the WAL archive crate and its encryption, and on Canopy issuing restore access and the archive's identities.
 
 ## pgro support for continuous postgres WAL archives
 
@@ -58,7 +80,7 @@ pgro's side of continuous WAL archiving for machines backed up with bestool's `p
 
 What bestool proposes that pgro take on:
 
-- **Point-in-time restores.** Restore a kopia base backup and replay WAL from the archive to a chosen time or to its end, fetching segments with the WAL archive crate from bestool. The parts below build on this.
+- **Point-in-time restores.** Restore a kopia base backup and replay WAL from the archive to a chosen time or to its end, fetching and decrypting segments with the WAL archive crate from bestool, with the identities Canopy hands a restore. The parts below build on this.
 - **Exports to a dump.** Pick up an export request from Canopy, restore into a PVC as for a physical restore, replaying to the requested time when there is one, run a throwaway postgres from the official `postgres:<major>` image with archiving and replication settings stripped, dump the globals as SQL plus a custom-format dump of every database, upload, and tear down. (This can be broken out.)
 - **Continuous replicas.** For chosen machines, restore the latest base backup and run postgres as a hot replica that follows the archive. The replica verifies the archive continuously with Canopy alerting when it falls behind, and an export as of now dumps from it with replay paused. It's rebuilt from the next base backup after an archive gap, a major upgrade or a restore of the source to an earlier point, and follows promotions as long as timeline history files are archived. Unclear yet how that works with dbt workloads etc for analytics.
 
