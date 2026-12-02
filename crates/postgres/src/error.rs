@@ -104,9 +104,12 @@ impl PgDatabaseError {
 	}
 
 	fn render(&self, f: &mut fmt::Formatter<'_>, renderer: &Renderer) -> fmt::Result {
+		// The renderer normalises the title and the snippet it lays out, but not a level's name,
+		// and the severity falls back to the server's own text when it does not parse.
+		let severity = normalize_untrusted_str(&self.severity);
 		let mut group = Group::with_title(
 			Level::ERROR
-				.with_name(self.severity.as_str())
+				.with_name(severity.as_str())
 				.primary_title(self.message.as_str()),
 		);
 		if let Some(query) = &self.query {
@@ -408,6 +411,7 @@ mod tests {
 		error.constraint = Some("c\u{1b}[7m".to_string());
 		error.file = Some("parse\u{1b}.c".to_string());
 		error.routine = Some("r\u{1b}x".to_string());
+		error.severity = "Err\u{1b}[2Kor".to_string();
 
 		let plain = error.to_string();
 		assert!(
