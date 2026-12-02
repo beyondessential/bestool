@@ -13,23 +13,51 @@
 
 use std::{
 	collections::{HashMap, HashSet, VecDeque},
-	io::Write,
+	io::{self, Write},
 	path::{Path, PathBuf},
 	sync::Arc,
 };
 
 use jiff::Timestamp;
-use miette::{IntoDiagnostic as _, Result};
+use snafu::{ResultExt as _, Snafu};
 use tracing::debug;
 use uuid::Uuid;
 
 use super::{
 	compact::{self, CompactionReport},
-	paths,
-	read::{Held, Range, Reader, Stored},
+	legacy, lock, paths,
+	read::{self, Held, Range, Reader, Stored},
 	record::{RecordKind, frame},
 	verify::{self, VerifyReport},
 };
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("parsing `{text}` as a time"))]
+	ParseTime { text: String, source: jiff::Error },
+	/// The output went away partway through, which ends an export quietly.
+	///
+	/// Carried as its own variant rather than recognised from the wording of an
+	/// error, so an unrelated failure that happens to mention a broken pipe is
+	/// still reported.
+	#[snafu(display("the export output closed"))]
+	OutputClosed,
+	#[snafu(display("writing the export"))]
+	WriteExport { source: io::Error },
+	#[snafu(transparent)]
+	Compact { source: compact::Error },
+	#[snafu(transparent)]
+	Legacy { source: legacy::Error },
+	#[snafu(transparent)]
+	Lock { source: lock::Error },
+	#[snafu(transparent)]
+	Paths { source: paths::Error },
+	#[snafu(transparent)]
+	Read { source: read::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// How much of a limit is allocated up front. The limit comes from the command
 /// line, so it is a request rather than a size; the window grows into it as
@@ -78,22 +106,21 @@ fn parse_time(text: &str) -> Result<Timestamp> {
 
 	jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", text)
 		.or_else(|_| jiff::civil::DateTime::strptime("%Y-%m-%d", text))
-		.into_diagnostic()?
-		.to_zoned(jiff::tz::TimeZone::system())
-		.into_diagnostic()
+		.and_then(|datetime| datetime.to_zoned(jiff::tz::TimeZone::system()))
 		.map(|zoned| zoned.timestamp())
+		.context(ParseTimeSnafu { text })
 }
 
 fn resolve(path: Option<PathBuf>) -> Result<PathBuf> {
 	match path {
 		Some(path) => Ok(path),
-		None => super::default_path(),
+		None => Ok(super::default_path()?),
 	}
 }
 
 /// Verify every session's chain across a directory.
 pub fn verify_directory(dir: &Path) -> Result<VerifyReport> {
-	verify::verify(dir)
+	Ok(verify::verify(dir)?)
 }
 
 /// The current chain head of every session, which is what an off-box witness
@@ -108,7 +135,7 @@ pub fn chain_heads(dir: &Path) -> Result<Vec<(Uuid, String)>> {
 
 /// Run compaction and retention once.
 pub fn compact_directory(dir: &Path) -> Result<CompactionReport> {
-	compact::run(dir)
+	Ok(compact::run(dir)?)
 }
 
 /// Write records to a stream in the shape and framing they have in the store.
@@ -218,19 +245,10 @@ fn leading_contexts(window: &VecDeque<(Stored, Option<Arc<Held>>)>) -> Vec<Strin
 	found.into_iter().map(|held| held.json.clone()).collect()
 }
 
-/// The output went away partway through, which ends an export quietly.
-///
-/// Carried as its own error rather than recognised from the wording of one, so
-/// an unrelated failure that happens to mention a broken pipe is still reported.
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
-#[error("the export output closed")]
-pub struct OutputClosed;
-
-fn written(outcome: std::io::Result<()>) -> Result<()> {
+fn written(outcome: io::Result<()>) -> Result<()> {
 	match outcome {
-		Ok(()) => Ok(()),
-		Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Err(OutputClosed.into()),
-		Err(err) => Err(err).into_diagnostic(),
+		Err(err) if err.kind() == io::ErrorKind::BrokenPipe => OutputClosedSnafu.fail(),
+		outcome => outcome.context(WriteExportSnafu),
 	}
 }
 
@@ -274,8 +292,8 @@ pub fn import_if_legacy(dir: &Path) -> Result<()> {
 }
 
 /// Whether an error is a closed output, which ends an export quietly.
-pub fn is_broken_pipe(err: &miette::Report) -> bool {
-	err.downcast_ref::<OutputClosed>().is_some()
+pub fn is_broken_pipe(err: &Error) -> bool {
+	matches!(err, Error::OutputClosed)
 }
 
 #[cfg(test)]
@@ -581,7 +599,10 @@ mod tests {
 		assert!(parse_time("2026-09-08").is_ok());
 		assert!(parse_time("2026-09-08 03:14:15").is_ok());
 		assert!(parse_time("2026-09-08T03:14:15Z").is_ok());
-		assert!(parse_time("not a time").is_err());
+		assert!(matches!(
+			parse_time("not a time"),
+			Err(Error::ParseTime { text, .. }) if text == "not a time"
+		));
 	}
 
 	#[test]
@@ -648,10 +669,12 @@ mod tests {
 		assert!(is_broken_pipe(&closed.unwrap_err()));
 
 		let unrelated: Result<()> = written(Err(std::io::Error::other("Broken pipe")));
+		let unrelated = unrelated.unwrap_err();
 		assert!(
-			!is_broken_pipe(&unrelated.unwrap_err()),
+			!is_broken_pipe(&unrelated),
 			"the kind decides, not the wording"
 		);
+		assert!(matches!(unrelated, Error::WriteExport { .. }));
 	}
 
 	#[test]
