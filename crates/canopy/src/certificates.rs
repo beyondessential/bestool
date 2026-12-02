@@ -22,19 +22,21 @@
 
 use std::{
 	collections::BTreeMap,
+	io,
 	path::{Path, PathBuf},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
+use bes_errors::one_line;
 use rcgen::{CertificateParams, CertificateSigningRequest, DistinguishedName};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use snafu::{ResultExt as _, Snafu, ensure};
 use tracing::debug;
 
 use crate::{
 	machine_store::{
-		decrypt_bytes, encrypt_bytes, machine_passphrase, remove_if_present, write_atomic,
+		self, decrypt_bytes, encrypt_bytes, machine_passphrase, remove_if_present, write_atomic,
 		write_atomic_private,
 	},
 	names::RefusalKind,
@@ -47,6 +49,70 @@ use crate::{
 pub use rcgen::KeyPair;
 
 const VERSION: &str = "certificate-keys-1";
+
+/// Why a certificate key, chain, or the state kept beside them could not be
+/// made, read or written.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("parsing the stored key for {name}"))]
+	ParseStoredKey { name: String, source: rcgen::Error },
+	#[snafu(display("generating a P-256 key pair"))]
+	GenerateKey { source: rcgen::Error },
+	#[snafu(display("building signing request parameters for {name}"))]
+	SigningRequestParams { name: String, source: rcgen::Error },
+	#[snafu(display("signing the request for {name}"))]
+	SignRequest { name: String, source: rcgen::Error },
+	#[snafu(display("reading {}", path.display()))]
+	Read { path: PathBuf, source: io::Error },
+	#[snafu(display("creating {}", path.display()))]
+	CreateDir { path: PathBuf, source: io::Error },
+	#[snafu(display("deriving the machine passphrase"))]
+	MachinePassphrase { source: machine_store::Error },
+	#[snafu(display(
+		"decrypting the certificate key store (was this disk cloned from another machine?)"
+	))]
+	DecryptKeyStore { source: machine_store::Error },
+	#[snafu(display("parsing the certificate key store"))]
+	ParseKeyStore { source: serde_json::Error },
+	#[snafu(display("serialising the certificate key store"))]
+	SerialiseKeyStore { source: serde_json::Error },
+	#[snafu(display("encrypting the certificate key store"))]
+	EncryptKeyStore { source: machine_store::Error },
+	#[snafu(display("storing the certificate key store"))]
+	StoreKeyStore { source: machine_store::Error },
+	#[snafu(display("parsing {}", path.display()))]
+	ParseRefusals {
+		path: PathBuf,
+		source: serde_json::Error,
+	},
+	#[snafu(display("serialising the kept refusals"))]
+	SerialiseRefusals { source: serde_json::Error },
+	#[snafu(display("storing the kept refusals"))]
+	StoreRefusals { source: machine_store::Error },
+	#[snafu(display("clearing the kept refusals"))]
+	ClearRefusals { source: machine_store::Error },
+	#[snafu(display("serialising the requested names"))]
+	SerialiseRequests { source: serde_json::Error },
+	#[snafu(display("storing the requested names"))]
+	StoreRequests { source: machine_store::Error },
+	#[snafu(display("clearing the requested names"))]
+	ClearRequests { source: machine_store::Error },
+	#[snafu(display("listing {}", path.display()))]
+	ListChains { path: PathBuf, source: io::Error },
+	#[snafu(display("storing the chain for {name}"))]
+	StoreChain {
+		name: String,
+		source: machine_store::Error,
+	},
+	#[snafu(display("forgetting the chain for {name}"))]
+	ForgetChain {
+		name: String,
+		source: machine_store::Error,
+	},
+	#[snafu(display("{name:?} is not a name a certificate can cover"))]
+	ImplausibleName { name: String },
+}
 
 /// Every name's private key, as held on this host.
 ///
@@ -86,12 +152,10 @@ impl KeyStore {
 	}
 
 	/// The key held for `name`, parsed.
-	pub fn key(&self, name: &str) -> Option<Result<KeyPair>> {
-		self.keys.get(name).map(|pem| {
-			KeyPair::from_pem(pem)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("parsing the stored key for {name}"))
-		})
+	pub fn key(&self, name: &str) -> Option<Result<KeyPair, Error>> {
+		self.keys
+			.get(name)
+			.map(|pem| KeyPair::from_pem(pem).context(ParseStoredKeySnafu { name }))
 	}
 
 	/// The key held for `name` as PEM, for handing to a consumer that wants it
@@ -122,10 +186,8 @@ impl KeyStore {
 /// authority behind canopy issues against.
 ///
 /// spec: TLS#keys
-pub fn generate_key() -> Result<KeyPair> {
-	KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
-		.into_diagnostic()
-		.wrap_err("generating a P-256 key pair")
+pub fn generate_key() -> Result<KeyPair, Error> {
+	KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).context(GenerateKeySnafu)
 }
 
 /// Hex SHA-256 of a key's subject public key info.
@@ -146,20 +208,18 @@ pub fn key_fingerprint(key: &KeyPair) -> String {
 /// would be a second place for the name to disagree with itself.
 ///
 /// spec: TLS#keys
-pub fn signing_request(name: &str, key: &KeyPair) -> Result<String> {
+pub fn signing_request(name: &str, key: &KeyPair) -> Result<String, Error> {
 	Ok(STANDARD.encode(csr_der(name, key)?))
 }
 
-fn csr_der(name: &str, key: &KeyPair) -> Result<Vec<u8>> {
+fn csr_der(name: &str, key: &KeyPair) -> Result<Vec<u8>, Error> {
 	let mut params = CertificateParams::new(vec![name.to_owned()])
-		.into_diagnostic()
-		.wrap_err_with(|| format!("building signing request parameters for {name}"))?;
+		.context(SigningRequestParamsSnafu { name })?;
 	params.distinguished_name = DistinguishedName::new();
 
 	let csr: CertificateSigningRequest = params
 		.serialize_request(key)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("signing the request for {name}"))?;
+		.context(SignRequestSnafu { name })?;
 	Ok(csr.der().to_vec())
 }
 
@@ -184,7 +244,7 @@ pub fn chains_dir(dir: &Path) -> PathBuf {
 ///
 /// A host that has never asked for a certificate has no store, which is not an
 /// error: it is the state every host starts in.
-pub async fn load_keys(dir: &Path) -> Result<KeyStore> {
+pub async fn load_keys(dir: &Path) -> Result<KeyStore, Error> {
 	let path = key_store_file(dir);
 	if !path.exists() {
 		return Ok(KeyStore::default());
@@ -198,30 +258,26 @@ pub async fn load_keys(dir: &Path) -> Result<KeyStore> {
 
 	let bytes = tokio::fs::read(&path)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("reading {}", path.display()))?;
-	let plaintext = decrypt_bytes(&bytes, machine_passphrase()?).wrap_err(
-		"decrypting the certificate key store (was this disk cloned from another machine?)",
-	)?;
-	serde_json::from_slice(&plaintext)
-		.into_diagnostic()
-		.wrap_err("parsing the certificate key store")
+		.context(ReadSnafu { path: &path })?;
+	let passphrase = machine_passphrase().context(MachinePassphraseSnafu)?;
+	let plaintext = decrypt_bytes(&bytes, passphrase).context(DecryptKeyStoreSnafu)?;
+	serde_json::from_slice(&plaintext).context(ParseKeyStoreSnafu)
 }
 
 /// Write the key store to `dir`.
-pub async fn store_keys(dir: &Path, keys: &KeyStore) -> Result<()> {
+pub async fn store_keys(dir: &Path, keys: &KeyStore) -> Result<(), Error> {
 	tokio::fs::create_dir_all(dir)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", dir.display()))?;
-	let plaintext = serde_json::to_vec(keys)
-		.into_diagnostic()
-		.wrap_err("serialising the certificate key store")?;
-	let ciphertext = encrypt_bytes(&plaintext, machine_passphrase()?)?;
+		.context(CreateDirSnafu { path: dir })?;
+	let plaintext = serde_json::to_vec(keys).context(SerialiseKeyStoreSnafu)?;
+	let passphrase = machine_passphrase().context(MachinePassphraseSnafu)?;
+	let ciphertext = encrypt_bytes(&plaintext, passphrase).context(EncryptKeyStoreSnafu)?;
 	// Owner only, and not carrying the config directory's group: the collected
 	// chains beside it are read by an unprivileged `bestool tamanu doctor`, but
 	// the keys they cover are the root daemon's alone.
-	write_atomic_private(&key_store_file(dir), &ciphertext).await
+	write_atomic_private(&key_store_file(dir), &ciphertext)
+		.await
+		.context(StoreKeyStoreSnafu)
 }
 
 fn refusals_file(dir: &Path) -> PathBuf {
@@ -249,20 +305,14 @@ pub struct StoredRefusal {
 /// A file that is there and cannot be read or parsed is an error rather than
 /// none, so a reader grading names by it can tell an empty record from one it
 /// could not see.
-pub async fn read_refusals(dir: &Path) -> Result<BTreeMap<String, StoredRefusal>> {
+pub async fn read_refusals(dir: &Path) -> Result<BTreeMap<String, StoredRefusal>, Error> {
 	let path = refusals_file(dir);
 	let bytes = match tokio::fs::read(&path).await {
 		Ok(bytes) => bytes,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-		Err(err) => {
-			return Err(err)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("reading {}", path.display()));
-		}
+		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+		Err(err) => return Err(err).context(ReadSnafu { path }),
 	};
-	serde_json::from_slice(&bytes)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("parsing {}", path.display()))
+	serde_json::from_slice(&bytes).context(ParseRefusalsSnafu { path })
 }
 
 /// [`read_refusals`], reading a file that cannot be read as none.
@@ -272,26 +322,26 @@ pub async fn read_refusals(dir: &Path) -> Result<BTreeMap<String, StoredRefusal>
 /// collect.
 pub async fn load_refusals(dir: &Path) -> BTreeMap<String, StoredRefusal> {
 	read_refusals(dir).await.unwrap_or_else(|err| {
-		debug!(%err, "could not read the kept refusals");
+		debug!(err = %one_line(&err), "could not read the kept refusals");
 		BTreeMap::new()
 	})
 }
 
 /// Write the refusals to keep, dropping the file where there are none.
-pub async fn store_refusals(dir: &Path, refusals: &BTreeMap<String, StoredRefusal>) -> Result<()> {
+pub async fn store_refusals(
+	dir: &Path,
+	refusals: &BTreeMap<String, StoredRefusal>,
+) -> Result<(), Error> {
 	let path = refusals_file(dir);
 	if refusals.is_empty() {
-		remove_if_present(&path).await?;
+		remove_if_present(&path).await.context(ClearRefusalsSnafu)?;
 		return Ok(());
 	}
 	tokio::fs::create_dir_all(dir)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", dir.display()))?;
-	let body = serde_json::to_vec_pretty(refusals)
-		.into_diagnostic()
-		.wrap_err("serialising the kept refusals")?;
-	write_atomic(&path, &body).await
+		.context(CreateDirSnafu { path: dir })?;
+	let body = serde_json::to_vec_pretty(refusals).context(SerialiseRefusalsSnafu)?;
+	write_atomic(&path, &body).await.context(StoreRefusalsSnafu)
 }
 
 fn requests_file(dir: &Path) -> PathBuf {
@@ -324,20 +374,17 @@ pub async fn load_requests(dir: &Path) -> BTreeMap<String, String> {
 
 /// Write the DNS names a command asked for, dropping the file where there are
 /// none.
-pub async fn store_requests(dir: &Path, requests: &BTreeMap<String, String>) -> Result<()> {
+pub async fn store_requests(dir: &Path, requests: &BTreeMap<String, String>) -> Result<(), Error> {
 	let path = requests_file(dir);
 	if requests.is_empty() {
-		remove_if_present(&path).await?;
+		remove_if_present(&path).await.context(ClearRequestsSnafu)?;
 		return Ok(());
 	}
 	tokio::fs::create_dir_all(dir)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", dir.display()))?;
-	let body = serde_json::to_vec_pretty(requests)
-		.into_diagnostic()
-		.wrap_err("serialising the requested names")?;
-	write_atomic(&path, &body).await
+		.context(CreateDirSnafu { path: dir })?;
+	let body = serde_json::to_vec_pretty(requests).context(SerialiseRequestsSnafu)?;
+	write_atomic(&path, &body).await.context(StoreRequestsSnafu)
 }
 
 /// The file a name's collected chain is kept in.
@@ -386,20 +433,20 @@ fn chain_file_stem(name: &str) -> String {
 ///
 /// A file that can't be read is skipped rather than failing the lot: one
 /// unreadable chain must not hide the others from a check that grades them.
-pub async fn load_chains(dir: &Path) -> Result<BTreeMap<String, String>> {
+pub async fn load_chains(dir: &Path) -> Result<BTreeMap<String, String>, Error> {
 	let names_path = chains_dir(dir);
 	let mut out = BTreeMap::new();
 	let mut entries = match tokio::fs::read_dir(&names_path).await {
 		Ok(entries) => entries,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(out),
-		Err(err) => {
-			return Err(err)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("reading {}", names_path.display()));
-		}
+		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(out),
+		Err(err) => return Err(err).context(ReadSnafu { path: names_path }),
 	};
 
-	while let Some(entry) = entries.next_entry().await.into_diagnostic()? {
+	while let Some(entry) = entries
+		.next_entry()
+		.await
+		.context(ListChainsSnafu { path: &names_path })?
+	{
 		let path = entry.path();
 		if path.extension().is_none_or(|ext| ext != "pem") {
 			continue;
@@ -418,24 +465,21 @@ pub async fn load_chains(dir: &Path) -> Result<BTreeMap<String, String>> {
 }
 
 /// Read one name's collected chain, or `None` where none has been.
-pub async fn load_chain(dir: &Path, name: &str) -> Result<Option<String>> {
+pub async fn load_chain(dir: &Path, name: &str) -> Result<Option<String>, Error> {
 	let path = chain_file(dir, name);
 	match tokio::fs::read_to_string(&path).await {
 		Ok(body) => Ok(parse_chain_file(&body).map(|(_, chain)| chain)),
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-		Err(err) => Err(err)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("reading {}", path.display())),
+		Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+		Err(err) => Err(err).context(ReadSnafu { path }),
 	}
 }
 
 /// Write a collected chain for `name`.
-pub async fn store_chain(dir: &Path, name: &str, chain: &str) -> Result<()> {
+pub async fn store_chain(dir: &Path, name: &str, chain: &str) -> Result<(), Error> {
 	let chains = chains_dir(dir);
 	tokio::fs::create_dir_all(&chains)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", chains.display()))?;
+		.context(CreateDirSnafu { path: &chains })?;
 	// The chains sit one level below the config directory, so the group has to
 	// be carried down to them: a file inherits the group of the directory it is
 	// in, and without this that is whatever group created this one.
@@ -443,12 +487,16 @@ pub async fn store_chain(dir: &Path, name: &str, chain: &str) -> Result<()> {
 	crate::machine_store::inherit_parent_group(&chains).await;
 
 	let body = format!("{NAME_HEADER}{name}\n{chain}");
-	write_atomic(&chain_file(dir, name), body.as_bytes()).await
+	write_atomic(&chain_file(dir, name), body.as_bytes())
+		.await
+		.context(StoreChainSnafu { name })
 }
 
 /// Drop the chain held for `name`, reporting whether there was one.
-pub async fn forget_chain(dir: &Path, name: &str) -> Result<bool> {
-	remove_if_present(&chain_file(dir, name)).await
+pub async fn forget_chain(dir: &Path, name: &str) -> Result<bool, Error> {
+	remove_if_present(&chain_file(dir, name))
+		.await
+		.context(ForgetChainSnafu { name })
 }
 
 /// The name a chain covers, recorded in the file so reading the directory does
@@ -517,20 +565,22 @@ pub fn parse_not_after(not_after: &str) -> Option<jiff::Timestamp> {
 ///
 /// The names this side acts on come from Caddy's configuration and from a
 /// handshake's server name indication; neither is checked before it gets here.
-pub fn plausible_name(name: &str) -> Result<()> {
+pub fn plausible_name(name: &str) -> Result<(), Error> {
 	let trimmed = name.trim_end_matches('.');
-	if trimmed.is_empty() || trimmed.len() > 253 {
-		return Err(miette!("{name:?} is not a name a certificate can cover"));
-	}
-	if !trimmed.split('.').all(|label| {
-		!label.is_empty()
-			&& label.len() <= 63
-			&& label
-				.chars()
-				.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '*')
-	}) {
-		return Err(miette!("{name:?} is not a name a certificate can cover"));
-	}
+	ensure!(
+		!trimmed.is_empty() && trimmed.len() <= 253,
+		ImplausibleNameSnafu { name }
+	);
+	ensure!(
+		trimmed.split('.').all(|label| {
+			!label.is_empty()
+				&& label.len() <= 63
+				&& label
+					.chars()
+					.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '*')
+		}),
+		ImplausibleNameSnafu { name }
+	);
 	Ok(())
 }
 
@@ -584,7 +634,8 @@ mod tests {
 			.await
 			.unwrap();
 		assert!(load_refusals(dir.path()).await.is_empty());
-		assert!(read_refusals(dir.path()).await.is_err());
+		let err = read_refusals(dir.path()).await.unwrap_err();
+		assert!(matches!(err, Error::ParseRefusals { .. }), "{err:?}");
 	}
 
 	#[test]
@@ -830,9 +881,16 @@ mod tests {
 	fn an_implausible_name_is_refused_before_it_is_asked_about() {
 		assert!(plausible_name("app.example.com").is_ok());
 		assert!(plausible_name("*.example.com").is_ok());
-		assert!(plausible_name("").is_err());
-		assert!(plausible_name("a..b").is_err());
-		assert!(plausible_name("a/b.example.com").is_err());
-		assert!(plausible_name(&"a".repeat(300)).is_err());
+		for name in ["", "a..b", "a/b.example.com", &"a".repeat(300)] {
+			let err = plausible_name(name).unwrap_err();
+			assert!(
+				matches!(&err, Error::ImplausibleName { name: refused } if refused == name),
+				"{err:?}"
+			);
+		}
+		assert_eq!(
+			plausible_name("a..b").unwrap_err().to_string(),
+			r#""a..b" is not a name a certificate can cover"#
+		);
 	}
 }
