@@ -205,8 +205,9 @@ Canopy card M7 built these; the shapes are in Canopy's public-server OpenAPI doc
 Postgres's `archive_command` invokes bestool with the segment path, which hands it to the alertd daemon through its loopback HTTP API, which already runs on both platforms; the daemon holds Canopy credentials and uploads it.
 
 - A segment counts as archived only once it is offsite, so postgres retains WAL until then and `pg_stat_archiver` tells the truth; alertd alerts on archive failures.
-- When the daemon is unreachable, the command falls back to uploading the segment itself with per-invocation credentials, so a stopped daemon delays nothing beyond credential cost.
-- The daemon never depends on postgres to start; postgres depends on the daemon only for archiving, which degrades to the fallback rather than blocking.
+- There is no fallback: when the daemon can't be reached, the command fails and postgres keeps the WAL until the daemon is back, so the postgres service account never holds Canopy credentials.
+- To keep the disk from filling, once the volume holding the WAL falls below a free-space floor while the handoff is failing, the command succeeds without uploading and alertd alerts. The command checks the floor itself, so it holds when the daemon is the thing that is down, and Canopy's stalled-archive backstop covers the gap this leaves.
+- The daemon never depends on postgres to start; postgres depends on the daemon only for archiving.
 
 ### `archive_timeout`: per definition, defaulting to five minutes
 
@@ -222,7 +223,7 @@ The design carries over to Windows unchanged. The barman tools themselves don't:
 - **Base backups** are the existing VSS method: a crash-consistent shadow copy uploaded by kopia, with no `backup_label`, so the snapshot-recovery premise above is verified on VSS as well as btrfs and thin-LVM. On the EDB layout the snapshot carries the server's binaries too.
 - **Restore** is the existing in-place VSS restore, plus `recovery.signal` and a `restore_command` that fetches WAL through bestool.
 - **Commands run through `cmd.exe`.** `archive_command` and `restore_command` quote the bestool path (often under `Program Files`) and `%p` the `cmd.exe` way, and bestool writes them rather than leaving the quoting to whoever configures the host.
-- **The postgres service account** (NETWORK SERVICE on many EDB installs) runs the commands, so it needs to execute bestool and reach the daemon on loopback. For the direct-upload fallback it also needs read access to the Canopy credentials, granted by an ACL rather than a Unix file mode.
+- **The postgres service account** (NETWORK SERVICE on many EDB installs) runs the commands, so it needs to execute bestool and reach the daemon on loopback, and nothing more.
 - **Testing:** archiving and PITR join the existing VSS end-to-end CI job on a real Windows host.
 
 ### Exporting a backup as a dump, Canopy-side through pgro
