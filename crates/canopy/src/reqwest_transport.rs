@@ -14,14 +14,12 @@ use hickory_resolver::{
 	config::{ConnectionConfig, NameServerConfig, ResolverConfig},
 	net::runtime::TokioRuntimeProvider,
 };
-use miette::{IntoDiagnostic, Result, WrapErr, bail};
 use rcgen::{CertificateParams, DistinguishedName, DnType, KeyPair};
 use reqwest::Url;
+use snafu::{ResultExt as _, Snafu, ensure};
 use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::sync::RwLock;
 use tracing::debug;
-
-use bes_canopy_api::Error;
 
 use crate::{CanopyRequest, CanopyResponse, CanopyTransport, Redacted, names::problem_slug_of};
 
@@ -74,6 +72,45 @@ const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 /// long enough that a burst of client constructions in one process shares a
 /// single discovery instead of each paying the probe cost.
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Why the canopy transport could not build a client or make a raw request.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("parsing device key PEM"))]
+	ParseDeviceKey { source: rcgen::Error },
+	#[snafu(display("building certificate params"))]
+	CertificateParams { source: rcgen::Error },
+	#[snafu(display("self-signing certificate"))]
+	SelfSign { source: rcgen::Error },
+	#[snafu(display("building reqwest TLS identity"))]
+	BuildIdentity { source: reqwest::Error },
+	#[snafu(display("building canopy HTTP client"))]
+	BuildClient { source: reqwest::Error },
+	#[snafu(display("parsing the offered download URL"))]
+	ParseOfferedUrl { source: url::ParseError },
+	#[snafu(display("the offered download URL {url} does not name canopy"))]
+	OfferOffCanopy { url: Url },
+	#[snafu(display("the offered download URL {url} carries an authority in its path"))]
+	AuthorityInPath { url: Url },
+	#[snafu(display("reading canopy's refusal"))]
+	ReadRefusal { source: reqwest::Error },
+	#[snafu(display("building tailscale GET URL"))]
+	TailscaleGetUrl { source: url::ParseError },
+	#[snafu(display("building mTLS GET URL"))]
+	MtlsGetUrl { source: url::ParseError },
+	#[snafu(display("GET {url} via canopy"))]
+	Get { url: Url, source: reqwest::Error },
+	#[snafu(display("canopy GET {url} was redirected, not answered"))]
+	Redirected { url: Url },
+	#[snafu(display("canopy GET {url} was answered from {answered_from}"))]
+	AnsweredElsewhere { url: Url, answered_from: Box<Url> },
+	#[snafu(display("resolving the canopy endpoint for {path}"))]
+	Endpoint {
+		path: String,
+		source: bes_canopy_api::Error,
+	},
+}
 
 /// Factory producing the base [`reqwest::ClientBuilder`] for canopy's clients.
 ///
@@ -195,7 +232,7 @@ impl ReqwestTransport {
 		tailscale_url: Option<Url>,
 		device_key_pem: Option<&str>,
 		make_builder: impl Fn() -> reqwest::ClientBuilder + Send + Sync + 'static,
-	) -> Result<Option<Self>> {
+	) -> Result<Option<Self>, Error> {
 		let device_key = device_key_pem.map(|s| Redacted(s.to_owned()));
 		let make_builder: ClientBuilderFactory = Arc::new(make_builder);
 
@@ -248,7 +285,7 @@ impl ReqwestTransport {
 	/// Re-probe tailscale and swap modes if the picture has changed.
 	///
 	/// Intended to be called when the daemon receives a reload signal.
-	pub async fn refresh(&self) -> Result<()> {
+	pub async fn refresh(&self) -> Result<(), Error> {
 		if let Some(http) =
 			probe_optional(self.tailscale_url.as_ref(), &self.make_builder, false).await
 		{
@@ -279,7 +316,7 @@ impl ReqwestTransport {
 	/// No-op in tailscale mode (no cert to rotate). In mTLS mode, atomically
 	/// replaces the live client; in-flight requests continue with the old
 	/// client until they complete.
-	pub async fn renew(&self) -> Result<()> {
+	pub async fn renew(&self) -> Result<(), Error> {
 		let Some(pem) = &self.device_key else {
 			return Ok(());
 		};
@@ -299,7 +336,7 @@ impl ReqwestTransport {
 	/// The flag is whether that path is tailscale, so a caller whose request
 	/// canopy refuses for its tailnet identity knows whether mTLS is left to try.
 	///
-	/// A join failure is reported as [`Error::transport`]: the request never
+	/// A join failure is reported as [`bes_canopy_api::Error::transport`]: the request never
 	/// reaches canopy, which is what that variant means.
 	async fn endpoint_url(
 		&self,
@@ -309,8 +346,11 @@ impl ReqwestTransport {
 		let url = match &*state {
 			State::Tailscale(_) => tailnet(&self.tailscale_url)
 				.join(&format!("/public{path}"))
-				.map_err(Error::transport)?,
-			State::Mtls(_) => self.base_url.join(path).map_err(Error::transport)?,
+				.map_err(bes_canopy_api::Error::transport)?,
+			State::Mtls(_) => self
+				.base_url
+				.join(path)
+				.map_err(bes_canopy_api::Error::transport)?,
 		};
 		Ok((state.http(), url, state.is_tailscale()))
 	}
@@ -322,7 +362,7 @@ impl ReqwestTransport {
 	/// The probe that picks tailscale hits an unauthenticated endpoint, so it
 	/// cannot tell a tailnet node canopy trusts from one it does not; only a
 	/// real call learns that.
-	async fn leave_tailnet(&self) -> Result<bool> {
+	async fn leave_tailnet(&self) -> Result<bool, Error> {
 		let Some(pem) = &self.device_key else {
 			return Ok(false);
 		};
@@ -343,14 +383,18 @@ impl ReqwestTransport {
 	/// Redirects are not followed: a redirect, or an answer from any origin but
 	/// the one addressed, is refused rather than returned.
 	#[cfg(feature = "raw-requests")]
-	pub async fn get(&self, tailscale_path: &str, mtls_path: &str) -> Result<reqwest::Response> {
+	pub async fn get(
+		&self,
+		tailscale_path: &str,
+		mtls_path: &str,
+	) -> Result<reqwest::Response, Error> {
 		self.raw_get(tailscale_path, mtls_path).await
 	}
 
 	/// Download an artifact canopy offers. The device credential rides this
 	/// request, so an offer naming any origin but canopy's is refused, and only
 	/// its path and query are used.
-	pub async fn download_artifact(&self, offered_url: &str) -> Result<reqwest::Response> {
+	pub async fn download_artifact(&self, offered_url: &str) -> Result<reqwest::Response, Error> {
 		let path = self.own_path(offered_url)?;
 		self.raw_get(&format!("/public{path}"), &path).await
 	}
@@ -362,18 +406,15 @@ impl ReqwestTransport {
 	}
 
 	/// The path and query to ask canopy for, from a URL canopy named.
-	fn own_path(&self, offered_url: &str) -> Result<String> {
-		let url = reqwest::Url::parse(offered_url)
-			.into_diagnostic()
-			.wrap_err("parsing the offered download URL")?;
-		if url.origin() != self.base_url.origin() {
-			bail!("the offered download URL {url} does not name canopy");
-		}
+	fn own_path(&self, offered_url: &str) -> Result<String, Error> {
+		let url = reqwest::Url::parse(offered_url).context(ParseOfferedUrlSnafu)?;
+		ensure!(
+			url.origin() == self.base_url.origin(),
+			OfferOffCanopySnafu { url }
+		);
 
 		// A path opening with `//` names another host once joined to the base.
-		if url.path().starts_with("//") {
-			bail!("the offered download URL {url} carries an authority in its path");
-		}
+		ensure!(!url.path().starts_with("//"), AuthorityInPathSnafu { url });
 
 		Ok(match url.query() {
 			Some(query) => format!("{}?{query}", url.path()),
@@ -385,7 +426,11 @@ impl ReqwestTransport {
 	///
 	/// Redirects are not followed: a redirect, or an answer from any origin but
 	/// the one addressed, is refused rather than returned.
-	async fn raw_get(&self, tailscale_path: &str, mtls_path: &str) -> Result<reqwest::Response> {
+	async fn raw_get(
+		&self,
+		tailscale_path: &str,
+		mtls_path: &str,
+	) -> Result<reqwest::Response, Error> {
 		let (response, via_tailnet) = self.raw_get_once(tailscale_path, mtls_path).await?;
 		if !via_tailnet || response.status() != reqwest::StatusCode::FORBIDDEN {
 			return Ok(response);
@@ -394,11 +439,7 @@ impl ReqwestTransport {
 		let status = response.status();
 		let version = response.version();
 		let headers = response.headers().clone();
-		let body = response
-			.bytes()
-			.await
-			.into_diagnostic()
-			.wrap_err("reading canopy's refusal")?;
+		let body = response.bytes().await.context(ReadRefusalSnafu)?;
 		if refuses_tailnet_identity(status, &body) && self.leave_tailnet().await? {
 			return Ok(self.raw_get_once(tailscale_path, mtls_path).await?.0);
 		}
@@ -416,19 +457,14 @@ impl ReqwestTransport {
 		&self,
 		tailscale_path: &str,
 		mtls_path: &str,
-	) -> Result<(reqwest::Response, bool)> {
+	) -> Result<(reqwest::Response, bool), Error> {
 		let (http, url, via_tailnet) = {
 			let state = self.state.read().await;
 			let url = match &*state {
 				State::Tailscale(_) => tailnet(&self.tailscale_url)
 					.join(tailscale_path)
-					.into_diagnostic()
-					.wrap_err("building tailscale GET URL")?,
-				State::Mtls(_) => self
-					.base_url
-					.join(mtls_path)
-					.into_diagnostic()
-					.wrap_err("building mTLS GET URL")?,
+					.context(TailscaleGetUrlSnafu)?,
+				State::Mtls(_) => self.base_url.join(mtls_path).context(MtlsGetUrlSnafu)?,
 			};
 			(state.http(), url, state.is_tailscale())
 		};
@@ -439,16 +475,17 @@ impl ReqwestTransport {
 			.timeout(RAW_GET_TIMEOUT)
 			.send()
 			.await
-			.into_diagnostic()
-			.wrap_err("GET via canopy")?;
+			.context(GetSnafu { url: url.clone() })?;
 
 		// The device credential rides this request, and alertd runs its body as DDL.
-		if response.status().is_redirection() {
-			bail!("canopy GET {url} was redirected, not answered");
-		}
-		if response.url().origin() != url.origin() {
-			bail!("canopy GET {url} was answered from {}", response.url());
-		}
+		ensure!(!response.status().is_redirection(), RedirectedSnafu { url });
+		ensure!(
+			response.url().origin() == url.origin(),
+			AnsweredElsewhereSnafu {
+				url,
+				answered_from: Box::new(response.url().clone()),
+			}
+		);
 
 		Ok((response, via_tailnet))
 	}
@@ -463,8 +500,11 @@ impl ReqwestTransport {
 		&self,
 		method: reqwest::Method,
 		path: &str,
-	) -> Result<reqwest::RequestBuilder> {
-		let (http, url, _) = self.endpoint_url(path).await.into_diagnostic()?;
+	) -> Result<reqwest::RequestBuilder, Error> {
+		let (http, url, _) = self
+			.endpoint_url(path)
+			.await
+			.context(EndpointSnafu { path })?;
 		debug!(%url, %method, "arbitrary canopy request");
 		Ok(http.request(method, url))
 	}
@@ -479,7 +519,7 @@ impl CanopyTransport for ReqwestTransport {
 			&& self
 				.leave_tailnet()
 				.await
-				.map_err(|err| Error::Transport(err.into()))?
+				.map_err(bes_canopy_api::Error::transport)?
 		{
 			return Ok(self.send(&request).await?.0);
 		}
@@ -505,12 +545,15 @@ impl ReqwestTransport {
 			req = req.body(request.body().clone());
 		}
 
-		let response = req.send().await.map_err(Error::transport)?;
+		let response = req.send().await.map_err(bes_canopy_api::Error::transport)?;
 
 		let status = response.status();
 		let version = response.version();
 		let headers = response.headers().clone();
-		let body = response.bytes().await.map_err(Error::transport)?;
+		let body = response
+			.bytes()
+			.await
+			.map_err(bes_canopy_api::Error::transport)?;
 
 		let mut out = http::Response::new(body);
 		*out.status_mut() = status;
@@ -776,14 +819,11 @@ fn tailscale_resolver() -> Resolver<impl ConnectionProvider> {
 /// same identity to canopy.
 ///
 /// [`Identity`]: reqwest::Identity
-pub fn device_identity(device_key_pem: &str) -> Result<reqwest::Identity> {
-	let key_pair = KeyPair::from_pem(device_key_pem)
-		.into_diagnostic()
-		.wrap_err("parsing device key PEM")?;
+pub fn device_identity(device_key_pem: &str) -> Result<reqwest::Identity, Error> {
+	let key_pair = KeyPair::from_pem(device_key_pem).context(ParseDeviceKeySnafu)?;
 
-	let mut params = CertificateParams::new(vec!["device.local".into()])
-		.into_diagnostic()
-		.wrap_err("building certificate params")?;
+	let mut params =
+		CertificateParams::new(vec!["device.local".into()]).context(CertificateParamsSnafu)?;
 	params.distinguished_name = DistinguishedName::new();
 	params
 		.distinguished_name
@@ -793,24 +833,19 @@ pub fn device_identity(device_key_pem: &str) -> Result<reqwest::Identity> {
 	params.not_before = now - TimeDuration::minutes(1);
 	params.not_after = now + TimeDuration::days(CERT_VALIDITY_DAYS);
 
-	let cert = params
-		.self_signed(&key_pair)
-		.into_diagnostic()
-		.wrap_err("self-signing certificate")?;
+	let cert = params.self_signed(&key_pair).context(SelfSignSnafu)?;
 
 	let mut combined = cert.pem();
 	combined.push('\n');
 	combined.push_str(&key_pair.serialize_pem());
 
-	reqwest::Identity::from_pem(combined.as_bytes())
-		.into_diagnostic()
-		.wrap_err("building reqwest TLS identity")
+	reqwest::Identity::from_pem(combined.as_bytes()).context(BuildIdentitySnafu)
 }
 
 pub(crate) fn build_mtls_http(
 	make_builder: &ClientBuilderFactory,
 	device_key_pem: &str,
-) -> Result<reqwest::Client> {
+) -> Result<reqwest::Client, Error> {
 	let identity = device_identity(device_key_pem)?;
 
 	make_builder()
@@ -820,8 +855,7 @@ pub(crate) fn build_mtls_http(
 		.use_rustls_tls()
 		.timeout(Duration::from_secs(30))
 		.build()
-		.into_diagnostic()
-		.wrap_err("building canopy HTTP client")
+		.context(BuildClientSnafu)
 }
 
 /// The tailnet endpoint to try for a device registered against `base_url`.
@@ -905,7 +939,8 @@ mod tests {
 
 	#[test]
 	fn build_mtls_http_fails_on_garbage_key() {
-		assert!(build_mtls_http(&test_factory(), "not a real PEM").is_err());
+		let err = build_mtls_http(&test_factory(), "not a real PEM").unwrap_err();
+		assert!(matches!(err, Error::ParseDeviceKey { .. }), "{err:?}");
 	}
 
 	#[tokio::test]
@@ -981,7 +1016,7 @@ mod tests {
 			.download_artifact("https://evil.example/versions/2.60.0/artifacts/a/download")
 			.await
 			.expect_err("an offer off canopy is not followed");
-		assert!(err.to_string().contains("does not name canopy"), "{err}");
+		assert!(matches!(err, Error::OfferOffCanopy { .. }), "{err:?}");
 	}
 
 	/// Canopy records where an artifact it does not hold rests and hands that
@@ -1013,10 +1048,7 @@ mod tests {
 			.download_artifact(&format!("{DEFAULT_CANOPY_URL}//evil.example/x.sql"))
 			.await
 			.expect_err("an authority smuggled into the path is not followed");
-		assert!(
-			err.to_string().contains("carries an authority in its path"),
-			"{err}"
-		);
+		assert!(matches!(err, Error::AuthorityInPath { .. }), "{err:?}");
 	}
 
 	/// Canopy names its own origin in the offer, but which endpoint holds the
@@ -1094,7 +1126,7 @@ mod tests {
 			.get("/public/x", "/x")
 			.await
 			.expect_err("a redirect is not canopy's answer");
-		assert!(err.to_string().contains("redirected"), "{err}");
+		assert!(matches!(err, Error::Redirected { .. }), "{err:?}");
 	}
 
 	#[cfg(feature = "raw-requests")]
