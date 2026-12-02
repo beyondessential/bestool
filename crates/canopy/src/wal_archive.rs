@@ -59,6 +59,10 @@ pub struct ClusterRecord {
 	pub data_dir: PathBuf,
 	/// The port the cluster answers on, which keys its Postgres application.
 	pub port: u16,
+	/// Whether the daemon has prepared the cluster's settings, so that taking
+	/// it out of archiving means undoing them.
+	#[serde(default)]
+	pub prepared: bool,
 	/// Whether Canopy names the cluster to archive.
 	#[serde(default)]
 	pub named: bool,
@@ -154,6 +158,7 @@ mod tests {
 			system_identifier: "7312345678901234567".into(),
 			data_dir: "/var/lib/postgresql/16/main".into(),
 			port: 5432,
+			prepared: true,
 			named: true,
 			state: Some("archiving".into()),
 			last_archived: Some(Archived {

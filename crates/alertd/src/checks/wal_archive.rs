@@ -257,6 +257,7 @@ mod tests {
 			system_identifier: "7312345678901234567".into(),
 			data_dir: "/nonexistent".into(),
 			port: 5432,
+			prepared: true,
 			named,
 			state: Some("archiving".into()),
 			last_archived: None,

@@ -85,6 +85,7 @@ walkdir = { version = "2.5.0", optional = true }
 zeromq = { version = "0.6.0", default-features = false, features = ["tokio-runtime", "tcp-transport"], optional = true }
 zip = { version = "9.0.5", optional = true, default-features = false, features = ["time"] }
 filetime = { version = "0.2.29", optional = true }
+winnow = { version = "1.0.5", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 # `O_NOFOLLOW`, so the in-place restore's marker cannot be written through a
@@ -238,7 +239,7 @@ canopy-tags = ["__canopy", "tamanu-config", "bestool-tamanu/canopy-registration"
 # Config-driven backups: registers capabilities with canopy, runs pre/method/post
 # per a backups/*.toml def, drives kopia, reports the outcome. The `postgresql`
 # method needs bestool-postgres (CHECKPOINT/verify) but not Tamanu config.
-canopy-backup = ["__canopy", "bestool-tamanu/canopy-registration", "dep:bestool-kopia", "bestool-kopia/canopy", "dep:bestool-postgres", "dep:axum", "dep:dirs", "dep:toml", "dep:notify", "dep:fs4", "dep:windows-service", "dep:usn-journal-rs"]
+canopy-backup = ["__canopy", "bestool-tamanu/canopy-registration", "dep:bestool-kopia", "bestool-kopia/canopy", "dep:bestool-postgres", "dep:axum", "dep:dirs", "dep:toml", "dep:notify", "dep:fs4", "dep:windows-service", "dep:usn-journal-rs", "dep:tokio-postgres", "dep:winnow"]
 # Restoring a backup, including in place from a held capture, which preserves the
 # captured timestamps (filetime) and guards its own marker against symlinks (libc).
 canopy-restore = ["canopy-backup", "dep:filetime", "dep:libc"]

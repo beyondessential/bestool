@@ -229,6 +229,7 @@ async fn run_local_sweep(
 			canopy,
 			enable_heal,
 			pg_pool,
+			&[],
 		)
 		.await
 	});

@@ -331,6 +331,7 @@ impl DoctorTaskInner {
 			ctx.canopy_client.clone(),
 			enable_heal,
 			pg_pool,
+			&[],
 		)
 		.await
 		.whatever_context("running the doctor sweep")?;

@@ -20,6 +20,8 @@ pub mod doctor;
 pub mod http_server;
 mod metrics;
 pub mod tasks;
+#[cfg(feature = "canopy-backup")]
+pub mod wal_archive;
 
 #[cfg(windows)]
 pub mod windows_service;
