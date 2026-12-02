@@ -73,6 +73,12 @@ const DNS_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 /// single discovery instead of each paying the probe cost.
 const PROBE_CACHE_TTL: Duration = Duration::from_secs(60);
 
+/// How long the transport stays on mTLS before trying the tailnet again.
+///
+/// The probe passes for a tailnet node canopy does not accept, so a return to
+/// the tailnet can fail again; this bounds that to one failed call per window.
+const TAILNET_RETRY_AFTER: Duration = Duration::from_secs(30 * 60);
+
 /// Why the canopy transport could not build a client or make a raw request.
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
@@ -176,7 +182,9 @@ pub async fn tailscale_client(make_builder: &ClientBuilderFactory) -> Option<req
 /// Generated calls, raw GETs and artifact downloads retry this way; a request
 /// started with `request` is the caller's to send, so it gets the refusal.
 ///
-/// [`Self::refresh`] re-probes tailscale and swaps modes on reload.
+/// While on mTLS, the first call made [`TAILNET_RETRY_AFTER`] after the tailnet
+/// was last considered re-probes it, and goes back to it if it is reachable.
+/// [`Self::refresh`] re-probes at once, for a reload.
 ///
 /// [`connect`](crate::connect) and [`connect_to`](crate::connect_to) build one
 /// of these, so callers on the default transport never need to name it.
@@ -195,18 +203,35 @@ pub struct ReqwestTransport {
 
 enum State {
 	Tailscale(reqwest::Client),
-	Mtls(reqwest::Client),
+	Mtls {
+		http: reqwest::Client,
+		/// When the tailnet was last considered, so it is tried again once
+		/// [`TAILNET_RETRY_AFTER`] has passed.
+		tailnet_checked: Instant,
+	},
 }
 
 impl State {
+	fn mtls(http: reqwest::Client) -> Self {
+		State::Mtls {
+			http,
+			tailnet_checked: Instant::now(),
+		}
+	}
+
 	fn is_tailscale(&self) -> bool {
 		matches!(self, State::Tailscale(_))
 	}
 
 	fn http(&self) -> reqwest::Client {
 		match self {
-			State::Tailscale(http) | State::Mtls(http) => http.clone(),
+			State::Tailscale(http) | State::Mtls { http, .. } => http.clone(),
 		}
+	}
+
+	/// Whether the tailnet is due to be tried again.
+	fn tailnet_due(&self) -> bool {
+		matches!(self, State::Mtls { tailnet_checked, .. } if tailnet_checked.elapsed() >= TAILNET_RETRY_AFTER)
 	}
 }
 
@@ -257,7 +282,7 @@ impl ReqwestTransport {
 				tailscale_url,
 				device_key,
 				make_builder,
-				state: RwLock::new(State::Mtls(http)),
+				state: RwLock::new(State::mtls(http)),
 			}));
 		}
 
@@ -275,7 +300,7 @@ impl ReqwestTransport {
 			tailscale_url: Some(TAILSCALE_URL.parse().unwrap()),
 			device_key: Some(Redacted(TEST_DEVICE_KEY.to_owned())),
 			make_builder: test_factory(),
-			state: RwLock::new(State::Mtls(http)),
+			state: RwLock::new(State::mtls(http)),
 		}
 	}
 
@@ -305,7 +330,7 @@ impl ReqwestTransport {
 			if state.is_tailscale() {
 				debug!("canopy refresh: tailscale dropped, falling back to mTLS");
 			}
-			*state = State::Mtls(http);
+			*state = State::mtls(http);
 			return Ok(());
 		}
 
@@ -323,10 +348,9 @@ impl ReqwestTransport {
 			return Ok(());
 		};
 		let mut state = self.state.write().await;
-		if state.is_tailscale() {
-			return Ok(());
+		if let State::Mtls { http, .. } = &mut *state {
+			*http = build_mtls_http(&self.make_builder, &pem.0)?;
 		}
-		*state = State::Mtls(build_mtls_http(&self.make_builder, &pem.0)?);
 		Ok(())
 	}
 
@@ -349,7 +373,7 @@ impl ReqwestTransport {
 			State::Tailscale(_) => tailnet(&self.tailscale_url)
 				.join(&format!("/public{path}"))
 				.map_err(bes_canopy_api::Error::transport)?,
-			State::Mtls(_) => self
+			State::Mtls { .. } => self
 				.base_url
 				.join(path)
 				.map_err(bes_canopy_api::Error::transport)?,
@@ -376,7 +400,40 @@ impl ReqwestTransport {
 		let mut state = self.state.write().await;
 		if state.is_tailscale() {
 			debug!("canopy call failed over the tailnet and succeeded over mTLS, staying on mTLS");
-			*state = State::Mtls(http);
+			*state = State::mtls(http);
+		}
+	}
+
+	/// Go back to the tailnet if it is due another try and is reachable.
+	///
+	/// Only the call that finds it due probes: it marks the tailnet considered
+	/// before probing, so calls made meanwhile carry on over mTLS.
+	async fn fall_forward(&self) {
+		if self.tailscale_url.is_none() || !self.state.read().await.tailnet_due() {
+			return;
+		}
+		{
+			let mut state = self.state.write().await;
+			let State::Mtls {
+				tailnet_checked, ..
+			} = &mut *state
+			else {
+				return;
+			};
+			if tailnet_checked.elapsed() < TAILNET_RETRY_AFTER {
+				return;
+			}
+			*tailnet_checked = Instant::now();
+		}
+
+		if let Some(http) =
+			probe_optional(self.tailscale_url.as_ref(), &self.make_builder, true).await
+		{
+			let mut state = self.state.write().await;
+			if !state.is_tailscale() {
+				debug!("canopy: tailnet reachable again, going back to it");
+				*state = State::Tailscale(http);
+			}
 		}
 	}
 
@@ -437,13 +494,14 @@ impl ReqwestTransport {
 		tailscale_path: &str,
 		mtls_path: &str,
 	) -> Result<reqwest::Response, Error> {
+		self.fall_forward().await;
 		let (http, url, via_tailnet) = {
 			let state = self.state.read().await;
 			let url = match &*state {
 				State::Tailscale(_) => tailnet(&self.tailscale_url)
 					.join(tailscale_path)
 					.context(TailscaleGetUrlSnafu)?,
-				State::Mtls(_) => self.base_url.join(mtls_path).context(MtlsGetUrlSnafu)?,
+				State::Mtls { .. } => self.base_url.join(mtls_path).context(MtlsGetUrlSnafu)?,
 			};
 			(state.http(), url, state.is_tailscale())
 		};
@@ -479,6 +537,7 @@ impl ReqwestTransport {
 		method: reqwest::Method,
 		path: &str,
 	) -> Result<reqwest::RequestBuilder, Error> {
+		self.fall_forward().await;
 		let (http, url, _) = self
 			.endpoint_url(path)
 			.await
@@ -491,6 +550,7 @@ impl ReqwestTransport {
 #[async_trait::async_trait]
 impl CanopyTransport for ReqwestTransport {
 	async fn call(&self, request: CanopyRequest) -> bes_canopy_api::Result<CanopyResponse> {
+		self.fall_forward().await;
 		let path = request.uri().to_string();
 		let (http, url, via_tailnet) = self.endpoint_url(&path).await?;
 		let response = send(&http, url, &request).await?;
@@ -891,7 +951,7 @@ async fn probe_optional(
 
 #[cfg(test)]
 mod tests {
-	use crate::test_support::{TEST_DEVICE_KEY, closed_url, serve_once, test_factory};
+	use crate::test_support::{TEST_DEVICE_KEY, closed_url, serve_each, serve_once, test_factory};
 
 	use super::*;
 
@@ -1328,6 +1388,93 @@ mod tests {
 				.contains("auth-insufficient-permissions")
 		);
 		assert!(transport.is_tailscale().await);
+	}
+
+	/// A transport on mTLS against `canopy`, which last considered `tailnet`
+	/// `ago`. `None` when the process is too young to have an instant that far
+	/// back.
+	fn mtls_transport(canopy: &str, tailnet: &str, ago: Duration) -> Option<ReqwestTransport> {
+		Some(ReqwestTransport {
+			base_url: canopy.parse().unwrap(),
+			tailscale_url: Some(tailnet.parse().unwrap()),
+			device_key: Some(Redacted(TEST_DEVICE_KEY.to_owned())),
+			make_builder: test_factory(),
+			state: RwLock::new(State::Mtls {
+				http: build_mtls_http(&test_factory(), TEST_DEVICE_KEY).unwrap(),
+				tailnet_checked: Instant::now().checked_sub(ago)?,
+			}),
+		})
+	}
+
+	const OVERDUE: Duration = TAILNET_RETRY_AFTER.saturating_add(Duration::from_secs(1));
+
+	#[tokio::test]
+	async fn mtls_goes_back_to_a_reachable_tailnet_once_due() {
+		let (tailnet, tailnet_server) = serve_each(vec![
+			"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n[]",
+			"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]",
+		]);
+		let Some(transport) = mtls_transport(&closed_url(), &tailnet, OVERDUE) else {
+			return;
+		};
+		let client = crate::CanopyClient::new(transport);
+
+		client
+			.servers()
+			.await
+			.expect("the call goes over the tailnet");
+		assert!(client.transport().is_tailscale().await);
+
+		let captured = tailnet_server.join().unwrap();
+		assert_eq!(captured.len(), 2, "a probe, then the call");
+		assert!(
+			captured
+				.iter()
+				.all(|c| c.request_line.starts_with("GET /public/servers "))
+		);
+	}
+
+	/// The tailnet here would answer, so staying on mTLS shows it was not tried.
+	#[tokio::test]
+	async fn mtls_does_not_try_the_tailnet_before_it_is_due() {
+		let (tailnet, _tailnet_server) =
+			serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
+		let (canopy, canopy_server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
+		let transport =
+			mtls_transport(&canopy, &tailnet, Duration::ZERO).expect("now is representable");
+		let client = crate::CanopyClient::new(transport);
+
+		client.servers().await.expect("the call goes over mTLS");
+		assert!(!client.transport().is_tailscale().await);
+		assert!(
+			canopy_server
+				.join()
+				.unwrap()
+				.request_line
+				.starts_with("GET /servers ")
+		);
+	}
+
+	#[tokio::test]
+	async fn an_unreachable_tailnet_is_not_tried_again_until_due() {
+		let (canopy, _canopy_server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
+		let Some(transport) = mtls_transport(&canopy, &closed_url(), OVERDUE) else {
+			return;
+		};
+		let client = crate::CanopyClient::new(transport);
+
+		client.servers().await.expect("the call goes over mTLS");
+		assert!(!client.transport().is_tailscale().await);
+		assert!(!client.transport().state.read().await.tailnet_due());
+	}
+
+	#[tokio::test]
+	async fn renewing_the_certificate_keeps_the_tailnet_schedule() {
+		let Some(transport) = mtls_transport(DEFAULT_CANOPY_URL, TAILSCALE_URL, OVERDUE) else {
+			return;
+		};
+		transport.renew().await.expect("renew should succeed");
+		assert!(transport.state.read().await.tailnet_due());
 	}
 
 	#[tokio::test]
