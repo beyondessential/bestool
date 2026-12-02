@@ -1,8 +1,9 @@
 use std::path::Path;
 
+use bes_errors::Result;
 use jiff::Timestamp;
-use miette::{IntoDiagnostic, Result, WrapErr};
 use serde::Serialize;
+use snafu::ResultExt as _;
 use tokio::{
 	fs::{File, OpenOptions, create_dir_all},
 	io::AsyncWriteExt,
@@ -25,8 +26,7 @@ impl AuditLog {
 		{
 			create_dir_all(parent)
 				.await
-				.into_diagnostic()
-				.wrap_err_with(|| format!("creating {}", parent.display()))?;
+				.with_whatever_context(|_| format!("creating {}", parent.display()))?;
 		}
 
 		let file = OpenOptions::new()
@@ -34,8 +34,7 @@ impl AuditLog {
 			.append(true)
 			.open(path)
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("opening {}", path.display()))?;
+			.with_whatever_context(|_| format!("opening {}", path.display()))?;
 		Ok(Self { file })
 	}
 
@@ -54,10 +53,16 @@ impl AuditLog {
 			tailscale_user,
 			tailscale_source,
 		};
-		let mut line = serde_json::to_vec(&record).into_diagnostic()?;
+		let mut line = serde_json::to_vec(&record).whatever_context("encoding the audit record")?;
 		line.push(b'\n');
-		self.file.write_all(&line).await.into_diagnostic()?;
-		self.file.flush().await.into_diagnostic()?;
+		self.file
+			.write_all(&line)
+			.await
+			.whatever_context("writing the audit log")?;
+		self.file
+			.flush()
+			.await
+			.whatever_context("flushing the audit log")?;
 		Ok(())
 	}
 }
