@@ -426,7 +426,7 @@ async fn drain_recompute_stream(
 							CheckOutcome::from_streaming_json(check_json, resolve_name)
 					{
 						if let Some(tx) = progress.as_ref() {
-							let _ = tx.send(DoctorEvent::Completed(Box::new(outcome.clone())));
+							let _ = tx.send(DoctorEvent::Completed(outcome.clone()));
 						}
 						results.push(outcome);
 					}

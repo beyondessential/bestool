@@ -4,6 +4,11 @@ use super::check::CheckOutcome;
 
 /// Progress events emitted while a doctor sweep runs.
 #[derive(Debug, Clone)]
+#[expect(
+	clippy::large_enum_variant,
+	reason = "an outcome is what this event is for and is the common one, so boxing it would put \
+	          an allocation on every check to shrink the rare Planned event"
+)]
 pub enum DoctorEvent {
 	/// Every check this sweep will run, identified by instance, in registry
 	/// order. Sent once before any check completes.
@@ -14,7 +19,7 @@ pub enum DoctorEvent {
 	/// and risking a different answer.
 	Planned(Vec<String>),
 	/// A check has produced a result, for the subject it was filed against.
-	Completed(Box<CheckOutcome>),
+	Completed(CheckOutcome),
 }
 
 pub type ProgressSender = UnboundedSender<DoctorEvent>;

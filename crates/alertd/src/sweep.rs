@@ -879,7 +879,7 @@ async fn run_checks_concurrently(
 			on_wire,
 		};
 		if let Some(tx) = progress {
-			let _ = tx.send(DoctorEvent::Completed(Box::new(outcome.clone())));
+			let _ = tx.send(DoctorEvent::Completed(outcome.clone()));
 		}
 		completed.push((idx, outcome));
 	}

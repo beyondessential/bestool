@@ -459,7 +459,7 @@ impl DoctorTaskInner {
 							}));
 						}
 						DoctorEvent::Completed(outcome) => {
-							let outcome = cap_outcome(*outcome, stream_severities.as_ref());
+							let outcome = cap_outcome(outcome, stream_severities.as_ref());
 							let _ = progress_forward_tx.send(json!({
 								"event": "check",
 								"check": outcome.to_streaming_json(),
