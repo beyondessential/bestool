@@ -325,6 +325,11 @@ const SETTINGS_MIGRATIONS: &[SettingsMigration] = &[
 		since: (2, 71),
 		role: Role::Central,
 	},
+	SettingsMigration {
+		fact: "centralConfigSecretsRetriedToSettings",
+		since: (2, 71),
+		role: Role::Central,
+	},
 ];
 
 const LAST_SYNC_FACT: &str = "lastSuccessfulSyncPull";
