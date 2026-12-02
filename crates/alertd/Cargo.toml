@@ -19,6 +19,7 @@ default = ["daemon"]
 daemon = [
 	"dep:async-trait",
 	"dep:base64",
+	"dep:bes-errors",
 	"dep:bestool-postgres",
 	"dep:bestool-tamanu",
 	"dep:bon",
@@ -35,7 +36,7 @@ daemon = [
 [dependencies]
 async-trait = { version = "0.1.89", optional = true }
 base64 = { version = "0.23.0", optional = true }
-bes-errors = { workspace = true }
+bes-errors = { workspace = true, optional = true }
 bestool-canopy = { version = "0.7.24", path = "../canopy" }
 bestool-postgres = { version = "1.2.5", path = "../postgres", optional = true }
 bestool-tamanu = { version = "0.22.0", path = "../tamanu", features = ["canopy-registration"], optional = true }
