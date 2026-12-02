@@ -915,7 +915,7 @@ impl CertificateState {
 				Some(found)
 			}
 			Err(err) => {
-				warn!(%err, "could not discover the applications on this host");
+				warn!(err = %one_line(&err), "could not discover the applications on this host");
 				known
 			}
 		}
