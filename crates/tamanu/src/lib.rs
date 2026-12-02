@@ -1,10 +1,11 @@
 use std::{
 	fmt::Debug,
+	io,
 	path::{Path, PathBuf},
 };
 
-use miette::{IntoDiagnostic, Result, miette};
 use node_semver::Version;
+use snafu::{OptionExt as _, ResultExt as _, Snafu};
 use tracing::{debug, instrument, warn};
 
 pub mod caddy;
@@ -52,6 +53,30 @@ fn is_config_dir(root: &Path) -> bool {
 
 pub const ENV_FILE: &str = "/etc/tamanu/env";
 
+/// Why the Tamanu install on this host could not be found.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("reading the Tamanu root {}", root.display()))]
+	ReadRoot { root: PathBuf, source: roots::Error },
+	#[snafu(display("no tamanu found in --root={root:?}"))]
+	NotInRoot { root: PathBuf },
+	#[snafu(display("resolving {}", root.display()))]
+	Canonicalize { root: PathBuf, source: io::Error },
+	#[snafu(display("finding Tamanu roots"))]
+	FindRoots { source: roots::Error },
+	#[snafu(display(
+		"cannot determine the active Tamanu version: no running container, \
+		database record, or env file matches a config dir under /etc/tamanu; \
+		use --root"
+	))]
+	ActiveVersionUnknown,
+	#[snafu(display("not a Tamanu host: {ENV_FILE} not found (use --root to override)"))]
+	NotATamanuHost,
+	#[snafu(display("no tamanu discovered, use --root"))]
+	NotDiscovered,
+}
+
 /// Discover the Tamanu install on this host.
 ///
 /// `Ok(None)` means the host carries no trace of Tamanu: on Linux, no
@@ -63,16 +88,17 @@ pub const ENV_FILE: &str = "/etc/tamanu/env";
 /// `Err` means there *is* a Tamanu presence but it can't be resolved (invalid
 /// `--root`, or an env file whose deployment doesn't match any config dir).
 #[instrument(level = "debug")]
-pub async fn try_find_tamanu(root: Option<&Path>) -> Result<Option<(Version, PathBuf)>> {
+pub async fn try_find_tamanu(root: Option<&Path>) -> Result<Option<(Version, PathBuf)>, Error> {
 	if let Some(root) = root {
-		let version = roots::version_of_root(root)?
-			.ok_or_else(|| miette!("no tamanu found in --root={root:?}"))?;
-		let root = root.canonicalize().into_diagnostic()?;
+		let version = roots::version_of_root(root)
+			.context(ReadRootSnafu { root })?
+			.context(NotInRootSnafu { root })?;
+		let root = root.canonicalize().context(CanonicalizeSnafu { root })?;
 		debug!(?root, ?version, "found Tamanu root");
 		return Ok(Some((version, root)));
 	}
 
-	let mut candidates = roots::find_versions()?;
+	let mut candidates = roots::find_versions().context(FindRootsSnafu)?;
 	gate_config_dirs(&mut candidates, Path::new(ENV_FILE).exists());
 
 	// Config dirs are only selectable when a live signal corroborates them.
@@ -87,13 +113,7 @@ pub async fn try_find_tamanu(root: Option<&Path>) -> Result<Option<(Version, Pat
 		candidates.retain(|(_, root)| !is_config_dir(root));
 		return newest_configured(candidates, has_local_config)
 			.inspect(|(version, root)| debug!(?root, ?version, "found Tamanu root"))
-			.ok_or_else(|| {
-				miette!(
-					"cannot determine the active Tamanu version: no running container, \
-					database record, or env file matches a config dir under /etc/tamanu; \
-					use --root"
-				)
-			})
+			.context(ActiveVersionUnknownSnafu)
 			.map(Some);
 	}
 
@@ -132,12 +152,12 @@ fn has_local_config(root: &Path) -> bool {
 
 /// [`try_find_tamanu`], erroring when the host has no Tamanu at all. For
 /// commands that can't do anything without an install.
-pub async fn find_tamanu(root: Option<&Path>) -> Result<(Version, PathBuf)> {
+pub async fn find_tamanu(root: Option<&Path>) -> Result<(Version, PathBuf), Error> {
 	try_find_tamanu(root).await?.ok_or_else(|| {
 		if cfg!(target_os = "linux") && !Path::new(ENV_FILE).exists() {
-			miette!("not a Tamanu host: {ENV_FILE} not found (use --root to override)")
+			Error::NotATamanuHost
 		} else {
-			miette!("no tamanu discovered, use --root")
+			Error::NotDiscovered
 		}
 	})
 }
@@ -335,6 +355,15 @@ mod tests {
 			Some((v("2.64.7"), new)),
 			"once configured, the newer release is taken"
 		);
+	}
+
+	#[tokio::test]
+	async fn a_root_without_tamanu_is_refused() {
+		let dir = tempfile::tempdir().unwrap();
+		assert!(matches!(
+			try_find_tamanu(Some(dir.path())).await,
+			Err(Error::NotInRoot { root }) if root == dir.path()
+		));
 	}
 
 	#[test]

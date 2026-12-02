@@ -16,13 +16,26 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use miette::{Report, miette};
+use snafu::{IntoError as _, Snafu};
 use tracing::{debug, info, warn};
 
 #[cfg(feature = "seedling")]
-mod oi;
+pub use oi::Error as OiError;
 #[cfg(feature = "seedling")]
 pub use oi::*;
+
+#[cfg(feature = "seedling")]
+mod oi;
+
+/// Why re-running elevated did not happen.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("{reason}, and this platform cannot elevate to reach it"))]
+	CannotElevate { reason: String },
+	#[snafu(display("{reason}, and elevating to reach it failed"))]
+	Elevate { reason: String, source: io::Error },
+}
 
 /// The daemon's service unit, installed and enabled by the Seedling package.
 pub const DAEMON_UNIT: &str = "seedling.service";
@@ -112,9 +125,9 @@ fn classify(path: PathBuf, probe: io::Result<()>, privileged: bool) -> HostIdent
 /// Returns only when sudo could not be run at all, hence the error return.
 ///
 /// spec: SEED#speaking-the-operator-interface
-pub async fn elevate(reason: &str) -> Report {
+pub async fn elevate(reason: &str) -> Error {
 	if !cfg!(unix) {
-		return miette!("{reason}, and this platform cannot elevate to reach it");
+		return CannotElevateSnafu { reason }.build();
 	}
 
 	info!(reason, "re-running elevated");
@@ -125,7 +138,7 @@ pub async fn elevate(reason: &str) -> Report {
 		.await
 	{
 		Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-		Err(err) => miette!("{reason}, and elevating to reach it failed: {err}"),
+		Err(err) => ElevateSnafu { reason }.into_error(err),
 	}
 }
 

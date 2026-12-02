@@ -902,6 +902,7 @@ dependencies = [
 name = "bestool-tamanu"
 version = "0.22.0"
 dependencies = [
+ "bes-errors",
  "bestool-canopy",
  "bestool-postgres",
  "dirs",
@@ -913,7 +914,6 @@ dependencies = [
  "json5",
  "leon",
  "leon-macros",
- "miette",
  "node-semver",
  "percent-encoding",
  "quinn",
@@ -923,6 +923,7 @@ dependencies = [
  "seedling-protocol",
  "serde",
  "serde_json",
+ "snafu",
  "sysinfo",
  "tempfile",
  "tokio",

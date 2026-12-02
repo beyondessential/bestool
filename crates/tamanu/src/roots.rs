@@ -1,15 +1,33 @@
 use std::{
+	io,
 	path::{Path, PathBuf},
 	sync::LazyLock,
 };
 
 use leon::Template;
 use leon_macros::template;
-use miette::{IntoDiagnostic, Result, WrapErr};
 use node_semver::Version;
 use regex::Regex;
 use serde::Deserialize;
+use snafu::{ResultExt as _, Snafu};
 use tracing::{instrument, trace};
+
+/// Why looking for Tamanu roots failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("rendering a known root pattern"))]
+	RenderPattern { source: leon::RenderError },
+	#[snafu(display("searching {pattern}"))]
+	Glob {
+		pattern: String,
+		source: glob::PatternError,
+	},
+	#[snafu(display("reading {}", path.display()))]
+	ReadPackageJson { path: PathBuf, source: io::Error },
+	#[snafu(display("parsing {}", path.display()))]
+	ParsePackageJson { path: PathBuf, source: json5::Error },
+}
 
 const KNOWN_ROOTS: &[Template<'static>] = &[
 	// container
@@ -31,15 +49,20 @@ const KNOWN_ROOTS: &[Template<'static>] = &[
 ];
 
 #[instrument(level = "debug")]
-pub fn find_roots() -> Result<Vec<PathBuf>> {
+pub fn find_roots() -> Result<Vec<PathBuf>, Error> {
 	let home = dirs::home_dir().map_or("/home".into(), |path| path.to_string_lossy().into_owned());
 	trace!(?home, "home directory");
 
 	let mut paths = Vec::new();
 	for template in KNOWN_ROOTS {
-		let pattern = template.render(&[("home", &home)])?;
+		let pattern = template
+			.render(&[("home", &home)])
+			.context(RenderPatternSnafu)?;
 		trace!(?pattern, "searching for root in pattern");
-		for path in glob::glob(&pattern).into_diagnostic()?.flatten() {
+		for path in glob::glob(&pattern)
+			.context(GlobSnafu { pattern: &pattern })?
+			.flatten()
+		{
 			trace!(?path, "found possible root");
 			paths.push(path);
 		}
@@ -49,7 +72,9 @@ pub fn find_roots() -> Result<Vec<PathBuf>> {
 }
 
 #[instrument(level = "trace")]
-pub fn version_of_root(root: impl AsRef<Path> + std::fmt::Debug) -> Result<Option<Version>> {
+pub fn version_of_root(
+	root: impl AsRef<Path> + std::fmt::Debug,
+) -> Result<Option<Version>, Error> {
 	let root = root.as_ref();
 
 	if let Some(name) = root.file_name().and_then(|name| name.to_str()) {
@@ -69,8 +94,10 @@ pub fn version_of_root(root: impl AsRef<Path> + std::fmt::Debug) -> Result<Optio
 	}
 	trace!(?pkg_file, "found package.json");
 
+	let contents =
+		std::fs::read_to_string(&pkg_file).context(ReadPackageJsonSnafu { path: &pkg_file })?;
 	let pkg_json: PackageJson =
-		json5::from_str(&std::fs::read_to_string(pkg_file).into_diagnostic()?).into_diagnostic()?;
+		json5::from_str(&contents).context(ParsePackageJsonSnafu { path: &pkg_file })?;
 	trace!(?pkg_json, "read package.json");
 	Ok(Some(pkg_json.version.clone()))
 }
@@ -81,9 +108,8 @@ struct PackageJson {
 }
 
 #[instrument(level = "debug")]
-pub fn find_versions() -> Result<Vec<(Version, PathBuf)>> {
-	let mut roots: Vec<_> = find_roots()
-		.wrap_err("find roots for versions")?
+pub fn find_versions() -> Result<Vec<(Version, PathBuf)>, Error> {
+	let mut roots: Vec<_> = find_roots()?
 		.into_iter()
 		.filter_map(|root| {
 			version_of_root(root.clone())
@@ -95,4 +121,30 @@ pub fn find_versions() -> Result<Vec<(Version, PathBuf)>> {
 	roots.sort_by_key(|(v, _)| v.clone());
 	roots.reverse();
 	Ok(roots)
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn version_comes_from_package_json() {
+		let root = tempfile::tempdir().unwrap();
+		std::fs::write(root.path().join("package.json"), r#"{ "version": "2.40.1" }"#).unwrap();
+		assert_eq!(
+			version_of_root(root.path()).unwrap(),
+			Some(Version::parse("2.40.1").unwrap())
+		);
+	}
+
+	#[test]
+	fn an_unparseable_package_json_is_named() {
+		let root = tempfile::tempdir().unwrap();
+		let path = root.path().join("package.json");
+		std::fs::write(&path, "{ version: ").unwrap();
+		assert!(matches!(
+			version_of_root(root.path()),
+			Err(Error::ParsePackageJson { path: at, .. }) if at == path
+		));
+	}
 }

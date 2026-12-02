@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use miette::{IntoDiagnostic, Result, WrapErr, miette};
+use snafu::{OptionExt as _, ResultExt as _, Snafu};
 use url::Url;
 
 /// Environment variable that overrides the database connection otherwise read
@@ -11,6 +11,16 @@ use url::Url;
 /// greenmask). When set, the command does not need the config's `db` block —
 /// and alertd does not need a Tamanu install at all.
 pub const DATABASE_URL_ENV: &str = "TAMANU_DATABASE_URL";
+
+/// Why a [`DATABASE_URL_ENV`] value could not be read as a database connection.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("parsing {DATABASE_URL_ENV}"))]
+	ParseDatabaseUrl { source: tokio_postgres::Error },
+	#[snafu(display("{DATABASE_URL_ENV} must include a database name"))]
+	MissingDatabaseName,
+}
 
 /// The [`DATABASE_URL_ENV`] override, if set to a non-empty value.
 pub fn database_url_override() -> Option<String> {
@@ -181,7 +191,7 @@ impl TamanuConfig {
 	/// Used by subcommands that need the individual fields (host, user,
 	/// password, name) rather than a URL — e.g. backup's `pg_dump`, greenmask,
 	/// and psql/db_url's report-schema handling.
-	pub fn database(&self) -> Result<Database> {
+	pub fn database(&self) -> Result<Database, Error> {
 		match database_url_override() {
 			Some(url) => Database::from_url(&url),
 			None => Ok(self.db.clone()),
@@ -244,7 +254,7 @@ pub struct Sync {
 	pub sync_api_connection: Option<SyncApiConnection>,
 }
 
-fn empty_as_none_url<'de, D>(deserializer: D) -> std::result::Result<Option<Url>, D::Error>
+fn empty_as_none_url<'de, D>(deserializer: D) -> Result<Option<Url>, D::Error>
 where
 	D: serde::Deserializer<'de>,
 {
@@ -321,11 +331,8 @@ impl Database {
 	///
 	/// Report-schema credentials are config-only and have no place in a URL, so
 	/// the result always has `report_schemas: None`.
-	pub fn from_url(url: &str) -> Result<Self> {
-		let parsed: tokio_postgres::Config = url
-			.parse()
-			.into_diagnostic()
-			.wrap_err_with(|| format!("parsing {DATABASE_URL_ENV}"))?;
+	pub fn from_url(url: &str) -> Result<Self, Error> {
+		let parsed: tokio_postgres::Config = url.parse().context(ParseDatabaseUrlSnafu)?;
 
 		// tokio-postgres allows multiple hosts/ports for failover; bestool only
 		// ever connects to one, so take the first of each.
@@ -338,7 +345,7 @@ impl Database {
 		let name = parsed
 			.get_dbname()
 			.filter(|n| !n.is_empty())
-			.ok_or_else(|| miette!("{DATABASE_URL_ENV} must include a database name"))?
+			.context(MissingDatabaseNameSnafu)?
 			.to_owned();
 
 		Ok(Self {
@@ -662,11 +669,17 @@ mod tests {
 
 	#[test]
 	fn database_from_url_rejects_wrong_scheme() {
-		assert!(Database::from_url("mysql://user@localhost/tamanu").is_err());
+		assert!(matches!(
+			Database::from_url("mysql://user@localhost/tamanu"),
+			Err(Error::ParseDatabaseUrl { .. })
+		));
 	}
 
 	#[test]
 	fn database_from_url_requires_database_name() {
-		assert!(Database::from_url("postgresql://user:pass@localhost/").is_err());
+		assert!(matches!(
+			Database::from_url("postgresql://user:pass@localhost/"),
+			Err(Error::MissingDatabaseName)
+		));
 	}
 }
