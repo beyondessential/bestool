@@ -24,6 +24,8 @@ pub enum Unlock {
 	Tpm,
 	/// A key file, which sits on the machine's own disk.
 	Keyfile,
+	/// An empty passphrase, which anyone holding the disk can supply.
+	Empty,
 	/// No entry names the volume, the table could not be read, or the entry
 	/// leaves the unlock to a script, a token or a prompt, which it cannot tell
 	/// apart.
@@ -35,6 +37,7 @@ impl Unlock {
 		match self {
 			Self::Tpm => "tpm",
 			Self::Keyfile => "keyfile",
+			Self::Empty => "empty",
 			Self::Unknown => "unknown",
 		}
 	}
@@ -307,6 +310,17 @@ mod linux {
 			let _device = fields.next();
 			let key = fields.next().unwrap_or("none");
 			let options = fields.next().unwrap_or("");
+			if options.split(',').any(|o| {
+				matches!(
+					o,
+					"try-empty-password"
+						| "try-empty-password=true"
+						| "try-empty-password=yes"
+						| "try-empty-password=1"
+				)
+			}) {
+				return Unlock::Empty;
+			}
 			if options.split(',').any(|o| o.starts_with("tpm2-device")) {
 				return Unlock::Tpm;
 			}
@@ -542,6 +556,17 @@ mod tests {
 		assert_eq!(unlock_of(tab, "token"), Unlock::Unknown);
 		assert_eq!(unlock_of(tab, "other"), Unlock::Unknown);
 		assert_eq!(unlock_of("", "root"), Unlock::Unknown);
+	}
+
+	#[test]
+	fn the_crypttabs_linux_images_writes_are_read() {
+		let as_built = "# <name> <device>                    <keyfile>                 <options>\n\
+			root     /dev/disk/by-partlabel/root /etc/luks/empty-keyfile  force,luks,discard,headless=true,try-empty-password=true\n";
+		let tpm = "root     /dev/disk/by-partlabel/root none       force,luks,discard,tpm2-device=auto,token-timeout=30\n";
+		let keyfile = "root     /dev/disk/by-partlabel/root /etc/luks/keyfile  force,luks,discard,keyfile-timeout=30\n";
+		assert_eq!(unlock_of(as_built, "root"), Unlock::Empty);
+		assert_eq!(unlock_of(tpm, "root"), Unlock::Tpm);
+		assert_eq!(unlock_of(keyfile, "root"), Unlock::Keyfile);
 	}
 
 	#[test]
