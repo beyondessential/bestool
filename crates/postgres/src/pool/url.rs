@@ -1,18 +1,18 @@
 use std::str::FromStr;
 
-use miette::{IntoDiagnostic, Result, WrapErr};
 use mobc_postgres::tokio_postgres;
+use snafu::ResultExt as _;
 use tokio_postgres::Config;
 use tracing::debug;
 
+use super::{Error, ParseUrlSnafu};
+
 /// Parse a connection URL and handle Unix socket paths properly
-pub fn parse_connection_url(url: &str) -> Result<Config> {
+pub fn parse_connection_url(url: &str) -> Result<Config, Error> {
 	debug!("Parsing connection URL");
 
 	// First, try standard parsing
-	let mut config = Config::from_str(url)
-		.into_diagnostic()
-		.wrap_err("parsing connection string")?;
+	let mut config = Config::from_str(url).context(ParseUrlSnafu)?;
 
 	debug!("Initial hosts: {:?}", config.get_hosts());
 	debug!("Initial SSL mode: {:?}", config.get_ssl_mode());
@@ -27,8 +27,14 @@ pub fn parse_connection_url(url: &str) -> Result<Config> {
 }
 
 /// Handle Unix socket paths in the configuration
-#[allow(unused_variables)]
-fn handle_unix_sockets(mut config: Config, original_url: &str) -> Result<Config> {
+#[cfg_attr(
+	not(unix),
+	expect(
+		unused_variables,
+		reason = "the URL is only inspected for Unix sockets"
+	)
+)]
+fn handle_unix_sockets(mut config: Config, original_url: &str) -> Result<Config, Error> {
 	// Check if any of the configured hosts look like Unix socket paths
 	let hosts: Vec<_> = config.get_hosts().to_vec();
 

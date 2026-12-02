@@ -1,32 +1,61 @@
-use std::time::Duration;
+use std::{error::Error as StdError, time::Duration};
 
-use miette::{IntoDiagnostic, Report, Result, WrapErr, miette};
 use mobc::{Connection, Pool};
+use snafu::{ResultExt as _, Snafu};
 use tokio_postgres::config::SslMode;
 use tracing::debug;
 
-pub use manager::{PgConnectionManager, PgError};
+pub use manager::{Error as PgError, PgConnectionManager};
 
 mod manager;
 mod tls;
 mod url;
 
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("parsing connection string"))]
+	ParseUrl { source: tokio_postgres::Error },
+	#[snafu(display(
+		"TLS/SSL connection failed. Try using --ssl disable, \
+		or use a connection URL with sslmode=disable: \
+		postgresql://user@host/db?sslmode=disable"
+	))]
+	TlsConnect {
+		#[snafu(source(from(Error, Box::new)))]
+		source: Box<Error>,
+	},
+	#[snafu(display("reading the password"))]
+	ReadPassword { source: std::io::Error },
+	#[snafu(display("the server refused the connection (E{code} at {routine} in {file}:{line})"))]
+	ServerRefused {
+		code: String,
+		routine: String,
+		file: String,
+		line: u32,
+		source: Box<PgError>,
+	},
+	#[snafu(display("connecting to the database"))]
+	Connect { source: PgError },
+	#[snafu(display("getting a connection from the pool"))]
+	GetConnection { source: mobc::Error<PgError> },
+	#[snafu(display("checking connection"))]
+	CheckConnection { source: tokio_postgres::Error },
+}
+
+fn chain(error: &Error) -> impl Iterator<Item = &(dyn StdError + 'static)> {
+	std::iter::successors(Some(error as &(dyn StdError + 'static)), |&err| {
+		err.source()
+	})
+}
+
 /// Check if an error is a TLS/SSL error
-fn is_tls_error(error: &Report) -> bool {
-	if error.downcast_ref::<rustls::Error>().is_some() {
+fn is_tls_error(error: &Error) -> bool {
+	if chain(error).any(|err| err.downcast_ref::<rustls::Error>().is_some()) {
 		return true;
 	}
 
-	// Check the error chain for PgError::Tls
-	let mut source = error.source();
-	while let Some(err) = source {
-		if err.downcast_ref::<rustls::Error>().is_some() {
-			return true;
-		}
-		source = err.source();
-	}
-
-	let message = error.to_string();
+	let message = bes_errors::one_line(error).to_string();
 	message.contains("tls:")
 		|| message.contains("rustls")
 		|| message.contains("certificate")
@@ -35,9 +64,10 @@ fn is_tls_error(error: &Report) -> bool {
 }
 
 /// Check if an error is an authentication error
-fn is_auth_error(error: &Report) -> bool {
-	if let Some(db_error) = error.downcast_ref::<tokio_postgres::Error>()
-		&& let Some(db_error) = db_error.as_db_error()
+fn is_auth_error(error: &Error) -> bool {
+	if let Some(db_error) = chain(error)
+		.filter_map(|err| err.downcast_ref::<tokio_postgres::Error>())
+		.find_map(tokio_postgres::Error::as_db_error)
 	{
 		// PostgreSQL error codes for authentication failures:
 		// 28000 - invalid_authorization_specification
@@ -47,7 +77,7 @@ fn is_auth_error(error: &Report) -> bool {
 	}
 
 	// Check for other connection errors that might indicate auth issues
-	let message = error.to_string();
+	let message = bes_errors::one_line(error).to_string();
 	message.contains("password authentication failed")
 		|| message.contains("no password supplied")
 		|| message.contains("authentication failed")
@@ -95,7 +125,7 @@ impl PgPool {
 /// If the connection fails with an authentication error and no password was provided
 /// in the connection URL, the function will prompt the user to enter a password
 /// interactively. The password will be read securely without echoing to the terminal.
-pub async fn create_pool(url: &str, application_name: &str) -> Result<PgPool> {
+pub async fn create_pool(url: &str, application_name: &str) -> Result<PgPool, Error> {
 	create_pool_sized(url, application_name, PoolSize::default(), Prompt::Allowed).await
 }
 
@@ -164,7 +194,7 @@ pub async fn create_pool_sized(
 	application_name: &str,
 	size: PoolSize,
 	prompt: Prompt,
-) -> Result<PgPool> {
+) -> Result<PgPool, Error> {
 	let mut config = url::parse_connection_url(url)?;
 
 	config.application_name(application_name);
@@ -203,7 +233,7 @@ pub async fn create_pool_sized(
 				break pool;
 			}
 			Err(e) => {
-				debug!("Connection error: {:#}", e);
+				debug!("Connection error: {}", bes_errors::one_line(&e));
 				debug!(
 					"is_tls_error: {}, is_auth_error: {}",
 					is_tls_error(&e),
@@ -220,16 +250,13 @@ pub async fn create_pool_sized(
 					}
 
 					// TLS error - suggest disabling SSL
-					return Err(e).wrap_err(
-						"TLS/SSL connection failed. Try using --ssl disable, \
-						or use a connection URL with sslmode=disable: \
-						postgresql://user@host/db?sslmode=disable",
-					);
+					return Err(e).context(TlsConnectSnafu);
 				} else if is_auth_error(&e)
 					&& config.get_password().is_none()
 					&& prompt == Prompt::Allowed
 				{
-					let password = rpassword::prompt_password("Password: ").into_diagnostic()?;
+					let password =
+						rpassword::prompt_password("Password: ").context(ReadPasswordSnafu)?;
 					config.password(password);
 					// Loop will retry with the new password
 				} else {
@@ -251,7 +278,10 @@ pub async fn create_pool_sized(
 /// Internally builds a pool, takes one client out, then drops the pool. The
 /// returned client owns its connection driver task — it remains usable after
 /// the pool is gone.
-pub async fn connect_one(url: &str, application_name: &str) -> Result<tokio_postgres::Client> {
+pub async fn connect_one(
+	url: &str,
+	application_name: &str,
+) -> Result<tokio_postgres::Client, Error> {
 	connect_one_with(url, application_name, Prompt::Allowed).await
 }
 
@@ -260,50 +290,34 @@ pub async fn connect_one_with(
 	url: &str,
 	application_name: &str,
 	prompt: Prompt,
-) -> Result<tokio_postgres::Client> {
+) -> Result<tokio_postgres::Client, Error> {
 	use mobc::Manager as _;
 
 	let pool = create_pool_sized(url, application_name, PoolSize::default(), prompt).await?;
-	pool.manager.connect().await.into_diagnostic()
+	pool.manager.connect().await.context(ConnectSnafu)
 }
 
 /// Check if we can actually establish a connection
-async fn check_pool(pool: &PgPool) -> Result<()> {
+async fn check_pool(pool: &PgPool) -> Result<(), Error> {
 	let conn = match pool.get().await {
-		Err(mobc::Error::Inner(db_err)) => {
-			return Err(match db_err.as_db_error() {
-				Some(db_err) => miette!(
-					"E{code} at {func} in {file}:{line}",
-					code = db_err.code().code(),
-					func = db_err.routine().unwrap_or("{unknown}"),
-					file = db_err.file().unwrap_or("unknown.c"),
-					line = db_err.line().unwrap_or(0)
-				),
-				_ => miette!("{db_err}"),
-			})
-			.wrap_err(
-				db_err
-					.as_db_error()
-					.map(|e| e.to_string())
-					.unwrap_or_default(),
-			)?;
-		}
-		res @ Err(_) => {
-			let res = res.map(drop).into_diagnostic();
-			return if let Err(ref err) = res
-				&& is_auth_error(err)
-			{
-				res.wrap_err("hint: check the password")
-			} else {
-				res
-			};
-		}
 		Ok(conn) => conn,
+		Err(mobc::Error::Inner(source)) => {
+			return Err(match source.as_db_error() {
+				Some(db_err) => Error::ServerRefused {
+					code: db_err.code().code().to_owned(),
+					routine: db_err.routine().unwrap_or("{unknown}").to_owned(),
+					file: db_err.file().unwrap_or("unknown.c").to_owned(),
+					line: db_err.line().unwrap_or(0),
+					source: Box::new(source),
+				},
+				None => Error::Connect { source },
+			});
+		}
+		Err(source) => return Err(Error::GetConnection { source }),
 	};
 	conn.simple_query("SELECT 1")
 		.await
-		.into_diagnostic()
-		.wrap_err("checking connection")?;
+		.context(CheckConnectionSnafu)?;
 	Ok(())
 }
 
@@ -312,12 +326,29 @@ mod tests {
 	use super::*;
 
 	#[tokio::test]
+	async fn test_create_pool_invalid_connection_string() {
+		let result = create_pool("postgresql://localhost:notaport/test", "test").await;
+		assert!(matches!(result, Err(Error::ParseUrl { .. })));
+	}
+
+	#[test]
+	fn test_is_tls_error_finds_rustls_in_chain() {
+		let error = Error::Connect {
+			source: PgError::Tls {
+				source: rustls::Error::General("no roots".into()),
+			},
+		};
+		assert!(is_tls_error(&error));
+		assert!(!is_auth_error(&error));
+	}
+
+	#[tokio::test]
 	async fn test_create_pool_valid_connection_string() {
 		let connection_string = "postgresql://localhost/test";
 		let result = create_pool(connection_string, "test").await;
 		// May fail if database doesn't exist, but should not be a parsing error
 		if let Err(e) = result {
-			let error_msg = format!("{:?}", e);
+			let error_msg = bes_errors::one_line(&e).to_string();
 			assert!(
 				!error_msg.contains("parsing connection string"),
 				"Should not be a parsing error: {}",
@@ -332,7 +363,7 @@ mod tests {
 		let result = create_pool(connection_string, "test").await;
 		// May fail if database doesn't exist or auth fails, but should not be a parsing error
 		if let Err(e) = result {
-			let error_msg = format!("{:?}", e);
+			let error_msg = bes_errors::one_line(&e).to_string();
 			assert!(
 				!error_msg.contains("parsing connection string"),
 				"Should not be a parsing error: {}",
@@ -353,7 +384,7 @@ mod tests {
 				// Connection succeeded
 			}
 			Err(e) => {
-				let error_msg = format!("{:?}", e);
+				let error_msg = bes_errors::one_line(&e).to_string();
 				// Verify it's not a parsing error but a connection error
 				assert!(
 					!error_msg.contains("parsing connection string"),
@@ -375,7 +406,7 @@ mod tests {
 				// Connection succeeded
 			}
 			Err(e) => {
-				let error_msg = format!("{:?}", e);
+				let error_msg = bes_errors::one_line(&e).to_string();
 				// Verify it's not a parsing error
 				assert!(
 					!error_msg.contains("parsing connection string"),
@@ -397,7 +428,7 @@ mod tests {
 				// Connection succeeded
 			}
 			Err(e) => {
-				let error_msg = format!("{:?}", e);
+				let error_msg = bes_errors::one_line(&e).to_string();
 				// Verify it's not a parsing error
 				assert!(
 					!error_msg.contains("parsing connection string"),
@@ -424,7 +455,7 @@ mod tests {
 				}
 			}
 			Err(e) => {
-				let error_msg = format!("{:?}", e);
+				let error_msg = bes_errors::one_line(&e).to_string();
 				// If it failed, make sure it's not a parsing or TLS error
 				assert!(
 					!error_msg.contains("parsing connection string"),

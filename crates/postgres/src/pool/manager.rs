@@ -1,6 +1,5 @@
-use miette::Diagnostic;
 use mobc::{Manager, async_trait};
-use thiserror::Error;
+use snafu::Snafu;
 use tokio_postgres::{CancelToken, Client, Config, NoTls, error::DbError};
 
 #[derive(Debug, Clone)]
@@ -14,7 +13,7 @@ impl PgConnectionManager {
 		Self { config, tls }
 	}
 
-	pub async fn cancel(&self, token: &CancelToken) -> Result<(), PgError> {
+	pub async fn cancel(&self, token: &CancelToken) -> Result<(), Error> {
 		if self.tls {
 			let tls_connector = super::tls::make_tls_connector()?;
 			token.cancel_query(tls_connector).await?;
@@ -26,18 +25,19 @@ impl PgConnectionManager {
 	}
 }
 
-#[derive(Error, Debug, Diagnostic)]
-pub enum PgError {
-	#[error("tls: {0}")]
-	Tls(#[from] rustls::Error),
-	#[error("postgres: {0}")]
-	Pg(#[from] tokio_postgres::Error),
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(context(false), display("tls"))]
+	Tls { source: rustls::Error },
+	#[snafu(context(false), display("postgres"))]
+	Pg { source: tokio_postgres::Error },
 }
 
-impl PgError {
+impl Error {
 	pub fn as_db_error(&self) -> Option<&DbError> {
 		match self {
-			PgError::Pg(e) => e.as_db_error(),
+			Error::Pg { source } => source.as_db_error(),
 			_ => None,
 		}
 	}
@@ -46,7 +46,7 @@ impl PgError {
 #[async_trait]
 impl Manager for PgConnectionManager {
 	type Connection = Client;
-	type Error = PgError;
+	type Error = Error;
 
 	async fn connect(&self) -> Result<Self::Connection, Self::Error> {
 		if self.tls {
