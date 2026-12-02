@@ -13,7 +13,7 @@ use bes_errors::Result;
 use bestool_canopy::{TargetOutcome, schema::BackupPurpose};
 use bestool_kopia::{
 	CacheProfile, RunAs, S3KopiaEnv, build_kopia_command_with_s3,
-	canopy::{connect_repo, spawn_proxy, transient_config_dir},
+	canopy::{RotationRetry, connect_repo, spawn_proxy, transient_config_dir},
 	find_kopia_binary,
 };
 use clap::{Parser, ValueEnum};
@@ -81,7 +81,11 @@ pub async fn run(args: KopiaArgs, _ctx: Context) -> Result<()> {
 		.whatever_context("registration has no server id")?;
 	let client = build_client(base_url_of(&reg)?, reg.device_key.as_deref()).await?;
 
-	let target = match TargetOutcome::from_result(client.backup_target().await)
+	let target = match TargetOutcome::from_result(
+		RotationRetry::default()
+			.run("backup target", || client.backup_target())
+			.await,
+	)
 		.whatever_context("fetching the backup target")?
 	{
 		TargetOutcome::Ready(target) => target,
@@ -98,6 +102,7 @@ pub async fn run(args: KopiaArgs, _ctx: Context) -> Result<()> {
 		args.purpose.into(),
 		&target.region,
 		uuid::Uuid::new_v4(),
+		RotationRetry::default(),
 	)
 	.await?;
 	let config_dir = transient_config_dir()?;

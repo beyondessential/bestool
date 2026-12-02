@@ -18,6 +18,7 @@ use super::{
 	exec::{ProgressLines, SnapshotResult, parse_snapshot_output, run_kopia, run_kopia_streaming},
 	progress::{ProgressCell, ProgressReporter},
 	provider::CanopyCredentialProvider,
+	retry::RotationRetry,
 	transient_config_dir, trim_error,
 };
 use crate::{
@@ -43,6 +44,8 @@ pub struct RunIdentity<'a> {
 	/// Identifies this run to Canopy, on every credential issuance, progress
 	/// sample and the final report.
 	pub run_id: Uuid,
+	/// How long to keep retrying while Canopy rotates the repository passphrase.
+	pub rotation_retry: RotationRetry,
 }
 
 /// What to snapshot, and how.
@@ -96,8 +99,13 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 		client: Arc<CanopyClient<T>>,
 		identity: RunIdentity<'_>,
 	) -> Result<Option<Self>> {
-		let target = match TargetOutcome::from_result(client.backup_target().await)
-			.whatever_context("fetching the backup target from canopy")?
+		let target = match TargetOutcome::from_result(
+			identity
+				.rotation_retry
+				.run("backup target", || client.backup_target())
+				.await,
+		)
+		.whatever_context("fetching the backup target from canopy")?
 		{
 			TargetOutcome::Dormant => return Ok(None),
 			TargetOutcome::Ready(target) => target,
@@ -111,6 +119,7 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 			BackupPurpose::Backup,
 			&target.region,
 			identity.run_id,
+			identity.rotation_retry,
 		)
 		.await?;
 
@@ -332,12 +341,14 @@ pub async fn spawn_proxy<T: CanopyTransport + 'static>(
 	purpose: BackupPurpose,
 	region: &str,
 	run_id: Uuid,
+	retry: RotationRetry,
 ) -> Result<RunningProxy> {
 	let provider = Arc::new(CanopyCredentialProvider::new(
 		client,
 		backup_type,
 		purpose,
 		run_id,
+		retry,
 	));
 	let upstream_host = upstream_host_for(region).await;
 	let config = S3ProxyConfig {

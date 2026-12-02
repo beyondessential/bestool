@@ -16,12 +16,14 @@ pub use self::{
 	exec::{ProgressLines, SnapshotResult, run_kopia, run_kopia_visible, transient_config_dir},
 	progress::{ProgressCell, ProgressReporter},
 	provider::CanopyCredentialProvider,
+	retry::{RotationRetry, is_rotation_in_progress},
 	run::{BackupRun, RunIdentity, Source, connect_repo, spawn_proxy},
 };
 
 mod exec;
 pub mod progress;
 pub mod provider;
+mod retry;
 mod run;
 
 /// Cap a kopia error to a length that fits a log line and a canopy report field.

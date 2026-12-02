@@ -31,7 +31,7 @@ use bestool_kopia::{
 	CacheProfile, RunAs, S3KopiaEnv, Snapshot, args_snapshot_list, args_snapshot_restore,
 	build_kopia_command_with_s3,
 	canopy::{
-		ProgressReporter, connect_repo, run_kopia, run_kopia_visible, spawn_proxy,
+		ProgressReporter, RotationRetry, connect_repo, run_kopia, run_kopia_visible, spawn_proxy,
 		transient_config_dir, trim_error,
 	},
 	find_kopia_binary,
@@ -140,7 +140,11 @@ pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
 		.whatever_context("registration has no server id")?;
 	let client = build_client(base_url_of(&reg)?, reg.device_key.as_deref()).await?;
 
-	let target = match TargetOutcome::from_result(client.backup_target().await)
+	let target = match TargetOutcome::from_result(
+		RotationRetry::default()
+			.run("backup target", || client.backup_target())
+			.await,
+	)
 		.whatever_context("fetching the backup target")?
 	{
 		TargetOutcome::Ready(target) => target,
@@ -161,6 +165,7 @@ pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
 		BackupPurpose::Restore,
 		&target.region,
 		run_id,
+		RotationRetry::default(),
 	)
 	.await?;
 	let config_dir = transient_config_dir()?;
@@ -302,6 +307,7 @@ async fn restore_follower(
 		BackupPurpose::Restore,
 		&target.region,
 		run_id,
+		RotationRetry::default(),
 	)
 	.await?;
 	let config_dir = transient_config_dir()?;

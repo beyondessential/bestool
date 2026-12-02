@@ -33,7 +33,7 @@ use bes_errors::Result;
 use bestool_canopy::{CanopyClient, DEFAULT_CANOPY_URL, ReqwestTransport, connect_to, registration::Registration};
 use bestool_kopia::RunAs;
 use bestool_kopia::canopy::{
-	BackupRun, ProgressLines, RunIdentity, SnapshotResult, Source, trim_error,
+	BackupRun, ProgressLines, RotationRetry, RunIdentity, SnapshotResult, Source, trim_error,
 };
 use clap::Parser;
 use reqwest::Url;
@@ -516,6 +516,7 @@ async fn backup_after_start(
 			server_id: &server_id,
 			device_id: device_id.as_deref(),
 			run_id,
+			rotation_retry: RotationRetry::default(),
 		},
 	)
 	.await?

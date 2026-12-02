@@ -16,6 +16,7 @@ use jiff::{Timestamp, ToSpan};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
+use super::retry::RotationRetry;
 use crate::proxy::{BoxError, CredentialProvider, Credentials};
 
 /// Refresh creds this far ahead of their `Expiration`.
@@ -38,25 +39,26 @@ pub struct CanopyCredentialProvider {
 impl CanopyCredentialProvider {
 	/// Build a provider that fetches `(backup_type, purpose)` credentials from
 	/// Canopy, tagged with `run_id` so Canopy can correlate every issuance,
-	/// snapshot, and report of one run.
+	/// snapshot, and report of one run. A refusal for a passphrase rotation in
+	/// progress is retried under `retry` before it fails the request.
 	pub fn new<T: CanopyTransport + 'static>(
 		client: Arc<CanopyClient<T>>,
 		backup_type: String,
 		purpose: BackupPurpose,
 		run_id: Uuid,
+		retry: RotationRetry,
 	) -> Self {
 		let refresh: Refresher = Arc::new(move || {
 			let client = client.clone();
 			let backup_type = backup_type.clone();
 			Box::pin(async move {
-				client
-					.backup_credentials(
-						&BackupCredentialsArgs::builder()
-							.type_(backup_type.clone())
-							.purpose(purpose)
-							.run_id(run_id)
-							.build(),
-					)
+				let args = BackupCredentialsArgs::builder()
+					.type_(backup_type)
+					.purpose(purpose)
+					.run_id(run_id)
+					.build();
+				retry
+					.run("backup credentials", || client.backup_credentials(&args))
 					.await
 					.map_err(|err| bes_errors::one_line(&err).to_string())
 			})
