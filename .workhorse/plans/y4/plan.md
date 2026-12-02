@@ -174,10 +174,10 @@ Within a crate, one commit per module (or per small group of related modules).
 
 ### tamanu
 
-- [ ] `src/config/{container,loader,structure}.rs`: error enums.
-- [ ] `src/secret_key.rs`, `src/seedling.rs`, `src/seedling/oi.rs`: error enums.
-- [ ] `src/server_info.rs`, `src/pm2.rs`, `src/roots.rs`, `src/services.rs`, `src/lib.rs`: error enums.
-- [ ] `src/systemd.rs` (the systemd manager client, ~40 miette sites): error enum.
+- [x] `src/config/{container,loader,structure}.rs`: error enums.
+- [x] `src/secret_key.rs`, `src/seedling.rs`, `src/seedling/oi.rs`: error enums.
+- [x] `src/server_info.rs`, `src/pm2.rs`, `src/roots.rs`, `src/services.rs`, `src/lib.rs`: error enums.
+- [x] `src/systemd.rs` (the systemd manager client, ~40 miette sites): error enum.
 
 ### alertd
 
@@ -209,6 +209,8 @@ Within a crate, one commit per module (or per small group of related modules).
 - [ ] `src/actions/file.rs`, `src/actions/file/**`, `src/actions/alertd.rs`, `src/actions/audit_psql.rs`, `src/actions/caddy.rs`, `src/actions/caddy/upgrade.rs`, `src/actions/ssh.rs`, `src/actions/docs.rs`, `src/actions/self_update.rs`, `src/actions.rs`.
 - [ ] `src/args.rs`, `src/download.rs`, `src/find_postgres.rs`, `src/interactive.rs`.
 - [ ] Places that log a report with `{err:?}` or `{err}` use the one-line helper instead.
+- [ ] bestool's `leon` dependency takes `default-features = false` (leon's defaults pull in miette).
+- [ ] `seedling::Reach::Unreachable` now holds a typed `OiError`: the restart, stop, logs and start commands keep it as the source (`whatever_context`) rather than formatting it into a message.
 
 ### Finish
 
