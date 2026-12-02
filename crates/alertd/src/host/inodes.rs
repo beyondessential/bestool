@@ -37,11 +37,11 @@ pub async fn run(excluded: &[PathBuf]) -> Check {
 pub async fn gather(excluded: &[PathBuf]) -> Result<Vec<FsInodes>, Check> {
 	use tokio::process::Command;
 
-	let output = match Command::new("df")
-		.args(["-P", "-i", "-T", "-l"])
-		.output()
-		.await
-	{
+	use super::CommandError;
+
+	let mut df = Command::new("df");
+	df.args(["-P", "-i", "-T", "-l"]);
+	let output = match super::output(df).await {
 		Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
 		Ok(o) => {
 			return Err(Check::broken(
@@ -54,7 +54,14 @@ pub async fn gather(excluded: &[PathBuf]) -> Result<Vec<FsInodes>, Check> {
 				),
 			));
 		}
-		Err(e) => {
+		Err(e @ CommandError::TimedOut(_)) => {
+			return Err(Check::broken(
+				NAME,
+				"df did not answer",
+				format!("`df -PiTl` {e}"),
+			));
+		}
+		Err(e @ CommandError::Io(_)) => {
 			return Err(Check::broken(
 				NAME,
 				"df unavailable",

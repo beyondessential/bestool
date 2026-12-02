@@ -225,7 +225,11 @@ enum CmdErr {
 async fn btrfs_cmd(args: &[&str]) -> Result<String, CmdErr> {
 	// device stats / subvolume list need CAP_SYS_ADMIN; elevate when not root so
 	// an interactive run still collects, matching the root daemon sweep.
-	match super::privileged("btrfs").args(args).output().await {
+	use super::CommandError;
+
+	let mut cmd = super::privileged("btrfs");
+	cmd.args(args);
+	match super::output(cmd).await {
 		Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
 		Ok(o) => Err(CmdErr::Failed(format!(
 			"`btrfs {}` exited {}: {}",
@@ -233,8 +237,13 @@ async fn btrfs_cmd(args: &[&str]) -> Result<String, CmdErr> {
 			o.status,
 			String::from_utf8_lossy(&o.stderr).trim()
 		))),
-		Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(CmdErr::NotInstalled),
-		Err(e) => Err(CmdErr::Failed(format!(
+		Err(CommandError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+			Err(CmdErr::NotInstalled)
+		}
+		Err(e @ CommandError::TimedOut(_)) => {
+			Err(CmdErr::Failed(format!("`btrfs {}` {e}", args.join(" "))))
+		}
+		Err(e @ CommandError::Io(_)) => Err(CmdErr::Failed(format!(
 			"could not run `btrfs {}`: {e}",
 			args.join(" ")
 		))),

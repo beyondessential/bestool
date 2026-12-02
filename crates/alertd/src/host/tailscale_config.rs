@@ -199,9 +199,14 @@ fn grade_windows(start: &StartConfig, force_daemon: Option<bool>) -> Check {
 
 #[cfg(target_os = "windows")]
 async fn query_service_start(service: &str) -> ServiceStartQuery {
-	let output = match Command::new("sc").arg("qc").arg(service).output().await {
+	let mut cmd = Command::new("sc");
+	cmd.arg("qc").arg(service);
+	let output = match super::output(cmd).await {
 		Ok(o) => o,
-		Err(err) => {
+		Err(err @ super::CommandError::TimedOut(_)) => {
+			return ServiceStartQuery::Error(format!("`sc qc {service}` {err}"));
+		}
+		Err(err @ super::CommandError::Io(_)) => {
 			return ServiceStartQuery::Error(format!("could not run `sc qc {service}`: {err}"));
 		}
 	};
@@ -230,12 +235,9 @@ async fn query_service_start(service: &str) -> ServiceStartQuery {
 
 #[cfg(target_os = "windows")]
 async fn query_force_daemon() -> Option<bool> {
-	let output = Command::new("tailscale")
-		.arg("debug")
-		.arg("prefs")
-		.output()
-		.await
-		.ok()?;
+	let mut cmd = Command::new("tailscale");
+	cmd.arg("debug").arg("prefs");
+	let output = super::output(cmd).await.ok()?;
 	if !output.status.success() {
 		return None;
 	}
