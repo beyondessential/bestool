@@ -127,7 +127,6 @@ At the end: no `semicolon_in_expressions_from_non_local_macros` warnings anywher
 
 Library crates go bottom-up in dependency order, so each crate's call sites are written against its dependencies' final error types.
 Within a crate, one commit per module (or per small group of related modules).
-Conversions run as parallel agents; each works in its own worktree and its commits are cherry-picked onto the card branch, so Workhorse's end-of-turn commit never sweeps up half-done work from several crates.
 
 ### Foundations
 
@@ -170,8 +169,8 @@ Conversions run as parallel agents; each works in its own worktree and its commi
 
 ### canopy
 
-- [ ] `src/enrolment.rs`: thiserror types become snafu.
-- [ ] `src/certificates.rs`, `src/reqwest_transport.rs`, `src/registration.rs`, `src/machine_store.rs`, `src/backup.rs`, `src/connect.rs`: error enums.
+- [x] `src/enrolment.rs`: thiserror types become snafu.
+- [x] `src/certificates.rs`, `src/reqwest_transport.rs`, `src/registration.rs`, `src/machine_store.rs`, `src/backup.rs`, `src/connect.rs`: error enums.
 
 ### tamanu
 
