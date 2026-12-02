@@ -1,6 +1,24 @@
-use std::path::{Path, PathBuf};
+use std::{
+	io,
+	path::{Path, PathBuf},
+};
 
-use miette::{IntoDiagnostic, Result, miette};
+use snafu::{OptionExt as _, ResultExt as _, Snafu};
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("snippet '{name}' not found"))]
+	NotFound { name: String },
+	#[snafu(display("no directory to save snippets in"))]
+	NoSavedir,
+	#[snafu(display("creating the snippet directory {}", path.display()))]
+	CreateSavedir { path: PathBuf, source: io::Error },
+	#[snafu(display("writing the snippet {}", path.display()))]
+	WriteSnippet { path: PathBuf, source: io::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 #[derive(Debug, Clone)]
 pub struct Snippets {
@@ -79,7 +97,7 @@ impl Snippets {
 			}
 		}
 
-		Err(miette!("Snippet '{name}' not found"))
+		NotFoundSnafu { name }.fail()
 	}
 
 	pub fn lookup_with_fallback(
@@ -101,14 +119,18 @@ impl Snippets {
 			return Ok(content);
 		}
 
-		Err(miette!("Snippet '{name}' not found"))
+		NotFoundSnafu { name }.fail()
 	}
 
 	pub async fn save(&self, name: &str, content: &str) -> Result<PathBuf> {
-		let savedir = self.savedir.as_ref().ok_or(miette!("No savedir"))?;
-		tokio::fs::create_dir_all(savedir).await.into_diagnostic()?;
+		let savedir = self.savedir.as_ref().context(NoSavedirSnafu)?;
+		tokio::fs::create_dir_all(savedir)
+			.await
+			.context(CreateSavedirSnafu { path: savedir })?;
 		let path = savedir.join(format!("{name}.sql"));
-		tokio::fs::write(&path, content).await.into_diagnostic()?;
+		tokio::fs::write(&path, content)
+			.await
+			.context(WriteSnippetSnafu { path: &path })?;
 		Ok(path)
 	}
 }
@@ -121,12 +143,9 @@ mod tests {
 	#[test]
 	fn test_empty_snippets() {
 		let snippets = Snippets::empty();
-		let result = snippets.path("nonexistent");
-		assert!(result.is_err());
-		assert_eq!(
-			result.unwrap_err().to_string(),
-			"Snippet 'nonexistent' not found"
-		);
+		let err = snippets.path("nonexistent").unwrap_err();
+		assert!(matches!(&err, Error::NotFound { name } if name == "nonexistent"));
+		assert_eq!(err.to_string(), "snippet 'nonexistent' not found");
 	}
 
 	#[tokio::test]
@@ -190,8 +209,7 @@ mod tests {
 	async fn test_save_no_savedir_fails() {
 		let snippets = Snippets::empty();
 		let result = snippets.save("test_snippet", "SELECT 1;").await;
-		assert!(result.is_err());
-		assert_eq!(result.unwrap_err().to_string(), "No savedir");
+		assert!(matches!(result, Err(Error::NoSavedir)));
 	}
 
 	#[test]
