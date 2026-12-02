@@ -13,6 +13,10 @@ A device reports Android's storage encryption status when it signs in, and centr
 A device is a mobile client, identified by its device id.
 Facility servers report no status, so they are not measured.
 
+> [!NOTE]
+> A server's storage is graded on the server itself, by the machine's `disk_encryption` check.
+> A mobile device runs no agent and has no connection to Canopy, so what it tells central is the only reading there is.
+
 The check reads the status of each device last seen in the last seven days.
 A device is seen when it signs in, and a sign-in without a status leaves the last one standing.
 
