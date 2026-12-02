@@ -4,7 +4,7 @@ id: CHK-HST
 
 # Host checks
 
-Applies to the checks that grade the machine itself (`disk_free`, `inodes`, `memory`, `load`, `btrfs`, `time_sync`, `distrusted_roots`, `tailscale_config` and `munin`), the inputs a consumer supplies to them, and how each grades what it reads.
+Applies to the checks that grade the machine itself (`disk_free`, `disk_encryption`, `inodes`, `memory`, `load`, `btrfs`, `time_sync`, `distrusted_roots`, `tailscale_config` and `munin`), the inputs a consumer supplies to them, and how each grades what it reads.
 They follow the conventions in [CHK](healthchecks.md) and report for the machine, as described in [SUBJ](subjects.md).
 
 ## Consumers
@@ -55,6 +55,23 @@ Each path is graded on the filesystem holding it, as one instance keyed as [a fi
 Paths on the same filesystem make one instance, including paths reached through different mounts of it.
 
 When no mount holds any of the paths, the check reports broken.
+
+## Disk encryption
+
+The `disk_encryption` check grades whether the storage beneath the filesystems holding the same paths as [disk space](#disk-space) is encrypted at rest.
+Each filesystem is one instance, keyed as [a filesystem mounted more than once](#filesystems-mounted-more-than-once) is.
+
+On Linux, a filesystem counts as encrypted when a LUKS volume lies anywhere in the stack of devices beneath it.
+Its instance carries how that volume is unlocked at boot, as `unlock`: `tpm`, `keyfile`, `passphrase`, or `unknown` when the machine's crypttab names no unlock for it.
+On Windows, a drive counts as encrypted when BitLocker protection is on; a drive whose protection is suspended, or a machine without BitLocker, counts as not encrypted.
+
+An encrypted filesystem passes, with `encryption` in its detail naming `luks` or `bitlocker`.
+One that is not encrypted is a warning.
+
+On an EC2 instance the check skips, since its volumes are encrypted beneath the machine, where it cannot see them.
+
+> [!NOTE]
+> A keyfile unlock still passes, though the key sits on the machine's own disk: it is the default for the BES Linux images, so the unlock is reported for Canopy policy to grade rather than graded here.
 
 ## Inodes
 

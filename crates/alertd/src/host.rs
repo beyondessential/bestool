@@ -29,6 +29,7 @@ use std::{
 use tokio::process::Command;
 
 pub mod btrfs;
+pub mod disk_encryption;
 pub mod disk_free;
 pub mod distrusted_roots;
 pub mod inodes;

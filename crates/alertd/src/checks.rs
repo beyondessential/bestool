@@ -607,6 +607,7 @@ pub fn all() -> Vec<CheckEntry> {
 		entry!("disk_free", machine::disk_free, machine),
 		entry!("inodes", machine::inodes, machine),
 		entry!("btrfs", machine::btrfs, machine),
+		entry!("disk_encryption", machine::disk_encryption, machine),
 		// Filesystem-level snapshots, and what they capture is not confined to any
 		// one application's database, so they are the machine's concern.
 		entry!("held_captures", held_captures::run, machine),

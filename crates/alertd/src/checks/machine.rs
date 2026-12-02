@@ -29,6 +29,15 @@ pub async fn disk_free(ctx: MachineCx) -> Check {
 	host::disk_free::run(&paths)
 }
 
+/// The same mounts as [`disk_free`] grades.
+///
+/// spec: CHK-HST#disk-encryption
+pub async fn disk_encryption(ctx: MachineCx) -> Check {
+	let mut paths = vec![host::disk_free::system_root()];
+	paths.extend(ctx.tamanu.and_then(|tamanu| tamanu.root));
+	host::disk_encryption::run(&paths).await
+}
+
 pub async fn inodes(_ctx: MachineCx) -> Check {
 	host::inodes::run(&excluded_mounts()).await
 }
