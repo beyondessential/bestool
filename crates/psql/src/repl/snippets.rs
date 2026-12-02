@@ -2,7 +2,6 @@ use std::ops::ControlFlow;
 
 use rustyline::history::History;
 use tokio::fs;
-use tracing::debug;
 
 use super::state::ReplContext;
 use crate::audit::QuerySource;
@@ -127,15 +126,15 @@ pub async fn handle_snippet_save(
 				Ok(path) => {
 					println!("Snippet saved to {}", path.display());
 				}
-				Err(e) => eprintln!("Failed to save snippet '{name}': {e}"),
+				Err(e) => eprintln!(
+					"Failed to save snippet '{name}': {}",
+					bes_errors::one_line(&e)
+				),
 			}
 		}
 	}
 
-	let history = ctx.rl.history_mut();
-	if let Err(e) = history.add_entry(line.into()) {
-		debug!("failed to add SnippetSave to history: {e}");
-	}
+	ctx.rl.history_mut().add_entry(line.into());
 
 	ControlFlow::Continue(())
 }

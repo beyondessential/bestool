@@ -16,7 +16,7 @@
 
 use std::{collections::HashMap, path::Path, time::Duration};
 
-use node_semver::Version;
+use semver::Version;
 use tracing::{debug, instrument};
 
 #[cfg(target_os = "linux")]
@@ -263,25 +263,6 @@ pub async fn container_node_version() -> Option<String> {
 	crate::server_info::parse_node_version(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Evaluate a Node.js script in a running Tamanu server container and return
-/// what it printed, so the reading reflects that container's runtime and
-/// environment rather than the host's.
-///
-/// `Ok(None)` when no Tamanu server container is running; `Err` when one is but
-/// the script could not be run in it.
-// spec: CHK-DTR#trust-stores
-#[cfg(target_os = "linux")]
-pub async fn container_node_eval(script: &str) -> Result<Option<String>, String> {
-	let Some(container) = find_running_tamanu_container().await? else {
-		return Ok(None);
-	};
-	let mut command = podman_command();
-	command.args(["exec", &container, "node", "-e", script]);
-	crate::server_info::node_script_output(command, &format!("node in {container}"))
-		.await
-		.map(Some)
-}
-
 /// The name of a running Tamanu server container, if one is up.
 #[cfg(target_os = "linux")]
 async fn running_tamanu_container() -> Option<String> {
@@ -326,10 +307,11 @@ fn is_tamanu_server_container(name: &str) -> bool {
 		.is_some_and(|rest| rest.starts_with("central-") || rest.starts_with("facility-"))
 }
 
-/// Parse a version string leniently, tolerating a leading `v` (image tags and
-/// env values both occur in `v2.48.5` form) and surrounding whitespace.
+/// Parse a version string leniently, tolerating a leading `v` or `V` (image tags
+/// and env values both occur in `v2.48.5` form) and surrounding whitespace.
 pub fn parse_version_loose(s: &str) -> Option<Version> {
-	Version::parse(s.trim().trim_start_matches('v')).ok()
+	let s = s.trim();
+	Version::parse(s.strip_prefix(['v', 'V']).unwrap_or(s).trim_start()).ok()
 }
 
 /// Pick the running server version out of a unit→tag map (as returned by
@@ -479,7 +461,7 @@ pub fn classify(actual: Option<&str>, expected: Option<&str>) -> VersionStatus {
 /// install-root's version on pm2 deployments.
 pub fn expected_for_supervisor(
 	supervisor: super::services::Supervisor,
-	install_version: &node_semver::Version,
+	install_version: &semver::Version,
 ) -> ExpectedVersions {
 	use super::services::Supervisor;
 
@@ -690,7 +672,8 @@ TAMANU_VERSION = v2.10.0
 		let v: Version = "2.48.5".parse().unwrap();
 		assert_eq!(parse_version_loose("2.48.5"), Some(v.clone()));
 		assert_eq!(parse_version_loose("v2.48.5"), Some(v.clone()));
-		assert_eq!(parse_version_loose(" v2.48.5 "), Some(v));
+		assert_eq!(parse_version_loose(" v2.48.5 "), Some(v.clone()));
+		assert_eq!(parse_version_loose("V 2.48.5"), Some(v));
 		assert_eq!(parse_version_loose("latest"), None);
 		assert_eq!(parse_version_loose(""), None);
 	}

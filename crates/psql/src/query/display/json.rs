@@ -1,13 +1,14 @@
 use bestool_postgres::{stringify::get_value, text_cast::CellRef};
 use indexmap::IndexMap;
-use miette::{IntoDiagnostic, Result};
 use serde_json::Value;
+use snafu::ResultExt as _;
 use syntect::{
 	easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet,
 	util::as_24_bit_terminal_escaped,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use super::{Result, SerialiseJsonSnafu, WriteOutputSnafu};
 use crate::colors::{self, REDACTED_VALUE};
 
 pub async fn display<W: AsyncWrite + Unpin>(
@@ -103,39 +104,39 @@ pub async fn display<W: AsyncWrite + Unpin>(
 
 	if expanded {
 		// Pretty-print a single array containing all objects
-		let json_str = serde_json::to_string_pretty(&objects).into_diagnostic()?;
+		let json_str = serde_json::to_string_pretty(&objects).context(SerialiseJsonSnafu)?;
 		if ctx.use_colours {
 			let highlighted = highlight_json(&json_str, syntax, theme_obj, &syntax_set);
 			ctx.writer
 				.write_all(format!("{highlighted}\n").as_bytes())
 				.await
-				.into_diagnostic()?;
+				.context(WriteOutputSnafu)?;
 		} else {
 			ctx.writer
 				.write_all(format!("{json_str}\n").as_bytes())
 				.await
-				.into_diagnostic()?;
+				.context(WriteOutputSnafu)?;
 		}
 	} else {
 		// Compact-print one object per line
 		for obj in objects {
-			let json_str = serde_json::to_string(&obj).into_diagnostic()?;
+			let json_str = serde_json::to_string(&obj).context(SerialiseJsonSnafu)?;
 			if ctx.use_colours {
 				let highlighted = highlight_json(&json_str, syntax, theme_obj, &syntax_set);
 				ctx.writer
 					.write_all(format!("{highlighted}\n").as_bytes())
 					.await
-					.into_diagnostic()?;
+					.context(WriteOutputSnafu)?;
 			} else {
 				ctx.writer
 					.write_all(format!("{json_str}\n").as_bytes())
 					.await
-					.into_diagnostic()?;
+					.context(WriteOutputSnafu)?;
 			}
 		}
 	}
 
-	ctx.writer.flush().await.into_diagnostic()?;
+	ctx.writer.flush().await.context(WriteOutputSnafu)?;
 	Ok(())
 }
 

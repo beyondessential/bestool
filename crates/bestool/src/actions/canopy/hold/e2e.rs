@@ -17,12 +17,9 @@
 //! storage is real, so every test here needs root (admin on Windows) and is
 //! `#[ignore]`d for the per-backend CI jobs to run.
 
-use std::{
-	path::Path,
-	time::Duration,
-};
+use std::{path::Path, time::Duration};
 
-use miette::Result;
+use bes_errors::Result;
 
 use super::{DropArgs, HoldAction, HoldArgs, ReattachArgs};
 use crate::actions::{
@@ -181,7 +178,7 @@ async fn lifecycle<B: Backend>(backend: &B) {
 	// Only the backends whose release assertion reads storage have anything to pin.
 	let needs_ballast = backend.needs_ballast();
 	let ballast_path = data_dir.join(BALLAST);
-	let mut pin = |seed: u64| {
+	let pin = |seed: u64| {
 		if needs_ballast {
 			write_ballast(&ballast_path, seed);
 		}
@@ -205,7 +202,10 @@ async fn lifecycle<B: Backend>(backend: &B) {
 		held.id,
 		held.capture.backend(),
 	);
-	assert!(!held.uploaded, "a capture-only hold reported itself uploaded");
+	assert!(
+		!held.uploaded,
+		"a capture-only hold reported itself uploaded"
+	);
 
 	// The live cluster moves on. Everything from here distinguishes the capture
 	// from the data as it now stands.
@@ -248,18 +248,28 @@ async fn lifecycle<B: Backend>(backend: &B) {
 
 	// `bestool canopy hold reattach` on a healthy hold.
 	if backend.exposes_separately() {
-		hold(HoldAction::Reattach(ReattachArgs { id: held.id.clone() }))
-			.await
-			.expect("reattaching a healthy hold");
-		assert_state(&after, CaptureState::Present, "after reattaching it healthy").await;
+		hold(HoldAction::Reattach(ReattachArgs {
+			id: held.id.clone(),
+		}))
+		.await
+		.expect("reattaching a healthy hold");
+		assert_state(
+			&after,
+			CaptureState::Present,
+			"after reattaching it healthy",
+		)
+		.await;
 		assert_marker(&after.source, FROZEN, "the held capture after a reattach");
 	} else {
 		// Nothing exposes it separately, so there is nothing to put back, and
 		// saying so is better than reporting a no-op as a success.
-		let err = hold(HoldAction::Reattach(ReattachArgs { id: held.id.clone() }))
-			.await
-			.expect_err("a capture with no separate exposure cannot be reattached");
-		assert!(err.to_string().contains("not supported"), "{err}");
+		let err = hold(HoldAction::Reattach(ReattachArgs {
+			id: held.id.clone(),
+		}))
+		.await
+		.expect_err("a capture with no separate exposure cannot be reattached");
+		let err = bes_errors::one_line(&err).to_string();
+		assert!(err.contains("not supported"), "{err}");
 	}
 
 	// Give the capture sole claim on its ballast again before measuring what
@@ -322,9 +332,11 @@ async fn lifecycle<B: Backend>(backend: &B) {
 	}
 
 	// `bestool canopy hold drop`: the record, and the capture behind it.
-	hold(HoldAction::Drop(DropArgs { id: held.id.clone() }))
-		.await
-		.expect("dropping the hold");
+	hold(HoldAction::Drop(DropArgs {
+		id: held.id.clone(),
+	}))
+	.await
+	.expect("dropping the hold");
 
 	// Let a backend that frees asynchronously finish before anything is read.
 	backend.settle_store().await;
@@ -358,7 +370,8 @@ async fn lifecycle<B: Backend>(backend: &B) {
 async fn assert_state(record: &HoldRecord, want: CaptureState, when: &str) {
 	let got = capture_state(record).await;
 	assert_eq!(
-		got, want,
+		got,
+		want,
 		"hold {} reported {got:?} {when}; its capture reads at {}",
 		record.id,
 		record.source.display(),
@@ -368,7 +381,8 @@ async fn assert_state(record: &HoldRecord, want: CaptureState, when: &str) {
 /// The marker as read out of a tree, named so a failure says which tree.
 fn assert_marker(root: &Path, want: &[u8], what: &str) {
 	let path = root.join(MARKER);
-	let got = std::fs::read(&path).unwrap_or_else(|err| panic!("reading {}: {err}", path.display()));
+	let got =
+		std::fs::read(&path).unwrap_or_else(|err| panic!("reading {}: {err}", path.display()));
 	assert_eq!(
 		String::from_utf8_lossy(&got),
 		String::from_utf8_lossy(want),
@@ -440,10 +454,10 @@ async fn restore(backup_type: &str, backups_dir: &Path, hold_id: &str) -> Result
 /// state a restore refuses.
 #[cfg(windows)]
 async fn restore_err(record: &HoldRecord, backups_dir: &Path) -> String {
-	restore(&record.backup_type, backups_dir, &record.id)
+	let err = restore(&record.backup_type, backups_dir, &record.id)
 		.await
-		.expect_err("a restore from a capture that cannot be read has to refuse")
-		.to_string()
+		.expect_err("a restore from a capture that cannot be read has to refuse");
+	bes_errors::one_line(&err).to_string()
 }
 
 /// Release and forget the holds a backup type left behind. A lifecycle that
@@ -527,9 +541,9 @@ mod tests {
 	#[test]
 	fn only_this_types_record_files_match() {
 		for name in [
-			"hold-e2e-vss-20260915T053706Z",       // no extension
-			"hold-e2e-vss-notastamp.json",         // not an instant
-			"hold-e2e-vss.json",                   // no instant at all
+			"hold-e2e-vss-20260915T053706Z",         // no extension
+			"hold-e2e-vss-notastamp.json",           // not an instant
+			"hold-e2e-vss.json",                     // no instant at all
 			"tamanu-postgres-20260915T053706Z.json", // another type entirely
 		] {
 			assert_eq!(hold_id_of(name, "hold-e2e-vss"), None, "{name}");
@@ -554,11 +568,7 @@ async fn read_store<B: Backend>(backend: &B, when: &str) -> f64 {
 ///
 /// On failure, reports what it actually saw: a delta that never arrived and one
 /// that arrived too small are different problems, and so is a store that grew.
-async fn store_fell_by<B: Backend>(
-	backend: &B,
-	before: f64,
-	margin: f64,
-) -> Result<(), String> {
+async fn store_fell_by<B: Backend>(backend: &B, before: f64, margin: f64) -> Result<(), String> {
 	let deadline = std::time::Instant::now() + RECLAIM_WITHIN;
 	let mut readings = 0_u32;
 	let mut lowest = f64::MAX;

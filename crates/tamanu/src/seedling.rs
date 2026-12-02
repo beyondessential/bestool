@@ -16,13 +16,26 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use miette::{Report, miette};
+use snafu::{IntoError as _, Snafu};
 use tracing::{debug, info, warn};
 
 #[cfg(feature = "seedling")]
-mod oi;
+pub use oi::Error as OiError;
 #[cfg(feature = "seedling")]
 pub use oi::*;
+
+#[cfg(feature = "seedling")]
+mod oi;
+
+/// Why re-running elevated did not happen.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("{reason}, and this platform cannot elevate to reach it"))]
+	CannotElevate { reason: String },
+	#[snafu(display("{reason}, and elevating to reach it failed"))]
+	Elevate { reason: String, source: io::Error },
+}
 
 /// The daemon's service unit, installed and enabled by the Seedling package.
 pub const DAEMON_UNIT: &str = "seedling.service";
@@ -59,12 +72,6 @@ pub enum HostIdentity {
 }
 
 impl HostIdentity {
-	/// Whether the host carries an identity for us at all, regardless of
-	/// whether this process can read it.
-	pub fn present(&self) -> bool {
-		!matches!(self, Self::Absent)
-	}
-
 	/// Whether reaching this identity requires running elevated.
 	pub fn needs_elevation(&self) -> bool {
 		matches!(self, Self::NeedsElevation(_))
@@ -118,9 +125,9 @@ fn classify(path: PathBuf, probe: io::Result<()>, privileged: bool) -> HostIdent
 /// Returns only when sudo could not be run at all, hence the error return.
 ///
 /// spec: SEED#speaking-the-operator-interface
-pub async fn elevate(reason: &str) -> Report {
+pub async fn elevate(reason: &str) -> Error {
 	if !cfg!(unix) {
-		return miette!("{reason}, and this platform cannot elevate to reach it");
+		return CannotElevateSnafu { reason }.build();
 	}
 
 	info!(reason, "re-running elevated");
@@ -131,7 +138,7 @@ pub async fn elevate(reason: &str) -> Report {
 		.await
 	{
 		Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-		Err(err) => miette!("{reason}, and elevating to reach it failed: {err}"),
+		Err(err) => ElevateSnafu { reason }.into_error(err),
 	}
 }
 
@@ -164,7 +171,6 @@ mod tests {
 	fn a_readable_key_is_usable_as_is() {
 		let id = classify(path(), Ok(()), false);
 		assert_eq!(id, HostIdentity::Readable(path()));
-		assert!(id.present());
 		assert!(!id.needs_elevation());
 	}
 
@@ -172,7 +178,6 @@ mod tests {
 	fn a_missing_key_is_absent() {
 		let id = classify(path(), Err(io::Error::from(io::ErrorKind::NotFound)), false);
 		assert_eq!(id, HostIdentity::Absent);
-		assert!(!id.present());
 		assert!(!id.needs_elevation());
 	}
 
@@ -184,7 +189,6 @@ mod tests {
 			false,
 		);
 		assert_eq!(id, HostIdentity::NeedsElevation(path()));
-		assert!(id.present(), "the host does carry an identity for us");
 		assert!(id.needs_elevation());
 	}
 

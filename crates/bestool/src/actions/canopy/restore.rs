@@ -22,6 +22,7 @@ use std::{
 	sync::Arc,
 };
 
+use bes_errors::Result;
 use bestool_canopy::{
 	CanopyClient, TargetOutcome,
 	schema::{BackupPurpose, BackupTarget, ReportArgs, RunOutcome},
@@ -31,14 +32,13 @@ use bestool_kopia::{
 	build_kopia_command_with_s3, find_kopia_binary, proxy::TrafficStats,
 };
 use clap::Parser;
-use miette::{Context as _, IntoDiagnostic as _, Result, bail, miette};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::backup::{
 	base_url_of, build_client, config, connect_repo, hold, load_registration, method::RestoreOpts,
-	progress::ProgressReporter, run_kopia, run_kopia_visible, spawn_proxy,
-	transient_config_dir,
+	progress::ProgressReporter, run_kopia, run_kopia_visible, spawn_proxy, transient_config_dir,
 	trim_error,
 };
 use crate::actions::Context;
@@ -109,14 +109,11 @@ pub struct RestoreArgs {
 }
 
 pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
-	let dir = args
-		.backups_dir
-		.clone()
-		.unwrap_or_else(config::backups_dir);
+	let dir = args.backups_dir.clone().unwrap_or_else(config::backups_dir);
 	let def = config::find_def(&dir, &args.backup_type)
 		.await?
-		.ok_or_else(|| {
-			miette!(
+		.with_whatever_context(|| {
+			format!(
 				"no backup def for type '{}' in {}",
 				args.backup_type,
 				dir.display()
@@ -132,17 +129,19 @@ pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
 
 	let reg = load_registration(args.config.as_deref())
 		.await?
-		.ok_or_else(|| miette!("not registered with canopy; run `bestool canopy register` first"))?;
+		.whatever_context("not registered with canopy; run `bestool canopy register` first")?;
 	let server_id = reg
 		.server_id
 		.clone()
-		.ok_or_else(|| miette!("registration has no server id"))?;
+		.whatever_context("registration has no server id")?;
 	let client = build_client(base_url_of(&reg)?, reg.device_key.as_deref()).await?;
 
-	let target = match TargetOutcome::from_result(client.backup_target().await)? {
+	let target = match TargetOutcome::from_result(client.backup_target().await)
+		.whatever_context("fetching the backup target")?
+	{
 		TargetOutcome::Ready(target) => target,
 		TargetOutcome::Dormant => {
-			bail!("device is not authorised for this backup repository (cannot restore)")
+			whatever!("device is not authorised for this backup repository (cannot restore)")
 		}
 	};
 
@@ -166,7 +165,7 @@ pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
 		password: &target.repo_password.0,
 		config_path: &config_path,
 	};
-	let kopia = find_kopia_binary(None).ok_or_else(|| miette!("could not find the kopia binary"))?;
+	let kopia = find_kopia_binary(None).whatever_context("could not find the kopia binary")?;
 	connect_repo(
 		&kopia,
 		&s3env,
@@ -185,7 +184,7 @@ pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
 	let wanted = args
 		.id
 		.as_deref()
-		.ok_or_else(|| miette!("no snapshot id given"))?;
+		.whatever_context("no snapshot id given")?;
 	let snapshot = select_snapshot(&snapshots, wanted)?;
 	info!(
 		id = %snapshot.id,
@@ -205,7 +204,7 @@ pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
 		.map(|(follower_def, _)| follower_def.r#type.as_str())
 		.collect();
 	if args.target.is_some() && !follower_types.is_empty() {
-		bail!(
+		whatever!(
 			"--target redirects only '{}', but its followers ({}) would still restore over \
 			 their live paths; pass --no-followers and restore them separately if needed",
 			args.backup_type,
@@ -220,8 +219,8 @@ pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
 			"paired follower snapshot to restore after this one",
 		);
 	}
-	let clobber =
-		args.clobber || confirm_clobber_interactively(&args.backup_type, &follower_types)? == Some(true);
+	let clobber = args.clobber
+		|| confirm_clobber_interactively(&args.backup_type, &follower_types)? == Some(true);
 
 	// Sample the restore's S3 traffic to Canopy while it runs, so a long download
 	// shows progress. A restore has no engine cell and no freeze moment: the bytes
@@ -237,7 +236,15 @@ pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
 
 	// Perform the restore, capturing the outcome so it can be reported to canopy
 	// whether it succeeds or fails.
-	let outcome = run_restore(&kopia, &s3env, snapshot, &def, args.target.as_deref(), clobber).await;
+	let outcome = run_restore(
+		&kopia,
+		&s3env,
+		snapshot,
+		&def,
+		args.target.as_deref(),
+		clobber,
+	)
+	.await;
 
 	// Stop sampling before the final report.
 	reporter.stop().await;
@@ -263,7 +270,7 @@ pub async fn run(args: RestoreArgs, _ctx: Context) -> Result<()> {
 			clobber,
 		)
 		.await
-		.wrap_err_with(|| {
+		.with_whatever_context(|_| {
 			format!(
 				"'{}' is restored but its follower '{}' is not",
 				args.backup_type, follower_def.r#type
@@ -299,7 +306,7 @@ async fn restore_follower(
 		password: &target.repo_password.0,
 		config_path: &config_path,
 	};
-	let kopia = find_kopia_binary(None).ok_or_else(|| miette!("could not find the kopia binary"))?;
+	let kopia = find_kopia_binary(None).whatever_context("could not find the kopia binary")?;
 	connect_repo(
 		&kopia,
 		&s3env,
@@ -321,7 +328,15 @@ async fn restore_follower(
 	);
 	let outcome = run_restore(&kopia, &s3env, snapshot, def, None, clobber).await;
 	reporter.stop().await;
-	report_restore(client, run_id, &def.r#type, &outcome, &snapshot.id, proxy.traffic()).await;
+	report_restore(
+		client,
+		run_id,
+		&def.r#type,
+		&outcome,
+		&snapshot.id,
+		proxy.traffic(),
+	)
+	.await;
 	outcome
 }
 
@@ -346,7 +361,7 @@ async fn report_restore(
 		} else {
 			RunOutcome::Failure
 		})
-		.maybe_error(outcome.as_ref().err().map(trim_error))
+		.maybe_error(outcome.as_ref().err().map(|err| trim_error(err)))
 		.snapshot_id(snapshot_id.to_owned())
 		.s3_sent_raw_bytes(to_i64(traffic.sent_raw))
 		.s3_sent_payload_bytes(to_i64(traffic.sent_payload))
@@ -354,7 +369,10 @@ async fn report_restore(
 		.s3_received_payload_bytes(to_i64(traffic.received_payload))
 		.build();
 	if let Err(err) = client.backup_report(&report).await {
-		warn!("failed to report the restore to canopy: {err}");
+		warn!(
+			"failed to report the restore to canopy: {}",
+			bes_errors::one_line(&err)
+		);
 	}
 }
 
@@ -382,7 +400,7 @@ async fn run_restore(
 	ensure_free_space(&staging, snapshot.total_size()).await?;
 
 	let mut restore_cmd = build_kopia_command_with_s3(kopia, s3env, RunAs::CurrentUser)
-		.map_err(|e| miette!("{e}"))?;
+		.whatever_context("building the kopia command")?;
 	// Force kopia's progress display (a large restore is otherwise a silent wait)
 	// and run it against the inherited terminal so it's actually visible.
 	restore_cmd.arg("--progress");
@@ -426,7 +444,7 @@ async fn restore_from_hold(
 ) -> Result<()> {
 	let record = hold::load(hold_id).await?;
 	if record.backup_type != args.backup_type {
-		bail!(
+		whatever!(
 			"hold {hold_id} holds a '{}' capture, not '{}'",
 			record.backup_type,
 			args.backup_type
@@ -434,12 +452,12 @@ async fn restore_from_hold(
 	}
 	match hold::capture_state(&record).await {
 		hold::CaptureState::Present => {}
-		hold::CaptureState::Detached => bail!(
+		hold::CaptureState::Detached => whatever!(
 			"the capture behind hold {hold_id} is not mounted, so it cannot be read; \
 			 the capture behind it is often still intact, so expose it again with \
 			 `bestool canopy hold reattach {hold_id}` and restore from it"
 		),
-		hold::CaptureState::Gone => bail!(
+		hold::CaptureState::Gone => whatever!(
 			"the capture behind hold {hold_id} is gone, so it is not a rollback point; \
 			 drop it with `bestool canopy hold drop {hold_id}` and restore from the repository"
 		),
@@ -487,7 +505,7 @@ async fn restore_from_hold(
 	// to name the way through rather than only the shortfall.
 	ensure_free_space(&staging, needed)
 		.await
-		.wrap_err_with(|| staging_shortfall_hint(&args.backup_type, hold_id))?;
+		.with_whatever_context(|_| staging_shortfall_hint(&args.backup_type, hold_id))?;
 
 	copy_capture(&record.source, &staging).await?;
 
@@ -507,8 +525,7 @@ async fn restore_from_hold(
 async fn copy_capture(source: &std::path::Path, staging: &std::path::Path) -> Result<()> {
 	tokio::fs::create_dir_all(staging)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", staging.display()))?;
+		.with_whatever_context(|_| format!("creating {}", staging.display()))?;
 	let mut from = source.as_os_str().to_owned();
 	from.push("/.");
 	let status = tokio::process::Command::new("cp")
@@ -518,10 +535,12 @@ async fn copy_capture(source: &std::path::Path, staging: &std::path::Path) -> Re
 		.stdin(std::process::Stdio::null())
 		.status()
 		.await
-		.into_diagnostic()
-		.wrap_err("spawning cp")?;
+		.whatever_context("spawning cp")?;
 	if !status.success() {
-		bail!("copying the held capture into {} failed ({status})", staging.display());
+		whatever!(
+			"copying the held capture into {} failed ({status})",
+			staging.display()
+		);
 	}
 	Ok(())
 }
@@ -534,16 +553,27 @@ async fn copy_capture(source: &std::path::Path, staging: &std::path::Path) -> Re
 		// Mirror the tree with its ACLs, without retrying on a locked file: the
 		// capture is a frozen read-only snapshot, so a file that can't be read
 		// once won't become readable by waiting.
-		.args(["/E", "/COPYALL", "/DCOPY:DAT", "/R:0", "/W:0", "/NFL", "/NDL", "/NP"])
+		.args([
+			"/E",
+			"/COPYALL",
+			"/DCOPY:DAT",
+			"/R:0",
+			"/W:0",
+			"/NFL",
+			"/NDL",
+			"/NP",
+		])
 		.stdin(std::process::Stdio::null())
 		.status()
 		.await
-		.into_diagnostic()
-		.wrap_err("spawning robocopy")?;
+		.whatever_context("spawning robocopy")?;
 	// robocopy reports what it did in the exit code: below 8 is success (files
 	// copied, extras present, and so on); 8 and above is a genuine failure.
 	if status.code().is_none_or(|code| code >= 8) {
-		bail!("copying the held capture into {} failed ({status})", staging.display());
+		whatever!(
+			"copying the held capture into {} failed ({status})",
+			staging.display()
+		);
 	}
 	Ok(())
 }
@@ -560,8 +590,7 @@ async fn plan_followers(
 ) -> Result<Vec<(config::BackupDef, Snapshot)>> {
 	let mut plan = Vec::new();
 	let mut visited = std::collections::BTreeSet::from([backup_type.to_owned()]);
-	let mut leaders =
-		std::collections::VecDeque::from([(backup_type.to_owned(), primary.clone())]);
+	let mut leaders = std::collections::VecDeque::from([(backup_type.to_owned(), primary.clone())]);
 	while let Some((leader_type, leader_snapshot)) = leaders.pop_front() {
 		for follower_def in config::followers_of(dir, &leader_type).await? {
 			if !visited.insert(follower_def.r#type.clone()) {
@@ -588,7 +617,7 @@ fn select_paired<'a>(
 	follower_type: &str,
 ) -> Result<&'a Snapshot> {
 	let Some(leader_start) = leader.start_time else {
-		bail!(
+		whatever!(
 			"snapshot {} has no start time, so a '{follower_type}' snapshot cannot be paired with it; \
 			 restore '{follower_type}' explicitly by id, or skip it with --no-followers",
 			leader.id
@@ -603,8 +632,8 @@ fn select_paired<'a>(
 	candidates
 		.into_iter()
 		.find(|s| s.start_time.is_some_and(|t| t >= leader_start))
-		.ok_or_else(|| {
-			miette!(
+		.with_whatever_context(|| {
+			format!(
 				"no '{follower_type}' snapshot from host {} taken at or after {leader_start} \
 				 (an earlier one could lack content the restored data references); \
 				 take a new '{follower_type}' backup first, restore it explicitly by id, \
@@ -636,12 +665,11 @@ async fn ensure_free_space(staging: &std::path::Path, needed: Option<i64>) -> Re
 	let volume = staging.parent().unwrap_or(staging).to_path_buf();
 	crate::interactive::retry("ensuring enough free disk space", async || {
 		let available = fs4::available_space(&volume)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("checking free space on {}", volume.display()))?;
+			.with_whatever_context(|_| format!("checking free space on {}", volume.display()))?;
 		if available >= required {
 			return Ok(());
 		}
-		bail!(
+		whatever!(
 			"restoring needs about {} free on {} but only {} is available; free up space and retry",
 			super::space::fmt_bytes(required),
 			volume.display(),
@@ -653,12 +681,10 @@ async fn ensure_free_space(staging: &std::path::Path, needed: Option<i64>) -> Re
 
 async fn list_snapshots(kopia: &std::path::Path, s3env: &S3KopiaEnv<'_>) -> Result<Vec<Snapshot>> {
 	let mut cmd = build_kopia_command_with_s3(kopia, s3env, RunAs::CurrentUser)
-		.map_err(|e| miette!("{e}"))?;
+		.whatever_context("building the kopia command")?;
 	args_snapshot_list(&mut cmd);
 	let stdout = run_kopia(cmd, "snapshot list").await?;
-	serde_json::from_str(stdout.trim())
-		.into_diagnostic()
-		.wrap_err("parsing kopia snapshot list")
+	serde_json::from_str(stdout.trim()).whatever_context("parsing kopia snapshot list")
 }
 
 /// Pick the snapshot to restore from the repo's list by id prefix.
@@ -673,13 +699,13 @@ async fn list_snapshots(kopia: &std::path::Path, s3env: &S3KopiaEnv<'_>) -> Resu
 fn select_snapshot<'a>(snapshots: &'a [Snapshot], id: &str) -> Result<&'a Snapshot> {
 	let mut hits = snapshots.iter().filter(|s| s.id.starts_with(id));
 	let Some(first) = hits.next() else {
-		bail!(
+		whatever!(
 			"no snapshot matching id '{id}' in the repository{}",
 			available_snapshots_hint(snapshots)
 		);
 	};
 	if hits.next().is_some() {
-		bail!("snapshot id '{id}' is ambiguous; give more characters");
+		whatever!("snapshot id '{id}' is ambiguous; give more characters");
 	}
 	Ok(first)
 }
@@ -694,7 +720,10 @@ fn available_snapshots_hint(snapshots: &[Snapshot]) -> String {
 	const MAX: usize = 20;
 	let mut sorted: Vec<&Snapshot> = snapshots.iter().collect();
 	sorted.sort_by_key(|s| std::cmp::Reverse(s.end_time.or(s.start_time)));
-	let mut out = format!("; {} snapshot(s) available (id, source, taken):", snapshots.len());
+	let mut out = format!(
+		"; {} snapshot(s) available (id, source, taken):",
+		snapshots.len()
+	);
 	for s in sorted.iter().take(MAX) {
 		let taken = s
 			.end_time
@@ -781,8 +810,7 @@ fn read_line() -> Result<String> {
 	let mut buf = String::new();
 	std::io::stdin()
 		.read_line(&mut buf)
-		.into_diagnostic()
-		.wrap_err("reading confirmation")?;
+		.whatever_context("reading confirmation")?;
 	Ok(buf)
 }
 
@@ -857,7 +885,6 @@ mod tests {
 		assert!(err.contains("no snapshots"));
 	}
 
-
 	#[tokio::test]
 	async fn ensure_free_space_skips_unknown_size() {
 		// No snapshot size: nothing to check, so it never touches the filesystem.
@@ -888,16 +915,39 @@ mod tests {
 	fn a_staging_shortfall_names_the_way_through() {
 		let hint = staging_shortfall_hint("tamanu-postgres", "tamanu-postgres-20260915T052531Z");
 		assert!(hint.contains("--in-place"), "got: {hint}");
-		assert!(hint.contains("tamanu-postgres-20260915T052531Z"), "got: {hint}");
+		assert!(
+			hint.contains("tamanu-postgres-20260915T052531Z"),
+			"got: {hint}"
+		);
 	}
 
 	#[test]
 	fn pairs_earliest_follower_at_or_after_leader() {
-		let leader = typed_snap("db1", "srv", "tamanu-postgres", Some("2026-08-01T03:00:00Z"));
+		let leader = typed_snap(
+			"db1",
+			"srv",
+			"tamanu-postgres",
+			Some("2026-08-01T03:00:00Z"),
+		);
 		let snaps = vec![
-			typed_snap("blob-early", "srv", "tamanu-secrets", Some("2026-08-01T02:00:00Z")),
-			typed_snap("blob-next", "srv", "tamanu-secrets", Some("2026-08-01T03:10:00Z")),
-			typed_snap("blob-later", "srv", "tamanu-secrets", Some("2026-08-02T03:10:00Z")),
+			typed_snap(
+				"blob-early",
+				"srv",
+				"tamanu-secrets",
+				Some("2026-08-01T02:00:00Z"),
+			),
+			typed_snap(
+				"blob-next",
+				"srv",
+				"tamanu-secrets",
+				Some("2026-08-01T03:10:00Z"),
+			),
+			typed_snap(
+				"blob-later",
+				"srv",
+				"tamanu-secrets",
+				Some("2026-08-02T03:10:00Z"),
+			),
 			leader.clone(),
 		];
 		let paired = select_paired(&snaps, &leader, "tamanu-secrets").unwrap();
@@ -906,9 +956,19 @@ mod tests {
 
 	#[test]
 	fn pairs_at_identical_start_time() {
-		let leader = typed_snap("db1", "srv", "tamanu-postgres", Some("2026-08-01T03:00:00Z"));
+		let leader = typed_snap(
+			"db1",
+			"srv",
+			"tamanu-postgres",
+			Some("2026-08-01T03:00:00Z"),
+		);
 		let snaps = vec![
-			typed_snap("blob-same", "srv", "tamanu-secrets", Some("2026-08-01T03:00:00Z")),
+			typed_snap(
+				"blob-same",
+				"srv",
+				"tamanu-secrets",
+				Some("2026-08-01T03:00:00Z"),
+			),
 			leader.clone(),
 		];
 		assert_eq!(
@@ -921,9 +981,19 @@ mod tests {
 	fn refuses_an_earlier_follower() {
 		// Only an earlier store capture exists: it may lack content the restored
 		// database references, so it is never selected.
-		let leader = typed_snap("db1", "srv", "tamanu-postgres", Some("2026-08-01T03:00:00Z"));
+		let leader = typed_snap(
+			"db1",
+			"srv",
+			"tamanu-postgres",
+			Some("2026-08-01T03:00:00Z"),
+		);
 		let snaps = vec![
-			typed_snap("blob-early", "srv", "tamanu-secrets", Some("2026-08-01T02:00:00Z")),
+			typed_snap(
+				"blob-early",
+				"srv",
+				"tamanu-secrets",
+				Some("2026-08-01T02:00:00Z"),
+			),
 			leader.clone(),
 		];
 		let err = select_paired(&snaps, &leader, "tamanu-secrets")
@@ -937,10 +1007,25 @@ mod tests {
 	fn pairing_ignores_other_hosts_and_types() {
 		// The repository is shared by the whole group: another server's store
 		// snapshots and other types on this server must not pair.
-		let leader = typed_snap("db1", "srv", "tamanu-postgres", Some("2026-08-01T03:00:00Z"));
+		let leader = typed_snap(
+			"db1",
+			"srv",
+			"tamanu-postgres",
+			Some("2026-08-01T03:00:00Z"),
+		);
 		let snaps = vec![
-			typed_snap("blob-elsewhere", "other-srv", "tamanu-secrets", Some("2026-08-01T03:10:00Z")),
-			typed_snap("db2", "srv", "tamanu-postgres", Some("2026-08-01T03:10:00Z")),
+			typed_snap(
+				"blob-elsewhere",
+				"other-srv",
+				"tamanu-secrets",
+				Some("2026-08-01T03:10:00Z"),
+			),
+			typed_snap(
+				"db2",
+				"srv",
+				"tamanu-postgres",
+				Some("2026-08-01T03:10:00Z"),
+			),
 			leader.clone(),
 		];
 		assert!(select_paired(&snaps, &leader, "tamanu-secrets").is_err());
@@ -950,7 +1035,12 @@ mod tests {
 	fn refuses_pairing_without_a_leader_start_time() {
 		let leader = typed_snap("db1", "srv", "tamanu-postgres", None);
 		let snaps = vec![
-			typed_snap("blob", "srv", "tamanu-secrets", Some("2026-08-01T03:10:00Z")),
+			typed_snap(
+				"blob",
+				"srv",
+				"tamanu-secrets",
+				Some("2026-08-01T03:10:00Z"),
+			),
 			leader.clone(),
 		];
 		assert!(select_paired(&snaps, &leader, "tamanu-secrets").is_err());

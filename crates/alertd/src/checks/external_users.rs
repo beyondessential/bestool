@@ -36,16 +36,34 @@ use std::{collections::HashMap, time::Duration};
 #[cfg(any(test, unix))]
 use std::collections::HashSet;
 
+use bes_errors::one_line;
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::task::spawn_blocking;
+use snafu::{ResultExt as _, Snafu};
+use tokio::task::{JoinError, spawn_blocking};
 use tracing::{debug, trace, warn};
 
 use super::MachineCx;
 use crate::Stat;
 use crate::check::Check;
 use crate::store::{CheckStoreJson, Lifetime};
+
+/// Why a session-listing tool could not be run.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("running {tool}"))]
+	RunTool {
+		tool: &'static str,
+		source: std::io::Error,
+	},
+	#[snafu(display("waiting for {tool} to run"))]
+	JoinTool {
+		tool: &'static str,
+		source: JoinError,
+	},
+}
 
 /// What this check remembers between sweeps, within the machine's own store.
 const STATE_KEY: &str = "external_users";
@@ -90,7 +108,7 @@ pub async fn run(ctx: MachineCx) -> Check {
 			return Check::broken(
 				"external_users",
 				"could not enumerate logins",
-				err.to_string(),
+				one_line(&err).to_string(),
 			);
 		}
 	};
@@ -270,7 +288,7 @@ enum CollectOutcome {
 }
 
 #[cfg(unix)]
-async fn collect_users() -> miette::Result<CollectOutcome> {
+async fn collect_users() -> Result<CollectOutcome, Error> {
 	let output = spawn_blocking(|| {
 		duct::cmd!("who")
 			.stdout_capture()
@@ -279,8 +297,8 @@ async fn collect_users() -> miette::Result<CollectOutcome> {
 			.run()
 	})
 	.await
-	.map_err(|e| miette::miette!("running who: {e}"))?
-	.map_err(|e| miette::miette!("running who: {e}"))?;
+	.context(JoinToolSnafu { tool: "who" })?
+	.context(RunToolSnafu { tool: "who" })?;
 
 	if !output.status.success() {
 		let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -534,7 +552,7 @@ fn parse_live_ttys(text: &str) -> HashSet<String> {
 }
 
 #[cfg(windows)]
-async fn collect_users() -> miette::Result<CollectOutcome> {
+async fn collect_users() -> Result<CollectOutcome, Error> {
 	let output = spawn_blocking(|| {
 		duct::cmd!("quser")
 			.stdout_capture()
@@ -543,8 +561,8 @@ async fn collect_users() -> miette::Result<CollectOutcome> {
 			.run()
 	})
 	.await
-	.map_err(|e| miette::miette!("running quser: {e}"))?
-	.map_err(|e| miette::miette!("running quser: {e}"))?;
+	.context(JoinToolSnafu { tool: "quser" })?
+	.context(RunToolSnafu { tool: "quser" })?;
 
 	let stderr = String::from_utf8_lossy(&output.stderr);
 	// `quser` returns exit code 1 + "No User exists for *" when the session
@@ -575,7 +593,7 @@ async fn collect_users() -> miette::Result<CollectOutcome> {
 }
 
 #[cfg(not(any(unix, windows)))]
-async fn collect_users() -> miette::Result<CollectOutcome> {
+async fn collect_users() -> Result<CollectOutcome, Error> {
 	Ok(CollectOutcome::Unsupported(
 		"session enumeration not implemented for this platform".into(),
 	))
@@ -822,7 +840,7 @@ fn is_tailscale_v6(ip: std::net::Ipv6Addr) -> bool {
 	s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
 }
 
-async fn tailscale_whois(addr: &str) -> miette::Result<Option<String>> {
+async fn tailscale_whois(addr: &str) -> Result<Option<String>, Error> {
 	let stripped = addr.split('%').next().unwrap_or(addr).to_owned();
 	let output = spawn_blocking(move || {
 		duct::cmd!("tailscale", "whois", "--json", &stripped)
@@ -832,8 +850,12 @@ async fn tailscale_whois(addr: &str) -> miette::Result<Option<String>> {
 			.run()
 	})
 	.await
-	.map_err(|e| miette::miette!("running tailscale whois: {e}"))?
-	.map_err(|e| miette::miette!("running tailscale whois: {e}"))?;
+	.context(JoinToolSnafu {
+		tool: "tailscale whois",
+	})?
+	.context(RunToolSnafu {
+		tool: "tailscale whois",
+	})?;
 
 	if !output.status.success() {
 		return Ok(None);

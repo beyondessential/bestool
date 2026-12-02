@@ -4,7 +4,8 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use miette::{IntoDiagnostic as _, Result, miette};
+use bes_errors::Result;
+use snafu::{OptionExt as _, ResultExt as _};
 use tracing::instrument;
 
 #[instrument(level = "debug")]
@@ -35,7 +36,7 @@ pub fn find_postgres_bin(name: &str) -> Result<OsString> {
 #[tracing::instrument(level = "debug")]
 fn find_from_installation(root: &str, name: &str) -> Result<OsString> {
 	let version = fs::read_dir(root)
-		.into_diagnostic()?
+		.with_whatever_context(|_| format!("reading the Postgres root {root}"))?
 		.filter_map(|res| {
 			res.map(|dir| {
 				dir.file_name()
@@ -52,8 +53,8 @@ fn find_from_installation(root: &str, name: &str) -> Result<OsString> {
 				.map(|n| n.parse::<u32>().unwrap())
 				.unwrap_or(u32::MAX)
 		})
-		.ok_or_else(|| miette!("the Postgres root {root} is empty"))?
-		.into_diagnostic()?;
+		.with_whatever_context(|| format!("the Postgres root {root} is empty"))?
+		.with_whatever_context(|_| format!("reading the Postgres root {root}"))?;
 
 	let exec_file_name = if cfg!(windows) {
 		format!("{name}.exe")

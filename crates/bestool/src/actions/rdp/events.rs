@@ -1,6 +1,7 @@
+use bes_errors::Result;
 use jiff::Timestamp;
-use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use serde::{Deserialize, Serialize};
+use snafu::{OptionExt as _, ResultExt as _};
 use tracing::{debug, trace};
 
 /// One decoded TerminalServices-LocalSessionManager event.
@@ -90,18 +91,15 @@ async fn run_wevtutil(query: &str) -> Result<String> {
 		.run()
 	})
 	.await
-	.into_diagnostic()?
-	.into_diagnostic()
-	.wrap_err("running wevtutil")?;
+	.whatever_context("the wevtutil task panicked")?
+	.whatever_context("running wevtutil")?;
 
-	String::from_utf8(output.stdout)
-		.into_diagnostic()
-		.wrap_err("wevtutil output was not utf-8")
+	String::from_utf8(output.stdout).whatever_context("wevtutil output was not utf-8")
 }
 
 #[cfg(not(windows))]
 async fn run_wevtutil(_query: &str) -> Result<String> {
-	Err(miette!("rdp monitor is only available on Windows"))
+	snafu::whatever!("rdp monitor is only available on Windows")
 }
 
 /// Parse a `<Events>…</Events>` XML blob as produced by `wevtutil qe /e:Events`.
@@ -117,15 +115,13 @@ fn parse_events(xml: &str) -> Result<Vec<Event>> {
 		return Ok(Vec::new());
 	}
 
-	let events: Events = quick_xml::de::from_str(trimmed)
-		.into_diagnostic()
-		.wrap_err("parsing event XML")?;
+	let events: Events = quick_xml::de::from_str(trimmed).whatever_context("parsing event XML")?;
 
 	let mut out = Vec::with_capacity(events.event.len());
 	for raw in events.event {
 		match decode(raw) {
 			Ok(ev) => out.push(ev),
-			Err(err) => debug!(?err, "skipping unparsable event"),
+			Err(err) => debug!(err = %bes_errors::one_line(&err), "skipping unparsable event"),
 		}
 	}
 	out.sort_by_key(|e| e.record_id);
@@ -187,14 +183,15 @@ struct RawEventXml {
 
 fn decode(raw: RawEvent) -> Result<Event> {
 	let id = raw.system.event_id.text;
-	let kind = EventKind::from_id(id).ok_or_else(|| miette!("unexpected event id {id}"))?;
+	let kind =
+		EventKind::from_id(id).with_whatever_context(|| format!("unexpected event id {id}"))?;
 	let inner = raw
 		.user_data
-		.ok_or_else(|| miette!("event {id} missing UserData"))?
+		.with_whatever_context(|| format!("event {id} missing UserData"))?
 		.event_xml;
 	let session_id = inner
 		.session_id
-		.ok_or_else(|| miette!("event {id} missing SessionID"))?
+		.with_whatever_context(|| format!("event {id} missing SessionID"))?
 		.text;
 	let user = inner.user.map(|u| u.text).unwrap_or_default();
 	let address = inner.address.map(|a| a.text).filter(|s| !s.is_empty());
@@ -203,8 +200,7 @@ fn decode(raw: RawEvent) -> Result<Event> {
 		.time_created
 		.system_time
 		.parse::<Timestamp>()
-		.into_diagnostic()
-		.wrap_err("parsing event timestamp")?;
+		.whatever_context("parsing event timestamp")?;
 	Ok(Event {
 		kind,
 		session_id,

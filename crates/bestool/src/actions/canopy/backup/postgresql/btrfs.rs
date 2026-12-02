@@ -13,8 +13,9 @@
 
 use std::path::{Path, PathBuf};
 
+use bes_errors::Result;
 use jiff::Timestamp;
-use miette::{Context as _, IntoDiagnostic as _, Result, bail, miette};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::{info, warn};
 
 use super::{
@@ -72,7 +73,7 @@ async fn mount_toplevel(fsdev: &str, at: &Path) -> Result<()> {
 	sys::mkdir(at).await?;
 	sys::run_ok("mount", &["-o", "subvolid=5", "--", fsdev, sys::path(at)])
 		.await
-		.wrap_err_with(|| format!("mounting the top level of {fsdev} at {}", at.display()))
+		.with_whatever_context(|_| format!("mounting the top level of {fsdev} at {}", at.display()))
 }
 
 /// The stable mount path for a backup type (see [`super::stable_source_dir`]).
@@ -142,7 +143,10 @@ pub async fn prepare(
 	// Ask now, while the snapshot is demonstrably the subvolume's state: this is
 	// the generation a later restore diffs the live subvolume against, and the
 	// identity of the subvolume it has to diff.
-	mounts.generation = match (generation_of(&snapshot_path).await, subvolume_uuid(&base_mount).await) {
+	mounts.generation = match (
+		generation_of(&snapshot_path).await,
+		subvolume_uuid(&base_mount).await,
+	) {
 		(Some(generation), Some(uuid)) => Some((generation, uuid)),
 		// Without both there is nothing a restore could safely act on.
 		_ => None,
@@ -174,14 +178,17 @@ pub async fn teardown(mounts: Mounts) -> Result<()> {
 		sys::umount(&mounts.kopia_mount).await;
 		sys::rmdir(&mounts.kopia_mount).await;
 	}
-	if !mounts.snapshot_path.as_os_str().is_empty() {
-		let _ = sys::run_ok(
+	if !mounts.snapshot_path.as_os_str().is_empty()
+		&& let Err(err) = sys::run_ok(
 			"btrfs",
 			&["subvolume", "delete", sys::path(&mounts.snapshot_path)],
 		)
 		.await
-		.map_err(|err| miette!("deleting snapshot subvolume: {err}"))
-		.inspect_err(|err| warn!("{err}"));
+	{
+		warn!(
+			"deleting snapshot subvolume: {}",
+			bes_errors::one_line(&err)
+		);
 	}
 	if !mounts.toplevel_mount.as_os_str().is_empty() {
 		sys::umount(&mounts.toplevel_mount).await;
@@ -214,8 +221,8 @@ pub async fn hold(
 ) -> Result<(PathBuf, HeldCapture, Option<DivergenceMark>)> {
 	let rel = source
 		.strip_prefix(&mounts.kopia_mount)
-		.map_err(|_| {
-			miette!(
+		.with_whatever_context(|_| {
+			format!(
 				"{} is not under the capture's mount {}",
 				source.display(),
 				mounts.kopia_mount.display()
@@ -225,7 +232,7 @@ pub async fn hold(
 	let run_name = mounts
 		.snapshot_path
 		.file_name()
-		.ok_or_else(|| miette!("the capture has no snapshot subvolume to hold"))?
+		.whatever_context("the capture has no snapshot subvolume to hold")?
 		.to_owned();
 
 	let held_toplevel = held_toplevel_mount(id);
@@ -243,9 +250,9 @@ pub async fn hold(
 	if let Err(err) = tokio::fs::rename(&from, &held_snapshot).await {
 		sys::umount(&held_toplevel).await;
 		sys::rmdir(&held_toplevel).await;
-		return Err(err)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("renaming {} to {}", from.display(), held_snapshot.display()));
+		return Err(err).with_whatever_context(|_| {
+			format!("renaming {} to {}", from.display(), held_snapshot.display())
+		});
 	}
 
 	info!(hold = %id, snapshot = %held_snapshot.display(), "held btrfs snapshot");
@@ -263,13 +270,14 @@ pub async fn hold(
 		mount: held_mount.clone(),
 		fsdev: Some(mounts.fsdev.clone()),
 	};
-	let mark = mounts
-		.generation
-		.clone()
-		.map(|(generation, uuid)| DivergenceMark::BtrfsGeneration {
-			generation,
-			subvolume: Some(uuid),
-		});
+	let mark =
+		mounts
+			.generation
+			.clone()
+			.map(|(generation, uuid)| DivergenceMark::BtrfsGeneration {
+				generation,
+				subvolume: Some(uuid),
+			});
 
 	sys::mkdir(&held_mount).await?;
 	if let Some(parent) = held_mount.parent() {
@@ -289,7 +297,7 @@ pub async fn hold(
 		// The capture itself survived the rename, so release what we can name and
 		// report the failure rather than stranding a subvolume nothing records.
 		let _ = release(&capture).await;
-		return Err(err).wrap_err("mounting the held snapshot");
+		return Err(err).whatever_context("mounting the held snapshot");
 	}
 
 	Ok((held_mount.join(rel), capture, mark))
@@ -304,10 +312,20 @@ async fn generation_of(subvol: &Path) -> Option<u64> {
 	const UNREACHABLE_GENERATION: &str = "9223372036854775807";
 	let out = sys::capture(
 		"btrfs",
-		&["subvolume", "find-new", sys::path(subvol), UNREACHABLE_GENERATION],
+		&[
+			"subvolume",
+			"find-new",
+			sys::path(subvol),
+			UNREACHABLE_GENERATION,
+		],
 	)
 	.await
-	.inspect_err(|err| warn!("could not read the snapshot's generation: {err}"))
+	.inspect_err(|err| {
+		warn!(
+			"could not read the snapshot's generation: {}",
+			bes_errors::one_line(err)
+		)
+	})
 	.ok()?;
 	parse_transid_marker(&out)
 }
@@ -320,7 +338,12 @@ async fn generation_of(subvol: &Path) -> Option<u64> {
 async fn subvolume_uuid(path: &Path) -> Option<String> {
 	let out = sys::capture("btrfs", &["subvolume", "show", "--", sys::path(path)])
 		.await
-		.inspect_err(|err| warn!("could not read the subvolume's identity: {err}"))
+		.inspect_err(|err| {
+			warn!(
+				"could not read the subvolume's identity: {}",
+				bes_errors::one_line(err)
+			)
+		})
 		.ok()?;
 	super::super::hold::parse_subvolume_uuid(&out)
 }
@@ -351,18 +374,18 @@ pub async fn reattach_held(
 	fsdev: Option<&str>,
 ) -> Result<()> {
 	let Some(fsdev) = fsdev else {
-		bail!(
+		whatever!(
 			"hold record has no device recorded, so {} cannot be mounted again; \
 			 the subvolume is still on the filesystem and can be mounted by hand",
 			mount.display()
 		);
 	};
 	if !fsdev.starts_with('/') {
-		bail!("hold record's device {fsdev:?} is not an absolute path");
+		whatever!("hold record's device {fsdev:?} is not an absolute path");
 	}
 	let held_name = snapshot_path
 		.file_name()
-		.ok_or_else(|| miette!("hold record names no subvolume to mount"))?
+		.whatever_context("hold record names no subvolume to mount")?
 		.to_string_lossy()
 		.into_owned();
 
@@ -370,7 +393,7 @@ pub async fn reattach_held(
 		mount_toplevel(fsdev, toplevel_mount).await?;
 	}
 	if !snapshot_path.exists() {
-		bail!(
+		whatever!(
 			"the held subvolume {} is not on the filesystem, so there is nothing to \
 			 mount: this hold is not a rollback point",
 			snapshot_path.display()
@@ -393,7 +416,7 @@ pub async fn reattach_held(
 			],
 		)
 		.await
-		.wrap_err_with(|| format!("mounting the held subvolume at {}", mount.display()))?;
+		.with_whatever_context(|_| format!("mounting the held subvolume at {}", mount.display()))?;
 	}
 	Ok(())
 }
@@ -416,7 +439,7 @@ pub async fn release_held(
 		// to be checked here: without the top level the delete quietly does
 		// nothing and the caller would drop the record over a live subvolume.
 		let Some(fsdev) = fsdev else {
-			bail!(
+			whatever!(
 				"hold record has no device recorded, so {} cannot be mounted to delete \
 				 {}; mount the filesystem's top level there by hand and drop the hold \
 				 again",
@@ -425,7 +448,7 @@ pub async fn release_held(
 			);
 		};
 		if !fsdev.starts_with('/') {
-			bail!("hold record's device {fsdev:?} is not an absolute path");
+			whatever!("hold record's device {fsdev:?} is not an absolute path");
 		}
 
 		mount_toplevel(fsdev, toplevel_mount).await?;
@@ -459,9 +482,12 @@ async fn reap_stale(fsdev: &str, kopia_mount: &Path) {
 
 	let reap_mount = PathBuf::from(format!("{TOPLEVEL_MOUNT_PREFIX}.reap-{}", sys::run_token()));
 	if sys::mkdir(&reap_mount).await.is_ok()
-		&& sys::run_ok("mount", &["-o", "subvolid=5", fsdev, sys::path(&reap_mount)])
-			.await
-			.is_ok()
+		&& sys::run_ok(
+			"mount",
+			&["-o", "subvolid=5", fsdev, sys::path(&reap_mount)],
+		)
+		.await
+		.is_ok()
 	{
 		if let Ok(subs) = sys::glob_prefix(sys::path(&reap_mount), SNAPSHOT_INFIX) {
 			for sub in subs {
@@ -637,7 +663,8 @@ mod e2e {
 	#[tokio::test]
 	#[ignore = "needs root and a loopback btrfs filesystem"]
 	async fn a_hold_whose_subvolume_is_gone_refuses() {
-		let dir = std::env::temp_dir().join(format!("bestool-hold-e2e-gone-{}", std::process::id()));
+		let dir =
+			std::env::temp_dir().join(format!("bestool-hold-e2e-gone-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
 		let image = dir.join("fs.img");
 

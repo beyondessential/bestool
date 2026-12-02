@@ -12,6 +12,8 @@
 //! current chunk is held in memory (minio-go's default chunk is 64 KiB), so an
 //! arbitrarily large object streams through without being buffered whole.
 
+use snafu::{OptionExt as _, Snafu, ensure};
+
 use super::sigv4;
 
 /// Largest single chunk payload the proxy will buffer and re-sign. Far above the
@@ -25,33 +27,21 @@ pub const MAX_CHUNK_SIZE: usize = 8 * 1024 * 1024;
 const MAX_HEADER_LEN: usize = 1024;
 
 /// Malformed or oversized `aws-chunked` framing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChunkError {
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[non_exhaustive]
+pub enum Error {
 	/// A chunk header's size field was not valid hex.
+	#[snafu(display("invalid chunk size in aws-chunked framing"))]
 	BadSize,
 	/// A chunk declared a payload larger than [`MAX_CHUNK_SIZE`].
+	#[snafu(display("aws-chunked chunk of {size} bytes exceeds the {MAX_CHUNK_SIZE}-byte limit"))]
 	ChunkTooLarge { size: usize },
 	/// A chunk header line ran past [`MAX_HEADER_LEN`] without terminating.
+	#[snafu(display(
+		"aws-chunked chunk header exceeded {MAX_HEADER_LEN} bytes without terminating"
+	))]
 	HeaderTooLong,
 }
-
-impl std::fmt::Display for ChunkError {
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		match self {
-			ChunkError::BadSize => f.write_str("invalid chunk size in aws-chunked framing"),
-			ChunkError::ChunkTooLarge { size } => write!(
-				f,
-				"aws-chunked chunk of {size} bytes exceeds the {MAX_CHUNK_SIZE}-byte limit"
-			),
-			ChunkError::HeaderTooLong => write!(
-				f,
-				"aws-chunked chunk header exceeded {MAX_HEADER_LEN} bytes without terminating"
-			),
-		}
-	}
-}
-
-impl std::error::Error for ChunkError {}
 
 /// Re-signs an `aws-chunked` request body chunk by chunk as bytes arrive.
 pub struct ChunkResigner {
@@ -85,25 +75,24 @@ impl ChunkResigner {
 	/// Feed freshly-read body bytes; returns the re-signed bytes ready to
 	/// forward upstream (every complete chunk now available). Bytes for a chunk
 	/// not yet wholly received are retained until the rest arrives.
-	pub fn push(&mut self, input: &[u8]) -> Result<Vec<u8>, ChunkError> {
+	pub fn push(&mut self, input: &[u8]) -> Result<Vec<u8>, Error> {
 		self.buf.extend_from_slice(input);
 		let mut out = Vec::new();
 		let mut cursor = 0;
 		loop {
 			let Some(rel) = find(&self.buf[cursor..], b"\r\n") else {
 				// No complete header line yet; reject an unterminated one.
-				if self.buf.len().saturating_sub(cursor) > MAX_HEADER_LEN {
-					return Err(ChunkError::HeaderTooLong);
-				}
+				ensure!(
+					self.buf.len().saturating_sub(cursor) <= MAX_HEADER_LEN,
+					HeaderTooLongSnafu
+				);
 				break;
 			};
 			let header_end = cursor + rel;
 			let line = &self.buf[cursor..header_end];
 			let hexsize = line.split(|&b| b == b';').next().unwrap_or(line);
-			let size = parse_hex(hexsize).ok_or(ChunkError::BadSize)?;
-			if size > MAX_CHUNK_SIZE {
-				return Err(ChunkError::ChunkTooLarge { size });
-			}
+			let size = parse_hex(hexsize).context(BadSizeSnafu)?;
+			ensure!(size <= MAX_CHUNK_SIZE, ChunkTooLargeSnafu { size });
 			let data_start = header_end + 2;
 			// header line + CRLF + data + trailing CRLF (size is bounded above,
 			// so this cannot overflow)
@@ -222,7 +211,7 @@ mod tests {
 	fn bad_hex_size_errors() {
 		let mut r = resigner();
 		let err = r.push(b"zzzz;chunk-signature=x\r\ndata\r\n").unwrap_err();
-		assert_eq!(err, ChunkError::BadSize);
+		assert_eq!(err, Error::BadSize);
 	}
 
 	#[test]
@@ -232,13 +221,13 @@ mod tests {
 		// alone, before any payload is buffered.
 		let header = format!("2000000;chunk-signature={}\r\n", "0".repeat(64));
 		let err = r.push(header.as_bytes()).unwrap_err();
-		assert_eq!(err, ChunkError::ChunkTooLarge { size: 0x2000000 });
+		assert_eq!(err, Error::ChunkTooLarge { size: 0x2000000 });
 	}
 
 	#[test]
 	fn unterminated_header_errors() {
 		let mut r = resigner();
 		let err = r.push(&vec![b'a'; MAX_HEADER_LEN + 1]).unwrap_err();
-		assert_eq!(err, ChunkError::HeaderTooLong);
+		assert_eq!(err, Error::HeaderTooLong);
 	}
 }

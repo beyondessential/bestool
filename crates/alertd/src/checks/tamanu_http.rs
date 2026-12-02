@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
-use super::{TamanuCx, fmt_chain};
+use bes_errors::one_line;
+
+use super::TamanuCx;
 use crate::{Stat, check::Check, local_http};
 
 const PING_URL: &str = "http://localhost/api/public/ping";
@@ -46,7 +48,7 @@ pub async fn run(_ctx: TamanuCx) -> Check {
 		Err(err) => Check::fail(
 			"tamanu_http",
 			format!("could not reach {PING_URL}"),
-			fmt_chain(&err),
+			one_line(&err).to_string(),
 		),
 	};
 

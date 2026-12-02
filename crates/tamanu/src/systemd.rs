@@ -11,10 +11,143 @@
 
 use std::collections::HashSet;
 
+use snafu::Snafu;
+#[cfg(target_os = "linux")]
+use zbus_systemd::zbus;
+
 #[cfg(target_os = "linux")]
 pub use linux::*;
 #[cfg(not(target_os = "linux"))]
 pub use stub::*;
+
+/// Why a call to the systemd manager failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[cfg(target_os = "linux")]
+	#[snafu(display("systemd {operation} did not answer within {after:?}"))]
+	Timeout {
+		operation: &'static str,
+		after: std::time::Duration,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("opening the system D-Bus connection"))]
+	Connect {
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("reaching the systemd manager"))]
+	Manager {
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("listing units matching {}", patterns.join(", ")))]
+	ListUnits {
+		patterns: Vec<String>,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("listing unit files matching {}", patterns.join(", ")))]
+	ListUnitFiles {
+		patterns: Vec<String>,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("systemd get_unit({unit})"))]
+	GetUnit {
+		unit: String,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("reaching the service {unit}"))]
+	Service {
+		unit: String,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("systemd get_unit_by_pid({pid})"))]
+	GetUnitByPid {
+		pid: u32,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("reaching the unit for pid {pid}"))]
+	Unit {
+		pid: u32,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("reading the unit id for pid {pid}"))]
+	UnitId {
+		pid: u32,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("systemd get_unit_file_state({unit})"))]
+	GetUnitFileState {
+		unit: String,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("{verb} {unit}"))]
+	Job {
+		verb: &'static str,
+		unit: String,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("disable {}", units.join(", ")))]
+	Disable {
+		units: Vec<String>,
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("subscribing to systemd job completions"))]
+	SubscribeJobs {
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("reading a JobRemoved signal"))]
+	ReadJobRemoved {
+		#[snafu(source(from(zbus::Error, Box::new)))]
+		source: Box<zbus::Error>,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("{verb} {unit}: job ended with result {result}"))]
+	JobFailed {
+		verb: &'static str,
+		unit: String,
+		result: String,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display(
+		"JobRemoved stream closed before {verb} of {} completed",
+		units.join(", ")
+	))]
+	JobStreamClosed {
+		verb: &'static str,
+		units: Vec<String>,
+	},
+	#[cfg(not(target_os = "linux"))]
+	#[snafu(display("systemd is only available on Linux"))]
+	Unsupported,
+}
+
+/// A result defaulting to this module's [`Error`].
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Snapshot of one entry from `ListUnitsByPatterns`.
 ///
@@ -96,7 +229,7 @@ where
 #[cfg(target_os = "linux")]
 mod linux {
 	use futures::StreamExt;
-	use miette::{IntoDiagnostic, Result, bail, miette};
+	use snafu::{ResultExt as _, ensure};
 	use tokio::sync::OnceCell;
 	use tracing::debug;
 	use zbus_systemd::{
@@ -104,7 +237,12 @@ mod linux {
 		zbus::{self, Connection, zvariant::OwnedObjectPath},
 	};
 
-	use super::{UnitFile, UnitResources, UnitState};
+	use super::{
+		ConnectSnafu, DisableSnafu, GetUnitByPidSnafu, GetUnitFileStateSnafu, GetUnitSnafu,
+		JobFailedSnafu, JobSnafu, JobStreamClosedSnafu, ListUnitFilesSnafu, ListUnitsSnafu,
+		ManagerSnafu, ReadJobRemovedSnafu, Result, ServiceSnafu, SubscribeJobsSnafu, TimeoutSnafu,
+		UnitFile, UnitIdSnafu, UnitResources, UnitSnafu, UnitState,
+	};
 
 	static CONNECTION: OnceCell<Connection> = OnceCell::const_new();
 
@@ -121,30 +259,29 @@ mod linux {
 
 	/// Bound a read off the bus, naming it if it runs out of time.
 	async fn bounded<T>(
-		what: &str,
+		operation: &'static str,
 		read: impl std::future::Future<Output = Result<T>>,
 	) -> Result<T> {
 		match tokio::time::timeout(READ_TIMEOUT, read).await {
 			Ok(result) => result,
-			Err(_) => bail!("systemd {what} did not answer within {READ_TIMEOUT:?}"),
+			Err(_) => TimeoutSnafu {
+				operation,
+				after: READ_TIMEOUT,
+			}
+			.fail(),
 		}
 	}
 
 	async fn connection() -> Result<&'static Connection> {
 		CONNECTION
-			.get_or_try_init(|| async {
-				Connection::system()
-					.await
-					.into_diagnostic()
-					.map_err(|e| e.wrap_err("opening system D-Bus connection"))
-			})
+			.get_or_try_init(|| async { Connection::system().await.context(ConnectSnafu) })
 			.await
 	}
 
 	async fn manager() -> Result<ManagerProxy<'static>> {
 		ManagerProxy::new(connection().await?)
 			.await
-			.into_diagnostic()
+			.context(ManagerSnafu)
 	}
 
 	/// `systemctl list-units ... <patterns>`. Empty `patterns` returns nothing.
@@ -160,13 +297,11 @@ mod linux {
 
 	async fn list_units_inner(patterns: &[&str]) -> Result<Vec<UnitState>> {
 		let mgr = manager().await?;
+		let patterns: Vec<String> = patterns.iter().map(|s| (*s).to_string()).collect();
 		let raw = mgr
-			.list_units_by_patterns(
-				Vec::new(),
-				patterns.iter().map(|s| (*s).to_string()).collect(),
-			)
+			.list_units_by_patterns(Vec::new(), patterns.clone())
 			.await
-			.into_diagnostic()?;
+			.context(ListUnitsSnafu { patterns })?;
 		Ok(raw
 			.into_iter()
 			.filter(|u| u.2 != "not-found")
@@ -193,13 +328,11 @@ mod linux {
 
 	async fn list_unit_files_inner(patterns: &[&str]) -> Result<Vec<UnitFile>> {
 		let mgr = manager().await?;
+		let patterns: Vec<String> = patterns.iter().map(|s| (*s).to_string()).collect();
 		let raw = mgr
-			.list_unit_files_by_patterns(
-				Vec::new(),
-				patterns.iter().map(|s| (*s).to_string()).collect(),
-			)
+			.list_unit_files_by_patterns(Vec::new(), patterns.clone())
 			.await
-			.into_diagnostic()?;
+			.context(ListUnitFilesSnafu { patterns })?;
 		Ok(raw
 			.into_iter()
 			.map(|(path, state)| UnitFile {
@@ -221,17 +354,17 @@ mod linux {
 
 	async fn unit_resources_inner(unit: &str) -> Result<UnitResources> {
 		let conn = connection().await?;
-		let mgr = ManagerProxy::new(conn).await.into_diagnostic()?;
+		let mgr = ManagerProxy::new(conn).await.context(ManagerSnafu)?;
 		let path = mgr
 			.get_unit(unit.to_string())
 			.await
-			.map_err(|e| miette!("systemd get_unit({unit}) failed: {e}"))?;
+			.context(GetUnitSnafu { unit })?;
 		let service = ServiceProxy::builder(conn)
 			.path(path)
-			.into_diagnostic()?
+			.context(ServiceSnafu { unit })?
 			.build()
 			.await
-			.into_diagnostic()?;
+			.context(ServiceSnafu { unit })?;
 
 		let finite = |v: Result<u64, zbus::Error>| v.ok().filter(|n| *n != u64::MAX);
 		Ok(UnitResources {
@@ -252,22 +385,19 @@ mod linux {
 
 	async fn unit_for_pid_inner(pid: u32) -> Result<Option<String>> {
 		let conn = connection().await?;
-		let mgr = ManagerProxy::new(conn).await.into_diagnostic()?;
+		let mgr = ManagerProxy::new(conn).await.context(ManagerSnafu)?;
 		let path = match mgr.get_unit_by_pid(pid).await {
 			Ok(path) => path,
 			Err(zbus::Error::MethodError(..)) => return Ok(None),
-			Err(e) => return Err(miette!("systemd get_unit_by_pid({pid}) failed: {e}")),
+			Err(e) => return Err(e).context(GetUnitByPidSnafu { pid }),
 		};
 		let unit = UnitProxy::builder(conn)
 			.path(path)
-			.into_diagnostic()?
+			.context(UnitSnafu { pid })?
 			.build()
 			.await
-			.into_diagnostic()?;
-		unit.id()
-			.await
-			.map(Some)
-			.map_err(|e| miette!("reading the unit id for pid {pid} failed: {e}"))
+			.context(UnitSnafu { pid })?;
+		unit.id().await.map(Some).context(UnitIdSnafu { pid })
 	}
 
 	/// `systemctl is-active --quiet <unit>`. Returns true when the unit is
@@ -278,11 +408,37 @@ mod linux {
 
 	async fn is_active_inner(unit: &str) -> Result<bool> {
 		let mgr = manager().await?;
+		let patterns = vec![unit.to_string()];
 		let raw = mgr
-			.list_units_by_patterns(Vec::new(), vec![unit.to_string()])
+			.list_units_by_patterns(Vec::new(), patterns.clone())
 			.await
-			.into_diagnostic()?;
+			.context(ListUnitsSnafu { patterns })?;
 		Ok(raw.first().is_some_and(|u| u.3 == "active"))
+	}
+
+	/// The unit file state of `unit` as `systemctl is-enabled` names it
+	/// (`enabled`, `enabled-runtime`, `disabled`, `static`, `masked`, …), or
+	/// `None` when systemd has no unit file installed for it.
+	pub async fn unit_file_state(unit: &str) -> Result<Option<String>> {
+		bounded("unit_file_state", unit_file_state_inner(unit)).await
+	}
+
+	async fn unit_file_state_inner(unit: &str) -> Result<Option<String>> {
+		let mgr = manager().await?;
+		match mgr.get_unit_file_state(unit.to_string()).await {
+			Ok(state) => Ok(Some(state)),
+			Err(zbus::Error::MethodError(name, _, _))
+				if matches!(
+					name.as_str(),
+					"org.freedesktop.systemd1.NoSuchUnit"
+						| "org.freedesktop.systemd1.NoSuchUnitFile"
+						| "org.freedesktop.DBus.Error.InvalidArgs"
+				) =>
+			{
+				Ok(None)
+			}
+			Err(e) => Err(e).context(GetUnitFileStateSnafu { unit }),
+		}
 	}
 
 	/// True iff systemd has a unit file installed for `unit`. Mirrors
@@ -290,50 +446,16 @@ mod linux {
 	/// existence probes where the enabled/disabled state is irrelevant — e.g.
 	/// "is the template `tamanu-patientportal@.service` installed at all?".
 	pub async fn unit_file_exists(unit: &str) -> Result<bool> {
-		bounded("unit_file_exists", unit_file_exists_inner(unit)).await
-	}
-
-	async fn unit_file_exists_inner(unit: &str) -> Result<bool> {
-		let mgr = manager().await?;
-		match mgr.get_unit_file_state(unit.to_string()).await {
-			Ok(_) => Ok(true),
-			Err(zbus::Error::MethodError(name, _, _))
-				if matches!(
-					name.as_str(),
-					"org.freedesktop.systemd1.NoSuchUnit"
-						| "org.freedesktop.systemd1.NoSuchUnitFile"
-						| "org.freedesktop.DBus.Error.InvalidArgs"
-				) =>
-			{
-				Ok(false)
-			}
-			Err(e) => Err(miette!("systemd get_unit_file_state({unit}) failed: {e}")),
-		}
+		Ok(unit_file_state(unit).await?.is_some())
 	}
 
 	/// `systemctl is-enabled <unit>`. True for `enabled` and `enabled-runtime`,
 	/// false for `disabled`, `static`, `masked`, `alias`, `linked`, `not-found`,
 	/// and any not-loaded/not-installed errors.
 	pub async fn is_enabled(unit: &str) -> Result<bool> {
-		bounded("is_enabled", is_enabled_inner(unit)).await
-	}
-
-	async fn is_enabled_inner(unit: &str) -> Result<bool> {
-		let mgr = manager().await?;
-		match mgr.get_unit_file_state(unit.to_string()).await {
-			Ok(state) => Ok(state == "enabled" || state == "enabled-runtime"),
-			Err(zbus::Error::MethodError(name, _, _))
-				if matches!(
-					name.as_str(),
-					"org.freedesktop.systemd1.NoSuchUnit"
-						| "org.freedesktop.systemd1.NoSuchUnitFile"
-						| "org.freedesktop.DBus.Error.InvalidArgs"
-				) =>
-			{
-				Ok(false)
-			}
-			Err(e) => Err(miette!("systemd get_unit_file_state({unit}) failed: {e}")),
-		}
+		Ok(unit_file_state(unit)
+			.await?
+			.is_some_and(|state| state == "enabled" || state == "enabled-runtime"))
 	}
 
 	/// `systemctl start <units>` with mode `replace`. Fires StartUnit per unit
@@ -343,7 +465,10 @@ mod linux {
 		for unit in units {
 			mgr.start_unit(unit.clone(), "replace".into())
 				.await
-				.into_diagnostic()?;
+				.context(JobSnafu {
+					verb: "start",
+					unit,
+				})?;
 		}
 		Ok(())
 	}
@@ -355,7 +480,7 @@ mod linux {
 		for unit in units {
 			mgr.stop_unit(unit.clone(), "replace".into())
 				.await
-				.into_diagnostic()?;
+				.context(JobSnafu { verb: "stop", unit })?;
 		}
 		Ok(())
 	}
@@ -369,7 +494,7 @@ mod linux {
 		let mgr = manager().await?;
 		mgr.disable_unit_files(units.to_vec(), false)
 			.await
-			.into_diagnostic()?;
+			.context(DisableSnafu { units })?;
 		Ok(())
 	}
 
@@ -379,11 +504,17 @@ mod linux {
 	/// result bails.
 	pub async fn restart(unit: &str) -> Result<()> {
 		let mgr = manager().await?;
-		let mut signals = mgr.receive_job_removed().await.into_diagnostic()?;
+		let mut signals = mgr
+			.receive_job_removed()
+			.await
+			.context(SubscribeJobsSnafu)?;
 		let job = mgr
 			.restart_unit(unit.into(), "replace".into())
 			.await
-			.into_diagnostic()?;
+			.context(JobSnafu {
+				verb: "restart",
+				unit,
+			})?;
 		wait_for_job(&mut signals, &job, "restart", unit).await
 	}
 
@@ -395,36 +526,49 @@ mod linux {
 			return Ok(());
 		}
 		let mgr = manager().await?;
-		let mut signals = mgr.receive_job_removed().await.into_diagnostic()?;
+		let mut signals = mgr
+			.receive_job_removed()
+			.await
+			.context(SubscribeJobsSnafu)?;
 		let mut pending: Vec<(OwnedObjectPath, &str)> = Vec::with_capacity(units.len());
 		for unit in units {
 			let job = mgr
 				.restart_unit(unit.clone(), "replace".into())
 				.await
-				.into_diagnostic()?;
+				.context(JobSnafu {
+					verb: "restart",
+					unit,
+				})?;
 			pending.push((job, unit.as_str()));
 		}
 		while !pending.is_empty()
 			&& let Some(removed) = signals.next().await
 		{
-			let args = removed.args().into_diagnostic()?;
+			let args = removed.args().context(ReadJobRemovedSnafu)?;
 			if let Some(idx) = pending.iter().position(|(j, _)| j == args.job()) {
 				let (_, unit) = pending.remove(idx);
 				let result = args.result();
 				debug!(unit, verb = "restart", %result, "JobRemoved");
-				if result != "done" {
-					bail!("restart {unit}: job ended with result {result}");
-				}
+				ensure!(
+					result == "done",
+					JobFailedSnafu {
+						verb: "restart",
+						unit,
+						result,
+					}
+				);
 			}
 		}
-		if !pending.is_empty() {
-			let names: Vec<&str> = pending.iter().map(|(_, u)| *u).collect();
-			bail!(
-				"JobRemoved stream closed before {} restart job(s) completed: {}",
-				pending.len(),
-				names.join(", ")
-			);
-		}
+		ensure!(
+			pending.is_empty(),
+			JobStreamClosedSnafu {
+				verb: "restart",
+				units: pending
+					.iter()
+					.map(|(_, unit)| unit.to_string())
+					.collect::<Vec<_>>(),
+			}
+		);
 		Ok(())
 	}
 
@@ -432,42 +576,46 @@ mod linux {
 	/// semantics as `restart`.
 	pub async fn reload(unit: &str) -> Result<()> {
 		let mgr = manager().await?;
-		let mut signals = mgr.receive_job_removed().await.into_diagnostic()?;
+		let mut signals = mgr
+			.receive_job_removed()
+			.await
+			.context(SubscribeJobsSnafu)?;
 		let job = mgr
 			.reload_unit(unit.into(), "replace".into())
 			.await
-			.into_diagnostic()?;
+			.context(JobSnafu {
+				verb: "reload",
+				unit,
+			})?;
 		wait_for_job(&mut signals, &job, "reload", unit).await
 	}
 
 	async fn wait_for_job(
 		signals: &mut JobRemovedStream,
 		job: &OwnedObjectPath,
-		verb: &str,
+		verb: &'static str,
 		unit: &str,
 	) -> Result<()> {
 		while let Some(removed) = signals.next().await {
-			let args = removed.args().into_diagnostic()?;
+			let args = removed.args().context(ReadJobRemovedSnafu)?;
 			if args.job() == job {
 				let result = args.result();
 				debug!(unit, verb, %result, "JobRemoved");
-				if result == "done" {
-					return Ok(());
-				}
-				bail!("{verb} {unit}: job ended with result {result}");
+				ensure!(result == "done", JobFailedSnafu { verb, unit, result });
+				return Ok(());
 			}
 		}
-		bail!("{verb} {unit}: JobRemoved stream closed before job completed")
+		JobStreamClosedSnafu {
+			verb,
+			units: vec![unit.to_string()],
+		}
+		.fail()
 	}
 }
 
 #[cfg(not(target_os = "linux"))]
 mod stub {
-	use miette::{Result, bail};
-
-	use super::{UnitFile, UnitResources, UnitState};
-
-	const UNSUPPORTED: &str = "systemd is only available on Linux";
+	use super::{Result, UnitFile, UnitResources, UnitState, UnsupportedSnafu};
 
 	pub async fn list_units(_: &[&str]) -> Result<Vec<UnitState>> {
 		Ok(Vec::new())
@@ -490,22 +638,25 @@ mod stub {
 	pub async fn unit_file_exists(_: &str) -> Result<bool> {
 		Ok(false)
 	}
+	pub async fn unit_file_state(_: &str) -> Result<Option<String>> {
+		Ok(None)
+	}
 	pub async fn start(_: &[String]) -> Result<()> {
-		bail!("{UNSUPPORTED}")
+		UnsupportedSnafu.fail()
 	}
 	pub async fn stop(_: &[String]) -> Result<()> {
-		bail!("{UNSUPPORTED}")
+		UnsupportedSnafu.fail()
 	}
 	pub async fn disable(_: &[String]) -> Result<()> {
-		bail!("{UNSUPPORTED}")
+		UnsupportedSnafu.fail()
 	}
 	pub async fn restart(_: &str) -> Result<()> {
-		bail!("{UNSUPPORTED}")
+		UnsupportedSnafu.fail()
 	}
 	pub async fn restart_all(_: &[String]) -> Result<()> {
-		bail!("{UNSUPPORTED}")
+		UnsupportedSnafu.fail()
 	}
 	pub async fn reload(_: &str) -> Result<()> {
-		bail!("{UNSUPPORTED}")
+		UnsupportedSnafu.fail()
 	}
 }

@@ -4,6 +4,7 @@ use std::{
 	sync::Arc,
 };
 
+use bes_errors::one_line;
 use bestool_canopy::{
 	CanopyClient,
 	schema::{
@@ -15,9 +16,9 @@ use futures::{
 	future::BoxFuture,
 	stream::{FuturesUnordered, StreamExt},
 };
-use miette::{IntoDiagnostic, Result, miette};
-use node_semver::Version;
+use semver::Version;
 use serde_json::{Map, Value};
+use snafu::{ResultExt as _, Snafu};
 use tokio_postgres::Client as PgClient;
 use tracing::{debug, warn};
 
@@ -40,6 +41,49 @@ use crate::{
 	sweep_cache::SweepCache,
 	tupaia,
 };
+
+/// Why a sweep could not be set up or its report assembled.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("discovering the Tamanu install"))]
+	DiscoverTamanu { source: bestool_tamanu::Error },
+	#[snafu(display("loading the Tamanu config under {}", root.display()))]
+	LoadConfig {
+		root: PathBuf,
+		source: bestool_tamanu::config::LoadError,
+	},
+	#[snafu(display("reading the database URL to sweep"))]
+	ParseDatabaseUrl {
+		source: bestool_tamanu::config::DatabaseUrlError,
+	},
+	#[snafu(display(
+		"unknown check `{name}` in {flag}; checks are named by subject, e.g. `machine:disk_free`"
+	))]
+	UnknownBareCheck { name: String, flag: String },
+	#[snafu(display("`{name}` in {flag} needs the subject it reports for: {}", forms.join(", ")))]
+	UnqualifiedCheck {
+		name: String,
+		flag: String,
+		forms: Vec<String>,
+	},
+	#[snafu(display("unknown check `{name}` in {flag}; known checks: {}", known.join(", ")))]
+	UnknownCheck {
+		name: String,
+		flag: String,
+		known: Vec<String>,
+	},
+	#[snafu(display("serialising the machine's facts"))]
+	SerialiseMachineFacts { source: serde_json::Error },
+	#[snafu(display("serialising the facts of application {key}"))]
+	SerialiseApplicationFacts {
+		key: String,
+		source: serde_json::Error,
+	},
+}
+
+/// A result defaulting to this module's [`Error`].
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The name bestool's daemon reports under.
 ///
@@ -123,7 +167,11 @@ pub struct SweepTamanu {
 /// in-place upgrade changes the version, the install root, and the config, and
 /// only re-running discovery picks that up.
 pub async fn discover_sweep_targets(root: Option<&Path>) -> Result<Option<SweepTargets>> {
-	resolve_sweep_targets(bestool_tamanu::try_find_tamanu(root).await?)
+	resolve_sweep_targets(
+		bestool_tamanu::try_find_tamanu(root)
+			.await
+			.context(DiscoverTamanuSnafu)?,
+	)
 }
 
 /// Resolve the database context for a sweep from an optionally-discovered
@@ -158,7 +206,7 @@ fn resolve_sweep_targets_from(
 
 	match install {
 		Some((version, root)) => {
-			let config = load_config(&root, None)?;
+			let config = load_config(&root, None).context(LoadConfigSnafu { root: &root })?;
 			let database_url = config.database_url();
 			Ok(Some(SweepTargets {
 				database_url,
@@ -179,7 +227,7 @@ fn resolve_sweep_targets_from(
 				(None, Some(url)) => (url, false),
 				(None, None) => return Ok(None),
 			};
-			let db = Database::from_url(&url)?;
+			let db = Database::from_url(&url).context(ParseDatabaseUrlSnafu)?;
 			Ok(Some(SweepTargets {
 				config: Arc::new(TamanuConfig::from_database(db)),
 				// No install to read a version from, and the sweep fills it in
@@ -742,23 +790,20 @@ pub fn validate_selection(
 				})
 				.collect();
 			return Err(if forms.is_empty() {
-				miette!(
-					"unknown check `{name}` in {flag}; checks are named by subject, e.g. `machine:disk_free`"
-				)
+				UnknownBareCheckSnafu { name, flag }.build()
 			} else {
-				miette!(
-					"`{name}` in {flag} needs the subject it reports for: {}",
-					forms.join(", ")
-				)
+				UnqualifiedCheckSnafu { name, flag, forms }.build()
 			});
 		}
 		if !known.contains(name) {
-			let mut sorted: Vec<&str> = known.iter().map(String::as_str).collect();
+			let mut sorted: Vec<String> = known.into_iter().collect();
 			sorted.sort_unstable();
-			return Err(miette!(
-				"unknown check `{name}` in {flag}; known checks: {}",
-				sorted.join(", ")
-			));
+			return UnknownCheckSnafu {
+				name,
+				flag,
+				known: sorted,
+			}
+			.fail();
 		}
 	}
 	Ok(())
@@ -868,7 +913,10 @@ pub async fn perform_sweep(
 		Some(pool) => match pool.get().await {
 			Ok(conn) => Some(conn),
 			Err(err) => {
-				warn!(%err, "doctor could not take a Tamanu DB connection; DB-dependent checks will skip");
+				warn!(
+					err = %one_line(&err),
+					"doctor could not take a Tamanu DB connection; DB-dependent checks will skip"
+				);
 				None
 			}
 		},
@@ -1116,7 +1164,7 @@ pub async fn perform_sweep(
 	let machine_id = match get_or_create_machine_id().await {
 		Ok(id) => Some(id),
 		Err(err) => {
-			warn!("could not resolve machine id: {err}");
+			warn!("could not resolve machine id: {}", one_line(&err));
 			None
 		}
 	};
@@ -1173,7 +1221,8 @@ pub async fn perform_sweep(
 					tupaia_version: tupaia::version(),
 				}),
 			};
-			Ok((app.clone(), info.into_diagnostic()?))
+			let info = info.context(SerialiseApplicationFactsSnafu { key: &app.key })?;
+			Ok((app.clone(), info))
 		})
 		.collect::<Result<_>>()?;
 
@@ -1315,7 +1364,7 @@ fn build_payload(
 ) -> Result<StatusPayload> {
 	let machine = TargetReport::builder()
 		.detail(detail_for(
-			serde_json::to_value(machine_info).into_diagnostic()?,
+			serde_json::to_value(machine_info).context(SerialiseMachineFactsSnafu)?,
 			results,
 			&Subject::Machine,
 		))
@@ -1428,12 +1477,12 @@ mod tests {
 
 	fn machine_info() -> server_info::MachineInfo {
 		server_info::MachineInfo {
-			bestool_version: "0.0.0-test".into(),
+			bestool_version: Some("0.0.0-test".into()),
 			hostname: Some("box".into()),
 			os_timezone: Some("Pacific/Auckland".into()),
-			uptime_secs: 1,
-			cpu_cores: 1,
-			total_memory_bytes: 1,
+			uptime_secs: Some(1),
+			cpu_cores: Some(1),
+			total_memory_bytes: Some(1),
 			os_kind: "linux",
 			os_name: None,
 			os_version: None,
@@ -1442,9 +1491,9 @@ mod tests {
 			virtualised: None,
 			virtualisation: None,
 			filesystems: Vec::new(),
-			ipv4: true,
-			ipv6: false,
-			nat64: false,
+			ipv4: Some(true),
+			ipv6: Some(false),
+			nat64: Some(false),
 			instance_tags: None,
 		}
 	}
@@ -2052,8 +2101,8 @@ mod tests {
 
 	#[test]
 	fn an_application_reports_no_bestool_version() {
-		// The bestool version answers whether the agent on the machine needs
-		// upgrading, so it is the machine's fact and no application carries it.
+		// The bestool version is about what is installed on the machine, so it
+		// is the machine's fact and no application carries it.
 		let payload = build_payload(&machine_info(), &central_and_postgres(), &[]).unwrap();
 
 		let machine_detail = &payload.machine.as_ref().unwrap().detail;
@@ -2065,6 +2114,18 @@ mod tests {
 		assert!(!app_detail.contains_key("bestoolVersion"));
 		assert!(!app_detail.contains_key("hostname"));
 		assert_eq!(app_detail.get("tamanuVersion").unwrap(), "2.0.0");
+	}
+
+	#[test]
+	fn a_machine_without_bestool_reports_no_bestool_version() {
+		let machine = server_info::MachineInfo {
+			bestool_version: None,
+			..machine_info()
+		};
+		let payload = build_payload(&machine, &central_and_postgres(), &[]).unwrap();
+		let machine_detail = &payload.machine.as_ref().unwrap().detail;
+		assert!(!machine_detail.contains_key("bestoolVersion"));
+		assert!(machine_detail.contains_key("hostname"));
 	}
 
 	#[test]

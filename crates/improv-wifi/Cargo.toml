@@ -1,6 +1,6 @@
 [package]
 name = "improv-wifi"
-version = "0.1.3"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85.0"
 resolver = "2"
@@ -16,7 +16,7 @@ repository = "https://github.com/beyondessential/bestool"
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-thiserror = { workspace = true }
+snafu = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing = { workspace = true }
 uuid = "1.23.2"

@@ -113,7 +113,7 @@ fn parse_metacommand_action(
 	let line_without_comment = strip_comment(&full_line);
 
 	if let Some(stripped_line) = line_without_comment
-		&& let Ok(Some(metacmd)) = parse_metacommand(stripped_line)
+		&& let Some(metacmd) = parse_metacommand(stripped_line)
 	{
 		return Ok((full_line, metacommand_to_action(metacmd)));
 	}
@@ -182,7 +182,7 @@ fn parse_query_statement(
 				QueryModifiers::new()
 			} else {
 				match parse_query_modifiers(&format!("{sql}\\g{modifier_text}")) {
-					Ok(Some((_, mods))) => mods,
+					Some((_, mods)) => mods,
 					_ => {
 						let modifier = format!("\\{ch2}{}", modifier_text.trim_end());
 						return Ok(Statement {

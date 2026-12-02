@@ -11,13 +11,13 @@ use std::{
 	cmp::Reverse,
 	collections::{BinaryHeap, HashMap, HashSet, VecDeque},
 	fs::File,
-	io::{BufRead, BufReader, Read, Seek, SeekFrom},
+	io::{self, BufRead, BufReader, Read, Seek, SeekFrom},
 	path::{Path, PathBuf},
 	sync::Arc,
 };
 
 use jiff::Timestamp;
-use miette::{IntoDiagnostic as _, Result, WrapErr as _};
+use snafu::{ResultExt as _, Snafu};
 use tracing::debug;
 use uuid::Uuid;
 
@@ -26,6 +26,25 @@ use super::{
 	record::{ContextRecord, QuerySource, Record, RecordKind, SEPARATOR, TERMINATOR},
 	tailscale::TailscalePeer,
 };
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("opening {}", path.display()))]
+	OpenFile { path: PathBuf, source: io::Error },
+	#[snafu(display("reading the length of {}", path.display()))]
+	ReadLength { path: PathBuf, source: io::Error },
+	#[snafu(display("reading an audit segment backwards"))]
+	ReadBackwards { source: io::Error },
+	#[snafu(display("decompressing {}", path.display()))]
+	Decompress { path: PathBuf, source: io::Error },
+	#[snafu(display("bounding the window of {}", path.display()))]
+	BoundWindow { path: PathBuf, source: io::Error },
+	#[snafu(transparent)]
+	Paths { source: paths::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// How much of a segment is read at a time when walking it backwards.
 const REVERSE_CHUNK: usize = 64 * 1024;
@@ -215,7 +234,7 @@ impl<R: BufRead> Iterator for FramedReader<R> {
 				Ok(0) => return None,
 				Ok(read) => read,
 				Err(err) => {
-					debug!(?err, "reading audit file");
+					debug!(err = %bes_errors::one_line(&err), "reading audit file");
 					self.failed = true;
 					return Some(FramedItem::Failed {
 						at: self.offset,
@@ -234,7 +253,7 @@ impl<R: BufRead> Iterator for FramedReader<R> {
 				match self.drain_to_separator() {
 					Ok(further) => bytes += further,
 					Err(err) => {
-						debug!(?err, "reading past an oversized audit record");
+						debug!(err = %bes_errors::one_line(&err), "reading past an oversized audit record");
 						self.failed = true;
 					}
 				}
@@ -312,10 +331,8 @@ pub struct ReverseFramedReader {
 
 impl ReverseFramedReader {
 	pub fn open(path: &Path) -> Result<Self> {
-		let file = File::open(path)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("opening {}", path.display()))?;
-		let remaining = file.metadata().into_diagnostic()?.len();
+		let file = File::open(path).context(OpenFileSnafu { path })?;
+		let remaining = file.metadata().context(ReadLengthSnafu { path })?.len();
 		let length = remaining;
 		Ok(Self {
 			file,
@@ -337,8 +354,12 @@ impl ReverseFramedReader {
 		let start = self.remaining - take as u64;
 
 		let mut chunk = vec![0u8; take];
-		self.file.seek(SeekFrom::Start(start)).into_diagnostic()?;
-		self.file.read_exact(&mut chunk).into_diagnostic()?;
+		self.file
+			.seek(SeekFrom::Start(start))
+			.context(ReadBackwardsSnafu)?;
+		self.file
+			.read_exact(&mut chunk)
+			.context(ReadBackwardsSnafu)?;
 		self.remaining = start;
 
 		// Appended in reverse, so the front of `back` stays the last byte of the
@@ -418,11 +439,12 @@ impl Iterator for ReverseFramedReader {
 				return None;
 			}
 			if let Err(err) = self.fill() {
-				debug!(?err, "reading audit segment backwards");
+				let error = bes_errors::one_line(&err).to_string();
+				debug!(err = %error, "reading audit segment backwards");
 				self.done = true;
 				return Some(FramedItem::Failed {
 					at: self.remaining,
-					error: err.to_string(),
+					error,
 				});
 			}
 		}
@@ -431,26 +453,21 @@ impl Iterator for ReverseFramedReader {
 
 /// Open any audit file as a forward stream of framed items.
 pub fn open(path: &Path, kind: AuditFile) -> Result<Box<dyn Iterator<Item = FramedItem>>> {
-	let file = File::open(path)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("opening {}", path.display()))?;
+	let file = File::open(path).context(OpenFileSnafu { path })?;
 
 	Ok(match kind {
 		AuditFile::Segment { .. } => Box::new(FramedReader::new(BufReader::new(file))),
 		// A day file wraps the same framed records, so the same record reader
 		// runs over both.
 		AuditFile::DayFile { .. } => {
-			let mut decoder = zstd::Decoder::new(file)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("decompressing {}", path.display()))?;
+			let mut decoder = zstd::Decoder::new(file).context(DecompressSnafu { path })?;
 			// A frame header declares the window the decoder must hold, and a
 			// crafted one can declare a very large window however few bytes the
 			// file actually holds. Compaction writes at the default level, whose
 			// window is far below this.
 			decoder
 				.window_log_max(MAX_WINDOW_LOG)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("bounding the window of {}", path.display()))?;
+				.context(BoundWindowSnafu { path })?;
 			Box::new(FramedReader::new(BufReader::new(decoder)))
 		}
 	})
@@ -726,12 +743,13 @@ impl Reader {
 				// Heard about, not passed over — a file that will not open at
 				// all holds no less than one that stops partway.
 				Err(err) => {
-					debug!(?err, ?path, "skipping unreadable audit file");
+					let error = bes_errors::one_line(&err).to_string();
+					debug!(err = %error, ?path, "skipping unreadable audit file");
 					if self.unreadable.len() < MOST_REPORTED {
 						self.unreadable.push(Unreadable {
 							file: path,
 							at: 0,
-							error: format!("{err}"),
+							error,
 						});
 					}
 				}

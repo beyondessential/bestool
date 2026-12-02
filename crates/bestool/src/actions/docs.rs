@@ -1,5 +1,5 @@
+use bes_errors::Result;
 use clap::Parser;
-use miette::Result;
 
 use crate::args::Args;
 

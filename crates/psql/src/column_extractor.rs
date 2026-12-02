@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use miette::Result;
 use pg_query::{NodeEnum, parse};
 use tracing::debug;
 
@@ -15,16 +14,13 @@ pub struct ColumnRef {
 }
 
 /// Extract column references from a SQL query
-pub fn extract_column_refs(
-	sql: &str,
-	schema_cache: Option<&SchemaCache>,
-) -> Result<Vec<ColumnRef>> {
+pub fn extract_column_refs(sql: &str, schema_cache: Option<&SchemaCache>) -> Vec<ColumnRef> {
 	// Parse the SQL using pg_query
 	let parse_result = match parse(sql) {
 		Ok(result) => result,
 		Err(e) => {
 			debug!("Failed to parse SQL for column extraction: {}", e);
-			return Ok(Vec::new());
+			return Vec::new();
 		}
 	};
 
@@ -47,7 +43,7 @@ pub fn extract_column_refs(
 	let mut seen = HashSet::new();
 	column_refs.retain(|col_ref| seen.insert(col_ref.clone()));
 
-	Ok(column_refs)
+	column_refs
 }
 
 /// Best-effort derivation of the base table name for a query, for use as the target of
@@ -440,7 +436,7 @@ mod tests {
 	fn test_simple_select() {
 		let cache = create_test_cache();
 		let sql = "SELECT foo, bar FROM patient WHERE bar = 123";
-		let refs = extract_column_refs(sql, Some(&cache)).unwrap();
+		let refs = extract_column_refs(sql, Some(&cache));
 
 		assert_eq!(refs.len(), 2);
 		assert!(refs.contains(&ColumnRef {
@@ -459,7 +455,7 @@ mod tests {
 	fn test_select_with_expression() {
 		let cache = create_test_cache();
 		let sql = "SELECT bar, foo + 2 FROM patient";
-		let refs = extract_column_refs(sql, Some(&cache)).unwrap();
+		let refs = extract_column_refs(sql, Some(&cache));
 
 		// Should only return 'bar', not 'foo' because it's part of an expression
 		assert_eq!(refs.len(), 1);
@@ -474,7 +470,7 @@ mod tests {
 	fn test_select_star() {
 		let cache = create_test_cache();
 		let sql = "SELECT * FROM patient";
-		let refs = extract_column_refs(sql, Some(&cache)).unwrap();
+		let refs = extract_column_refs(sql, Some(&cache));
 
 		assert_eq!(refs.len(), 3);
 		assert!(refs.contains(&ColumnRef {
@@ -523,7 +519,7 @@ mod tests {
 	fn test_select_qualified_columns() {
 		let cache = create_test_cache();
 		let sql = "SELECT patient.foo, patient.bar FROM patient";
-		let refs = extract_column_refs(sql, Some(&cache)).unwrap();
+		let refs = extract_column_refs(sql, Some(&cache));
 
 		assert_eq!(refs.len(), 2);
 		assert!(refs.contains(&ColumnRef {

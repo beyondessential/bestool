@@ -22,8 +22,24 @@
 //!     `${thing}` segment) that's a leftover from older deployments and must
 //!     not be active or enabled on current ones.
 
-use crate::ApiServerKind;
-use crate::config::TamanuConfig;
+use snafu::Snafu;
+
+use crate::{ApiServerKind, config::TamanuConfig};
+
+/// Why selecting services by name failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display(
+		"no service matches: {}; available names are: {}",
+		unmatched.join(", "),
+		available.join(", "),
+	))]
+	NoMatch {
+		unmatched: Vec<String>,
+		available: Vec<String>,
+	},
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Supervisor {
@@ -371,9 +387,7 @@ pub fn match_names<'a>(
 	expectations: &'a [Expectation],
 	names: &[&str],
 	ignore_unmatched: bool,
-) -> miette::Result<Vec<&'a Expectation>> {
-	use miette::bail;
-
+) -> Result<Vec<&'a Expectation>, Error> {
 	if names.is_empty() {
 		return Ok(expectations.iter().collect());
 	}
@@ -390,12 +404,17 @@ pub fn match_names<'a>(
 				"ignoring service name(s) not in this deployment's expected set"
 			);
 		} else {
-			let available: Vec<&str> = expectations.iter().map(|e| e.name).collect();
-			bail!(
-				"no service matches: {}; available names are: {}",
-				unmatched.join(", "),
-				available.join(", "),
-			);
+			return NoMatchSnafu {
+				unmatched: unmatched
+					.iter()
+					.map(|name| name.to_string())
+					.collect::<Vec<_>>(),
+				available: expectations
+					.iter()
+					.map(|e| e.name.to_string())
+					.collect::<Vec<_>>(),
+			}
+			.fail();
 		}
 	}
 
@@ -861,10 +880,12 @@ mod tests {
 	#[test]
 	fn match_names_zero_match_bails() {
 		let es = [exp("tamanu-api"), exp("tamanu-tasks")];
-		let err = match_names(&es, &["nope"], false).unwrap_err();
-		let msg = format!("{err}");
-		assert!(msg.contains("nope"));
-		assert!(msg.contains("tamanu-api"));
+		let Error::NoMatch {
+			unmatched,
+			available,
+		} = match_names(&es, &["nope"], false).unwrap_err();
+		assert_eq!(unmatched, ["nope"]);
+		assert!(available.iter().any(|name| name == "tamanu-api"));
 	}
 
 	#[test]

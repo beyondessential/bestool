@@ -20,22 +20,51 @@
 //! the machine id, and neither the file format nor any consumer changes.
 
 use std::{
-	fmt,
+	fmt, io,
 	path::{Path, PathBuf},
 };
 
 use algae_cli::passphrases::Passphrase;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
+use bes_errors::one_line;
 use serde::{Deserialize, Serialize};
+use snafu::{ResultExt as _, Snafu};
 use tracing::{debug, info, warn};
 
 use crate::machine_store::{
-	DIR_ENV, WORK_FACTOR, decrypt_bytes, encrypt_bytes, machine_passphrase, remove_if_present,
-	scrypt_work_factor, write_atomic,
+	self, DIR_ENV, WORK_FACTOR, decrypt_bytes, encrypt_bytes, machine_passphrase,
+	remove_if_present, scrypt_work_factor, write_atomic,
 };
 
 const VERSION: &str = "registration-1";
+
+/// Why reading, writing or moving the registration failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("creating {}", path.display()))]
+	CreateDir { path: PathBuf, source: io::Error },
+	#[snafu(display("serialising registration"))]
+	Serialise { source: serde_json::Error },
+	#[snafu(display("deriving the machine passphrase"))]
+	MachinePassphrase { source: machine_store::Error },
+	#[snafu(display("encrypting registration"))]
+	Encrypt { source: machine_store::Error },
+	#[snafu(display("storing registration"))]
+	Store { source: machine_store::Error },
+	#[snafu(display("removing registration"))]
+	Remove { source: machine_store::Error },
+	#[snafu(display("generating passphrase"))]
+	GeneratePassphrase { source: getrandom::Error },
+	#[snafu(display("reading {}", path.display()))]
+	Read { path: PathBuf, source: io::Error },
+	#[snafu(display("decrypting registration (was this disk cloned from another machine?)"))]
+	DecryptStored { source: machine_store::Error },
+	#[snafu(display("decrypting the exported registration"))]
+	DecryptExported { source: machine_store::Error },
+	#[snafu(display("parsing registration"))]
+	Parse { source: serde_json::Error },
+}
 
 /// This host's canopy enrollment state.
 ///
@@ -132,7 +161,7 @@ static CACHE: std::sync::RwLock<Option<Registration>> = std::sync::RwLock::new(N
 /// If the file is absent, migrates from the legacy `/etc/tamanu` plaintext
 /// files (unless [`DIR_ENV`] is set). Returns `None` when there's nothing to
 /// load.
-pub async fn load() -> Result<Option<Registration>> {
+pub async fn load() -> Result<Option<Registration>, Error> {
 	if let Some(reg) = CACHE.read().expect("registration cache poisoned").as_ref() {
 		return Ok(Some(reg.clone()));
 	}
@@ -159,7 +188,7 @@ fn set_cache(reg: Registration) {
 }
 
 /// Load the registration from a specific directory, without legacy migration.
-pub async fn load_from(dir: &Path) -> Result<Option<Registration>> {
+pub async fn load_from(dir: &Path) -> Result<Option<Registration>, Error> {
 	let path = registration_file(dir);
 	if path.exists() {
 		Ok(Some(read_and_decrypt(&path).await?))
@@ -172,23 +201,23 @@ pub async fn load_from(dir: &Path) -> Result<Option<Registration>> {
 ///
 /// Refreshes the process-wide [`CACHE`] on success so an in-process reader sees
 /// the update on its next [`load`] without a restart.
-pub async fn store(reg: &Registration) -> Result<()> {
+pub async fn store(reg: &Registration) -> Result<(), Error> {
 	store_in(&default_dir(), reg).await?;
 	set_cache(reg.clone());
 	Ok(())
 }
 
 /// Encrypt and store the registration in a specific directory.
-pub async fn store_in(dir: &Path, reg: &Registration) -> Result<()> {
+pub async fn store_in(dir: &Path, reg: &Registration) -> Result<(), Error> {
 	tokio::fs::create_dir_all(dir)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", dir.display()))?;
-	let plaintext = serde_json::to_vec(reg)
-		.into_diagnostic()
-		.wrap_err("serialising registration")?;
-	let ciphertext = encrypt_bytes(&plaintext, machine_passphrase()?)?;
-	write_atomic(&registration_file(dir), &ciphertext).await
+		.context(CreateDirSnafu { path: dir })?;
+	let plaintext = serde_json::to_vec(reg).context(SerialiseSnafu)?;
+	let passphrase = machine_passphrase().context(MachinePassphraseSnafu)?;
+	let ciphertext = encrypt_bytes(&plaintext, passphrase).context(EncryptSnafu)?;
+	write_atomic(&registration_file(dir), &ciphertext)
+		.await
+		.context(StoreSnafu)
 }
 
 /// Remove the registration file (and any stale temp file) from `dir`.
@@ -196,9 +225,9 @@ pub async fn store_in(dir: &Path, reg: &Registration) -> Result<()> {
 /// Returns whether a registration file was present. A running daemon caches the
 /// registration in memory for its lifetime, so it must be restarted to notice
 /// the removal.
-pub async fn delete_in(dir: &Path) -> Result<bool> {
+pub async fn delete_in(dir: &Path) -> Result<bool, Error> {
 	let path = registration_file(dir);
-	let existed = remove_if_present(&path).await?;
+	let existed = remove_if_present(&path).await.context(RemoveSnafu)?;
 	// Best-effort: a leftover temp file isn't an enrollment, so a failure to
 	// remove it shouldn't fail the unregister.
 	let _ = remove_if_present(&path.with_extension("tmp")).await;
@@ -206,64 +235,68 @@ pub async fn delete_in(dir: &Path) -> Result<bool> {
 }
 
 /// Encrypt a registration under an operator passphrase, for `canopy export`.
-pub fn encrypt_with_passphrase(reg: &Registration, passphrase: Passphrase) -> Result<Vec<u8>> {
-	let plaintext = serde_json::to_vec(reg)
-		.into_diagnostic()
-		.wrap_err("serialising registration")?;
-	encrypt_bytes(&plaintext, passphrase)
+pub fn encrypt_with_passphrase(
+	reg: &Registration,
+	passphrase: Passphrase,
+) -> Result<Vec<u8>, Error> {
+	let plaintext = serde_json::to_vec(reg).context(SerialiseSnafu)?;
+	encrypt_bytes(&plaintext, passphrase).context(EncryptSnafu)
 }
 
 /// Generate a fresh random passphrase for `canopy export`.
 ///
 /// ~128 bits from a URL-safe base64 of 16 random bytes — enough entropy to make
 /// brute force infeasible, with no wordlist to bloat the binary.
-pub fn generate_passphrase() -> Result<String> {
+pub fn generate_passphrase() -> Result<String, Error> {
 	let mut bytes = [0u8; 16];
-	getrandom::fill(&mut bytes).map_err(|e| miette!("generating passphrase: {e}"))?;
+	getrandom::fill(&mut bytes).context(GeneratePassphraseSnafu)?;
 	Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 /// Decrypt a registration from an operator passphrase, for `canopy import`.
-pub fn decrypt_with_passphrase(bytes: &[u8], passphrase: Passphrase) -> Result<Registration> {
-	let plaintext = decrypt_bytes(bytes, passphrase)?;
-	serde_json::from_slice(&plaintext)
-		.into_diagnostic()
-		.wrap_err("parsing registration")
+pub fn decrypt_with_passphrase(
+	bytes: &[u8],
+	passphrase: Passphrase,
+) -> Result<Registration, Error> {
+	let plaintext = decrypt_bytes(bytes, passphrase).context(DecryptExportedSnafu)?;
+	serde_json::from_slice(&plaintext).context(ParseSnafu)
 }
 
-async fn read_and_decrypt(path: &Path) -> Result<Registration> {
+async fn read_and_decrypt(path: &Path) -> Result<Registration, Error> {
 	#[cfg(unix)]
-	crate::machine_store::repair_mode(path).await;
+	machine_store::repair_mode(path).await;
 
-	let bytes = tokio::fs::read(path)
-		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("reading {}", path.display()))?;
-	let plaintext = decrypt_bytes(&bytes, machine_passphrase()?)
-		.wrap_err("decrypting registration (was this disk cloned from another machine?)")?;
+	let bytes = tokio::fs::read(path).await.context(ReadSnafu { path })?;
+	let passphrase = machine_passphrase().context(MachinePassphraseSnafu)?;
+	let plaintext = decrypt_bytes(&bytes, passphrase).context(DecryptStoredSnafu)?;
 
 	// Files written before the work factor was fixed used age's calibrated
 	// default, which costs hundreds of MiB to decrypt on every load. Re-encrypt
 	// once with the cheap factor. Best-effort: unprivileged readers can't write
 	// here, and the owner will on its next load.
 	if scrypt_work_factor(&bytes).is_some_and(|log_n| log_n > WORK_FACTOR) {
-		match encrypt_bytes(&plaintext, machine_passphrase()?) {
+		let passphrase = machine_passphrase().context(MachinePassphraseSnafu)?;
+		match encrypt_bytes(&plaintext, passphrase) {
 			Ok(cheap) => match write_atomic(path, &cheap).await {
 				Ok(()) => {
 					info!(path = %path.display(), "re-encrypted registration with cheap work factor")
 				}
-				Err(err) => debug!(%err, "could not rewrite registration with cheap work factor"),
+				Err(err) => debug!(
+					err = %one_line(&err),
+					"could not rewrite registration with cheap work factor"
+				),
 			},
-			Err(err) => debug!(%err, "could not re-encrypt registration with cheap work factor"),
+			Err(err) => debug!(
+				err = %one_line(&err),
+				"could not re-encrypt registration with cheap work factor"
+			),
 		}
 	}
 
-	serde_json::from_slice(&plaintext)
-		.into_diagnostic()
-		.wrap_err("parsing registration")
+	serde_json::from_slice(&plaintext).context(ParseSnafu)
 }
 
-async fn migrate_from_legacy(dir: &Path) -> Result<Option<Registration>> {
+async fn migrate_from_legacy(dir: &Path) -> Result<Option<Registration>, Error> {
 	let sid_path = legacy_server_id_path();
 	let key_path = legacy_device_key_path();
 	let server_id = read_trimmed(&sid_path);
@@ -286,7 +319,7 @@ async fn migrate_from_legacy(dir: &Path) -> Result<Option<Registration>> {
 	// removing the only other copy of the device key. Any failure leaves the
 	// legacy files in place so the next run retries.
 	if let Err(err) = store_in(dir, &reg).await {
-		warn!(%err, "could not write consolidated registration; keeping legacy files");
+		warn!(err = %one_line(&err), "could not write consolidated registration; keeping legacy files");
 		return Ok(Some(reg));
 	}
 	match load_from(dir).await {
@@ -296,7 +329,10 @@ async fn migrate_from_legacy(dir: &Path) -> Result<Option<Registration>> {
 			delete_legacy(&sid_path, &key_path);
 		}
 		Ok(_) => warn!("registration did not round-trip; keeping legacy files"),
-		Err(err) => warn!(%err, "could not verify written registration; keeping legacy files"),
+		Err(err) => warn!(
+			err = %one_line(&err),
+			"could not verify written registration; keeping legacy files"
+		),
 	}
 
 	Ok(Some(reg))
@@ -366,7 +402,20 @@ mod tests {
 	#[test]
 	fn passphrase_decrypt_rejects_wrong_passphrase() {
 		let blob = encrypt_with_passphrase(&sample(), passphrase("right-passphrase")).unwrap();
-		assert!(decrypt_with_passphrase(&blob, passphrase("wrong-passphrase")).is_err());
+		let err = decrypt_with_passphrase(&blob, passphrase("wrong-passphrase")).unwrap_err();
+		assert!(matches!(err, Error::DecryptExported { .. }), "{err:?}");
+	}
+
+	#[tokio::test]
+	async fn a_file_this_machine_cannot_decrypt_is_told_apart() {
+		let dir = tempfile::tempdir().unwrap();
+		let blob = encrypt_with_passphrase(&sample(), passphrase("another-machine")).unwrap();
+		write_atomic(&registration_file(dir.path()), &blob)
+			.await
+			.unwrap();
+
+		let err = load_from(dir.path()).await.unwrap_err();
+		assert!(matches!(err, Error::DecryptStored { .. }), "{err:?}");
 	}
 
 	#[tokio::test]

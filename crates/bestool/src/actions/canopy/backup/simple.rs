@@ -16,9 +16,9 @@
 
 use std::path::{Path, PathBuf};
 
-use miette::Result;
+use bes_errors::Result;
 #[cfg(target_os = "linux")]
-use miette::{Context as _, IntoDiagnostic as _, bail};
+use snafu::{ResultExt as _, whatever};
 
 /// Teardown for a prepared `simple` source, undone by [`teardown`].
 #[derive(Debug)]
@@ -72,8 +72,9 @@ pub async fn teardown(cleanup: Cleanup) -> Result<()> {
 				.await;
 			tokio::fs::remove_dir_all(&dir)
 				.await
-				.into_diagnostic()
-				.wrap_err_with(|| format!("removing simple backup copy at {}", dir.display()))
+				.with_whatever_context(|_| {
+					format!("removing simple backup copy at {}", dir.display())
+				})
 		}
 	}
 }
@@ -113,8 +114,7 @@ async fn prepare_linux(source: &Path, backup_type: &str) -> Result<(PathBuf, Cle
 	}
 	tokio::fs::create_dir_all(&view)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating simple backup view dir {}", view.display()))?;
+		.with_whatever_context(|_| format!("creating simple backup view dir {}", view.display()))?;
 
 	// The daemon's restrictive umask would leave `backup-source` group-only;
 	// widen it so the unprivileged kopia user can traverse it to reach the view.
@@ -122,8 +122,7 @@ async fn prepare_linux(source: &Path, backup_type: &str) -> Result<(PathBuf, Cle
 		use std::os::unix::fs::PermissionsExt as _;
 		tokio::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755))
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("making {} traversable", parent.display()))?;
+			.with_whatever_context(|_| format!("making {} traversable", parent.display()))?;
 	}
 
 	// Preferred: a read-only bindfs view presenting the tree as kopia-owned.
@@ -149,7 +148,7 @@ async fn prepare_linux(source: &Path, backup_type: &str) -> Result<(PathBuf, Cle
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
 			tracing::warn!("bindfs not installed; copying the source instead");
 		}
-		Err(err) => return Err(err).into_diagnostic().wrap_err("spawning bindfs"),
+		Err(err) => return Err(err).whatever_context("spawning bindfs"),
 	}
 
 	// Fallback: copy the tree and hand it to the kopia user.
@@ -172,10 +171,12 @@ async fn copy_to_kopia(source: &Path, dest: &Path) -> Result<()> {
 		.arg(dest)
 		.status()
 		.await
-		.into_diagnostic()
-		.wrap_err("spawning cp for the simple backup copy")?;
+		.whatever_context("spawning cp for the simple backup copy")?;
 	if !status.success() {
-		bail!("copying simple backup source {} failed ({status})", source.display());
+		whatever!(
+			"copying simple backup source {} failed ({status})",
+			source.display()
+		);
 	}
 
 	// -P: never follow symlinks while recursing. The copied tree can contain a
@@ -188,10 +189,9 @@ async fn copy_to_kopia(source: &Path, dest: &Path) -> Result<()> {
 		.arg(dest)
 		.status()
 		.await
-		.into_diagnostic()
-		.wrap_err("chowning the simple backup copy to the kopia user")?;
+		.whatever_context("chowning the simple backup copy to the kopia user")?;
 	if !status.success() {
-		bail!("chowning the simple backup copy to {LINUX_KOPIA_USER} failed ({status})");
+		whatever!("chowning the simple backup copy to {LINUX_KOPIA_USER} failed ({status})");
 	}
 	Ok(())
 }

@@ -6,10 +6,9 @@
 //! caller reaching canopy some other way builds its own transport and passes it
 //! to [`CanopyClient::new`](bes_canopy_api::CanopyClient::new) directly.
 
-use miette::Result;
 use reqwest::Url;
 
-use crate::{CanopyClient, ReqwestTransport};
+use crate::{CanopyClient, ReqwestTransport, TransportError};
 
 /// Build a canopy client against the default public
 /// ([`DEFAULT_CANOPY_URL`](crate::DEFAULT_CANOPY_URL)) and tailscale
@@ -25,7 +24,7 @@ use crate::{CanopyClient, ReqwestTransport};
 pub async fn connect(
 	device_key_pem: Option<&str>,
 	make_builder: impl Fn() -> reqwest::ClientBuilder + Send + Sync + 'static,
-) -> Result<Option<CanopyClient>> {
+) -> Result<Option<CanopyClient>, TransportError> {
 	connect_to(
 		crate::DEFAULT_CANOPY_URL
 			.parse()
@@ -53,7 +52,7 @@ pub async fn connect_to(
 	tailscale_url: Option<Url>,
 	device_key_pem: Option<&str>,
 	make_builder: impl Fn() -> reqwest::ClientBuilder + Send + Sync + 'static,
-) -> Result<Option<CanopyClient>> {
+) -> Result<Option<CanopyClient>, TransportError> {
 	Ok(
 		ReqwestTransport::new(base_url, tailscale_url, device_key_pem, make_builder)
 			.await?

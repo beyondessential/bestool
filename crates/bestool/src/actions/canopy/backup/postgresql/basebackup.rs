@@ -14,7 +14,8 @@ use std::{
 	process::Stdio,
 };
 
-use miette::{Context as _, IntoDiagnostic as _, Result, bail, miette};
+use bes_errors::Result;
+use snafu::{ResultExt as _, whatever};
 use tracing::info;
 
 use super::{
@@ -62,8 +63,7 @@ pub async fn prepare(
 	if let Some(parent) = dest.parent() {
 		tokio::fs::create_dir_all(parent)
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("creating {}", parent.display()))?;
+			.with_whatever_context(|_| format!("creating {}", parent.display()))?;
 	}
 
 	// The staging root's own parents stay root-owned, and the daemon's restrictive
@@ -92,11 +92,10 @@ pub async fn prepare(
 	let output = cmd
 		.output()
 		.await
-		.into_diagnostic()
-		.wrap_err("spawning pg_basebackup")?;
+		.whatever_context("spawning pg_basebackup")?;
 	let stderr = String::from_utf8_lossy(&output.stderr);
 	if !output.status.success() {
-		bail!("{}", failure_message(output.status, &stderr));
+		whatever!("{}", failure_message(output.status, &stderr));
 	}
 	if !stderr.trim().is_empty() {
 		info!(stderr = %stderr.trim(), "pg_basebackup");
@@ -115,7 +114,7 @@ pub async fn prepare(
 /// run, assume clear rather than block a legitimate backup.
 async fn ensure_dest_clear(dest: &Path) -> Result<()> {
 	if tokio::fs::try_exists(dest).await.unwrap_or(false) {
-		bail!(
+		whatever!(
 			"another process is already writing a base backup to {}; \
 			 refusing to start a second pg_basebackup into the same directory",
 			dest.display()
@@ -150,11 +149,15 @@ pub async fn hold(
 	root: PathBuf,
 	id: &str,
 	source: &Path,
-) -> Result<(PathBuf, HeldCapture, Option<super::super::hold::DivergenceMark>)> {
+) -> Result<(
+	PathBuf,
+	HeldCapture,
+	Option<super::super::hold::DivergenceMark>,
+)> {
 	let rel = source
 		.strip_prefix(&root)
-		.map_err(|_| {
-			miette!(
+		.with_whatever_context(|_| {
+			format!(
 				"{} is not under the capture's staging root {}",
 				source.display(),
 				root.display()
@@ -166,13 +169,11 @@ pub async fn hold(
 	if let Some(parent) = held_root.parent() {
 		tokio::fs::create_dir_all(parent)
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("creating {}", parent.display()))?;
+			.with_whatever_context(|_| format!("creating {}", parent.display()))?;
 	}
 	tokio::fs::rename(&root, &held_root)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| {
+		.with_whatever_context(|_| {
 			format!(
 				"moving the base backup from {} to {}",
 				root.display(),
@@ -205,8 +206,7 @@ async fn remove_staging(root: &Path) -> Result<()> {
 	}
 	tokio::fs::remove_dir_all(root)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("removing base backup at {}", root.display()))
+		.with_whatever_context(|_| format!("removing base backup at {}", root.display()))
 }
 
 /// The directories above the staging root that we own and may widen:
@@ -239,10 +239,9 @@ async fn make_writable_by_postgres(root: &Path) -> Result<()> {
 		.stdin(Stdio::null())
 		.status()
 		.await
-		.into_diagnostic()
-		.wrap_err("handing the base backup staging to the postgres user")?;
+		.whatever_context("handing the base backup staging to the postgres user")?;
 	if !status.success() {
-		bail!("chown of base backup staging to postgres failed ({status})");
+		whatever!("chown of base backup staging to postgres failed ({status})");
 	}
 	Ok(())
 }
@@ -318,7 +317,10 @@ mod tests {
 	#[test]
 	fn parents_to_widen_stops_at_the_filesystem_root() {
 		assert_eq!(parents_to_widen(Path::new("/")), Vec::<&Path>::new());
-		assert_eq!(parents_to_widen(Path::new("/staging")), vec![Path::new("/")]);
+		assert_eq!(
+			parents_to_widen(Path::new("/staging")),
+			vec![Path::new("/")]
+		);
 	}
 
 	#[cfg(unix)]

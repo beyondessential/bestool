@@ -9,12 +9,13 @@ use std::{
 	time::Duration,
 };
 
+use bes_errors::{AppError, Result, one_line};
 use clap::Parser;
 use jiff::Timestamp;
-use miette::{IntoDiagnostic, Result, bail, miette};
 use owo_colors::OwoColorize;
 use regex::Regex;
 use serde_json::{Value, json};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::debug;
 
 use bestool_tamanu::{
@@ -23,7 +24,7 @@ use bestool_tamanu::{
 	pm2::{self, LogSource},
 	seedling,
 	server_info::query_patient_portal_enabled,
-	services::{self, ExpectedState, Expectation, Instances, Supervisor},
+	services::{self, Expectation, ExpectedState, Instances, Supervisor},
 };
 
 use crate::actions::{
@@ -149,7 +150,6 @@ struct Selection {
 	all_tamanu: bool,
 }
 
-
 fn select(names: &[String]) -> Selection {
 	if names.is_empty() {
 		return Selection {
@@ -196,12 +196,14 @@ pub async fn run(args: LogsArgs, ctx: Context) -> Result<()> {
 			});
 			return run_seedling_logs(&oi, &selection, args.lines, args.follow, grep).await;
 		}
-		seedling::Reach::Unreachable(why) => bail!("{why}"),
+		seedling::Reach::Unreachable(why) => {
+			return Err(why).whatever_context("connecting to the Seedling daemon");
+		}
 		seedling::Reach::Host => {}
 	}
 
 	let (_, root) = find_tamanu(tamanu).await?;
-	let config = load_config(&root, None)?;
+	let config = load_config(&root, None).whatever_context("loading the Tamanu config")?;
 	let kind = if config.is_facility() {
 		ApiServerKind::Facility
 	} else {
@@ -213,7 +215,7 @@ pub async fn run(args: LogsArgs, ctx: Context) -> Result<()> {
 	} else if cfg!(target_os = "windows") {
 		Supervisor::Pm2
 	} else {
-		bail!("tamanu logs is only supported on Linux (systemd) and Windows (pm2)");
+		whatever!("tamanu logs is only supported on Linux (systemd) and Windows (pm2)");
 	};
 
 	// On systemd, reading a unit's journal (`journalctl -u …`) needs root or
@@ -228,16 +230,13 @@ pub async fn run(args: LogsArgs, ctx: Context) -> Result<()> {
 	// the `state == Up` predicate below.
 	let patient_portal_enabled =
 		if matches!(supervisor, Supervisor::Systemd) && matches!(kind, ApiServerKind::Central) {
-			match bestool_postgres::pool::connect_one(
-				&config.database_url(),
-				"bestool-tamanu-logs",
-			)
-			.await
+			match bestool_postgres::pool::connect_one(&config.database_url(), "bestool-tamanu-logs")
+				.await
 			{
 				Ok(client) => query_patient_portal_enabled(&client).await,
 				Err(err) => {
 					tracing::warn!(
-						%err,
+						err = %one_line(&err),
 						"could not query features.patientPortal; portal logs may be missing from output"
 					);
 					None
@@ -271,13 +270,11 @@ pub async fn run(args: LogsArgs, ctx: Context) -> Result<()> {
 	} else if selection.tamanu_names.is_empty() {
 		Vec::new()
 	} else {
-		let tamanu_name_refs: Vec<&str> = selection
-			.tamanu_names
-			.iter()
-			.map(String::as_str)
-			.collect();
+		let tamanu_name_refs: Vec<&str> =
+			selection.tamanu_names.iter().map(String::as_str).collect();
 		let up_owned: Vec<Expectation> = up_expectations.iter().map(|e| (*e).clone()).collect();
-		let m = services::match_names(&up_owned, &tamanu_name_refs, false)?;
+		let m = services::match_names(&up_owned, &tamanu_name_refs, false)
+			.whatever_context("matching service names")?;
 		m.iter()
 			.map(|e| {
 				up_expectations
@@ -341,12 +338,22 @@ async fn run_seedling_logs(
 	let mut subscriptions: Vec<Value> = Vec::new();
 
 	if selection.all_tamanu || !selection.tamanu_names.is_empty() {
-		let apps = oi.apps().await?;
-		let app = seedling::target(&apps, None)?.name.clone();
+		let apps = oi
+			.apps()
+			.await
+			.whatever_context("listing the Seedling apps")?;
+		let app = seedling::target(&apps, None)
+			.whatever_context("choosing the Seedling app")?
+			.name
+			.clone();
 		if selection.all_tamanu {
 			subscriptions.push(json!({ "app": app }));
 		} else {
-			let resources = oi.show(&app).await?.resources;
+			let resources = oi
+				.show(&app)
+				.await
+				.with_whatever_context(|_| format!("reading the state of the {app} app"))?
+				.resources;
 			let matched = on_seedling::match_resources(
 				resources.iter().collect(),
 				&selection.tamanu_names,
@@ -367,26 +374,33 @@ async fn run_seedling_logs(
 	}
 
 	if subscriptions.is_empty() {
-		bail!("nothing to tail: no matched resources, caddy, or postgres included");
+		whatever!("nothing to tail: no matched resources, caddy, or postgres included");
 	}
 
 	let mut set = tokio::task::JoinSet::new();
 	for mut params in subscriptions {
 		params["tail"] = json!(lines);
 		params["follow"] = json!(follow);
-		let stream = oi.log_stream(params.clone()).await?;
+		let stream = oi
+			.log_stream(params.clone())
+			.await
+			.whatever_context("subscribing to a log stream")?;
 		let grep = grep.clone();
 		debug!(%params, "subscribed to a log stream");
 		set.spawn(async move {
 			let mut stream = stream;
-			while let Some(entry) = stream.next().await? {
+			while let Some(entry) = stream
+				.next()
+				.await
+				.whatever_context("reading the log stream")?
+			{
 				let line = format!("{} {} {}", entry.timestamp, entry.source(), entry.message);
 				if grep.as_ref().is_some_and(|g| !g.matches(&line)) {
 					continue;
 				}
 				println!("{line}");
 			}
-			Ok::<(), miette::Report>(())
+			Ok::<(), AppError>(())
 		});
 	}
 
@@ -394,12 +408,12 @@ async fn run_seedling_logs(
 	while let Some(joined) = set.join_next().await {
 		match joined {
 			Ok(Ok(())) => {}
-			Ok(Err(err)) => failures.push(format!("{err}")),
+			Ok(Err(err)) => failures.push(one_line(&err).to_string()),
 			Err(join_err) => failures.push(join_err.to_string()),
 		}
 	}
 	if !failures.is_empty() {
-		bail!("log stream failed: {}", failures.join("; "));
+		whatever!("log stream failed: {}", failures.join("; "));
 	}
 	Ok(())
 }
@@ -452,7 +466,7 @@ fn caddy_log_files_windows() -> Result<Vec<PathBuf>> {
 			return Ok(files);
 		}
 	}
-	bail!(
+	whatever!(
 		"no caddy log files found under {} or {}",
 		ROOTS[0],
 		ROOTS[1]
@@ -551,13 +565,15 @@ fn postgres_log_files_windows() -> Vec<PathBuf> {
 fn linux_file_sources(include_caddy: bool, include_postgres: bool) -> Vec<TailSource> {
 	let mut sources = Vec::new();
 	let mut extend = |dir: &str, label: &str| {
-		sources.extend(log_files_in(Path::new(dir)).into_iter().map(|path| {
-			TailSource {
-				prefix: dir_prefix(&path, label),
-				path,
-				formatter: format_log_line,
-			}
-		}));
+		sources.extend(
+			log_files_in(Path::new(dir))
+				.into_iter()
+				.map(|path| TailSource {
+					prefix: dir_prefix(&path, label),
+					path,
+					formatter: format_log_line,
+				}),
+		);
 	};
 	if include_caddy {
 		extend(CADDY_LOG_DIR, CADDY);
@@ -710,7 +726,7 @@ fn run_journalctl(
 	let file_sources = linux_file_sources(include_caddy, include_postgres);
 
 	if matches.is_empty() && !include_caddy && !include_postgres {
-		bail!("nothing to tail: no matched services, caddy, or postgres included");
+		whatever!("nothing to tail: no matched services, caddy, or postgres included");
 	}
 
 	let mut cmd = Command::new("journalctl");
@@ -738,8 +754,8 @@ fn run_journalctl(
 	cmd.arg("--output=cat");
 	cmd.stdout(Stdio::piped());
 
-	let mut child = cmd.spawn().into_diagnostic()?;
-	let stdout = child.stdout.take().ok_or_else(|| miette!("no stdout pipe"))?;
+	let mut child = cmd.spawn().whatever_context("running journalctl")?;
+	let stdout = child.stdout.take().whatever_context("no stdout pipe")?;
 
 	// No files to interleave: keep the single-stream path, writing directly to
 	// stdout without the channel machinery.
@@ -757,9 +773,9 @@ fn run_journalctl(
 				break;
 			}
 		}
-		let status = child.wait().into_diagnostic()?;
+		let status = child.wait().whatever_context("waiting for journalctl")?;
 		if !status.success() {
-			bail!("journalctl exited with {status}");
+			whatever!("journalctl exited with {status}");
 		}
 		return Ok(());
 	}
@@ -800,9 +816,9 @@ fn run_journalctl(
 	}
 
 	let _ = journal_handle.join();
-	let status = child.wait().into_diagnostic()?;
+	let status = child.wait().whatever_context("waiting for journalctl")?;
 	if !status.success() {
-		bail!("journalctl exited with {status}");
+		whatever!("journalctl exited with {status}");
 	}
 	Ok(())
 }
@@ -848,10 +864,10 @@ fn run_pm2_logs(
 
 	if !matches.is_empty() {
 		let names: Vec<&str> = matches.iter().map(|m| m.name).collect();
-		let sources = pm2::log_sources(&names)
-			.map_err(|e| miette!("could not locate pm2 log files: {e}"))?;
+		let sources =
+			pm2::log_sources(&names).whatever_context("could not locate pm2 log files")?;
 		if sources.is_empty() {
-			bail!(
+			whatever!(
 				"no pm2 log files found for {}; was the deployment saved with `pm2 save`?",
 				names.join(", ")
 			);
@@ -868,7 +884,7 @@ fn run_pm2_logs(
 	}
 
 	if tail_sources.is_empty() {
-		bail!("nothing to tail: no matched services, caddy, or postgres included");
+		whatever!("nothing to tail: no matched services, caddy, or postgres included");
 	}
 
 	tail_files(tail_sources, lines, follow, grep, use_colours)
@@ -1040,7 +1056,11 @@ impl Follower<'_> {
 				continue;
 			}
 			let formatted = (self.formatter)(line, self.use_colours);
-			if self.tx.send(format!("{} {formatted}\n", self.prefix)).is_err() {
+			if self
+				.tx
+				.send(format!("{} {formatted}\n", self.prefix))
+				.is_err()
+			{
 				return false;
 			}
 		}
@@ -1184,11 +1204,7 @@ mod tests {
 
 	#[test]
 	fn select_postgres_with_caddy_and_others() {
-		let s = select(&[
-			"psql".to_string(),
-			"caddy".to_string(),
-			"api".to_string(),
-		]);
+		let s = select(&["psql".to_string(), "caddy".to_string(), "api".to_string()]);
 		assert!(s.include_postgres);
 		assert!(s.include_caddy);
 		assert!(!s.all_tamanu);
@@ -1378,7 +1394,13 @@ mod tests {
 		let last = read_last_n_lines(&path, 5).unwrap();
 		assert_eq!(
 			last,
-			vec!["line-4091", "line-4092", "line-4093", "line-4094", "line-4095"]
+			vec![
+				"line-4091",
+				"line-4092",
+				"line-4093",
+				"line-4094",
+				"line-4095"
+			]
 		);
 	}
 
@@ -1454,10 +1476,7 @@ mod tests {
 
 	#[test]
 	fn format_log_line_passes_non_json_through() {
-		assert_eq!(
-			format_log_line("plain text line", true),
-			"plain text line"
-		);
+		assert_eq!(format_log_line("plain text line", true), "plain text line");
 	}
 
 	#[test]
@@ -1537,7 +1556,8 @@ mod tests {
 	fn already_formatted_ts_is_left_alone() {
 		// What caddy emits under `time_format rfc3339_nano`. The rewrite has to
 		// retire itself here without needing to know the deployment's config.
-		let line = r#"{"level":"info","ts":"2026-08-04T09:25:18.279840514Z","msg":"handled request"}"#;
+		let line =
+			r#"{"level":"info","ts":"2026-08-04T09:25:18.279840514Z","msg":"handled request"}"#;
 		assert_eq!(format_log_line(line, false), line);
 	}
 
@@ -1599,7 +1619,10 @@ mod tests {
 		thread::sleep(Duration::from_millis(800));
 
 		{
-			let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+			let mut f = std::fs::OpenOptions::new()
+				.append(true)
+				.open(&path)
+				.unwrap();
 			writeln!(f, "before-roll").unwrap();
 		}
 		assert!(next_line(&rx).ends_with("before-roll"));
@@ -1623,7 +1646,10 @@ mod tests {
 		thread::sleep(Duration::from_millis(800));
 
 		{
-			let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+			let mut f = std::fs::OpenOptions::new()
+				.append(true)
+				.open(&path)
+				.unwrap();
 			writeln!(f, "last-before-roll").unwrap();
 		}
 		// Roll immediately, without giving the follow a tick to read that line.
@@ -1656,10 +1682,16 @@ mod tests {
 			Some(false),
 			false,
 		);
-		let tasks = exps.iter().find(|e| e.name == "tamanu-facility-tasks").unwrap();
+		let tasks = exps
+			.iter()
+			.find(|e| e.name == "tamanu-facility-tasks")
+			.unwrap();
 		assert_eq!(journalctl_pattern(tasks), "tamanu-facility-tasks.service");
 
-		let api = exps.iter().find(|e| e.name == "tamanu-facility-api").unwrap();
+		let api = exps
+			.iter()
+			.find(|e| e.name == "tamanu-facility-api")
+			.unwrap();
 		assert_eq!(journalctl_pattern(api), "tamanu-facility-api@*.service");
 
 		let frontend = exps.iter().find(|e| e.name == "tamanu-frontend").unwrap();

@@ -17,9 +17,10 @@ use std::{
 };
 
 use futures::future::BoxFuture;
-use miette::Result;
 use serde_json::json;
 use tracing::{debug, info, warn};
+
+use bes_errors::{AppError, Result, one_line};
 
 use crate::alertd::{BackgroundTask, TaskContext, TaskEndpoint, TaskEndpointResponse};
 
@@ -44,21 +45,15 @@ struct UpdateFailure {
 }
 
 impl UpdateFailure {
-	fn new(version: String, err: &miette::Report) -> Self {
+	/// The reason is the error and its causes on one line, so it survives being
+	/// shown in a single status line or CLI error. It leaves out where each error was
+	/// raised, since it is read by an operator and served over the status endpoint.
+	fn new(version: String, err: &AppError) -> Self {
 		Self {
 			version,
-			reason: describe_error(err),
+			reason: one_line(err).without_locations().to_string(),
 		}
 	}
-}
-
-/// Flatten an error and its causes into one line, so the reason survives being
-/// shown in a single status line or CLI error.
-fn describe_error(err: &miette::Report) -> String {
-	err.chain()
-		.map(ToString::to_string)
-		.collect::<Vec<_>>()
-		.join(": ")
 }
 
 type SharedFailure = Arc<Mutex<Option<UpdateFailure>>>;
@@ -90,7 +85,10 @@ impl SelfUpdateTask {
 		let latest = match fetch_latest_version().await {
 			Ok(latest) => latest,
 			Err(err) => {
-				warn!("self-update: could not check latest version: {err}");
+				warn!(
+					"self-update: could not check latest version: {}",
+					one_line(&err)
+				);
 				return;
 			}
 		};
@@ -113,7 +111,11 @@ impl SelfUpdateTask {
 			}
 			Ok(UpdateOutcome::AlreadyCurrent { .. }) => {}
 			Err(err) => {
-				warn!(%latest, "self-update failed; not retrying this version: {err}");
+				warn!(
+					%latest,
+					"self-update failed; not retrying this version: {}",
+					one_line(&err)
+				);
 				*self.failed.lock().unwrap() = Some(UpdateFailure::new(latest, &err));
 			}
 		}
@@ -204,10 +206,7 @@ fn status_body(failed: Option<&UpdateFailure>) -> serde_json::Value {
 /// Handle `/tasks/self-update/update`: decide whether an update is warranted and
 /// respond immediately, kicking off the download, install, and restart in the
 /// background so the response reaches the caller before the daemon exits.
-async fn on_demand_update(
-	ctx: TaskContext,
-	failed: SharedFailure,
-) -> TaskEndpointResponse {
+async fn on_demand_update(ctx: TaskContext, failed: SharedFailure) -> TaskEndpointResponse {
 	let current = env!("CARGO_PKG_VERSION");
 
 	// An operator-supplied local file takes precedence over any download inputs
@@ -229,7 +228,11 @@ async fn on_demand_update(
 					}
 				}
 				Err(err) => {
-					warn!(from = %path.display(), "on-demand self-update from file failed: {err}");
+					warn!(
+						from = %path.display(),
+						"on-demand self-update from file failed: {}",
+						one_line(&err)
+					);
 					*failed.lock().unwrap() =
 						Some(UpdateFailure::new(format!("file:{}", path.display()), &err));
 				}
@@ -265,7 +268,10 @@ async fn on_demand_update(
 			Err(err) => {
 				return TaskEndpointResponse::Error {
 					status: 502,
-					message: format!("could not check latest version: {err}"),
+					message: format!(
+						"could not check latest version: {}",
+						one_line(&err).without_locations()
+					),
 				};
 			}
 		}
@@ -286,7 +292,11 @@ async fn on_demand_update(
 				}
 			}
 			Err(err) => {
-				warn!(version = %resolved, "on-demand self-update failed: {err}");
+				warn!(
+					version = %resolved,
+					"on-demand self-update failed: {}",
+					one_line(&err)
+				);
 				*failed.lock().unwrap() = Some(UpdateFailure::new(resolved, &err));
 			}
 		}
@@ -301,16 +311,22 @@ async fn on_demand_update(
 
 #[cfg(test)]
 mod tests {
-	use miette::miette;
+	use snafu::ResultExt as _;
 
 	use super::*;
 
 	#[test]
 	fn status_body_reports_version_and_reason() {
-		let err = miette!("signature did not verify").wrap_err("installing 2.2.5");
+		fn install() -> Result<()> {
+			Err(std::io::Error::other("signature did not verify"))
+				.whatever_context("installing 2.2.5")
+		}
+
+		let err = install().unwrap_err();
 		let failure = UpdateFailure::new("2.2.5".into(), &err);
 		let body = status_body(Some(&failure));
 		assert_eq!(body["failed_version"], "2.2.5");
+		// The reason is served over the status endpoint, so it carries no source position.
 		assert_eq!(
 			body["failed_reason"],
 			"installing 2.2.5: signature did not verify"

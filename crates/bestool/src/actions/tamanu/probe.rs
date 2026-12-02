@@ -8,9 +8,10 @@
 
 use std::time::Duration;
 
+use bes_errors::Result;
 use jiff::SignedDuration;
-use miette::{IntoDiagnostic, Result, bail};
 use reqwest::{Client, Url};
+use snafu::{ResultExt as _, whatever};
 use tracing::{debug, info, warn};
 
 use bestool_tamanu::services::Supervisor;
@@ -21,7 +22,7 @@ pub fn http_client() -> Result<Client> {
 	crate::http::client_builder()
 		.timeout(Duration::from_secs(5))
 		.build()
-		.into_diagnostic()
+		.whatever_context("building the HTTP probe client")
 }
 
 pub fn parse_duration(s: &str) -> Result<Duration, String> {
@@ -38,7 +39,9 @@ pub fn instance_probe_url(supervisor: Supervisor, instance: &Instance) -> Result
 		Supervisor::Systemd => {
 			let unit = instance.unit();
 			match lifecycle::container_ip_for_unit(&unit)? {
-				Some(ip) => format!("http://{ip}:3000/").parse().into_diagnostic()?,
+				Some(ip) => format!("http://{ip}:3000/")
+					.parse()
+					.whatever_context("building the probe URL")?,
 				None => {
 					warn!(unit, "no container IP discovered, skipping HTTP probe");
 					return Ok(None);
@@ -51,7 +54,9 @@ pub fn instance_probe_url(supervisor: Supervisor, instance: &Instance) -> Result
 				return Ok(None);
 			};
 			match lifecycle::pm2_port_for(pm_id)? {
-				Some(port) => format!("http://127.0.0.1:{port}/").parse().into_diagnostic()?,
+				Some(port) => format!("http://127.0.0.1:{port}/")
+					.parse()
+					.whatever_context("building the probe URL")?,
 				None => {
 					info!(name = %instance.name, pm_id, "no PORT in pm2 env, skipping HTTP probe");
 					return Ok(None);
@@ -94,7 +99,7 @@ pub async fn probe_url(client: &Client, url: &Url, timeout: Duration) -> Result<
 			}
 			Err(last_err) => {
 				if std::time::Instant::now() >= deadline {
-					bail!("HTTP probe of {url} failed: {last_err}");
+					whatever!("HTTP probe of {url} failed: {last_err}");
 				}
 				debug!(%url, err = %last_err, "probe not ready, retrying");
 				tokio::time::sleep(Duration::from_millis(500)).await;
@@ -107,6 +112,6 @@ async fn probe_once(client: &Client, url: &Url) -> std::result::Result<(), Strin
 	match client.get(url.clone()).send().await {
 		Ok(resp) if !resp.status().is_server_error() => Ok(()),
 		Ok(resp) => Err(format!("HTTP {}", resp.status())),
-		Err(e) => Err(e.to_string()),
+		Err(e) => Err(bes_errors::one_line(&e).to_string()),
 	}
 }

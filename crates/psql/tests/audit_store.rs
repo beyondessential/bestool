@@ -10,7 +10,7 @@ use bestool_psql::audit::{
 };
 
 fn session(dir: &Path, queries: &[(&str, QuerySource)]) {
-	let mut audit = Audit::open_bare(dir).unwrap();
+	let mut audit = Audit::open_bare(dir);
 	for (query, source) in queries {
 		audit.record((*query).into(), source.clone());
 	}
@@ -51,13 +51,13 @@ fn concurrent_sessions_never_reconcile_and_never_lose_records() {
 	let dir = tempfile::tempdir().unwrap();
 
 	// Interleaved, with no coordination between them at any point.
-	let mut one = Audit::open_bare(dir.path()).unwrap();
-	let mut two = Audit::open_bare(dir.path()).unwrap();
-	let mut three = Audit::open_bare(dir.path()).unwrap();
+	let mut one = Audit::open_bare(dir.path());
+	let mut two = Audit::open_bare(dir.path());
+	let mut three = Audit::open_bare(dir.path());
 	for i in 0..20 {
-		one.add_entry(format!("one {i};")).unwrap();
-		two.add_entry(format!("two {i};")).unwrap();
-		three.add_entry(format!("three {i};")).unwrap();
+		one.add_entry(format!("one {i};"));
+		two.add_entry(format!("two {i};"));
+		three.add_entry(format!("three {i};"));
 	}
 	drop(one);
 	drop(two);
@@ -86,8 +86,8 @@ fn a_crashed_session_leaves_a_readable_segment_with_no_end_record() {
 	// A clean exit runs the writer's shutdown; a crash does not, so the file is
 	// left exactly as the last successful write left it.
 	let clean = {
-		let mut audit = Audit::open_bare(dir.path()).unwrap();
-		audit.add_entry("clean;".into()).unwrap();
+		let mut audit = Audit::open_bare(dir.path());
+		audit.add_entry("clean;".into());
 		let instance = audit.instance();
 		drop(audit);
 		instance
@@ -251,9 +251,9 @@ fn the_store_survives_a_directory_that_cannot_be_written() {
 
 	// The session opens, runs, and exits: recording is best effort, and a
 	// statement runs whether or not its record could be written.
-	let mut audit = Audit::open_bare(&store).unwrap();
+	let mut audit = Audit::open_bare(&store);
 	for i in 0..10 {
-		audit.add_entry(format!("select {i};")).unwrap();
+		audit.add_entry(format!("select {i};"));
 	}
 	drop(audit);
 }

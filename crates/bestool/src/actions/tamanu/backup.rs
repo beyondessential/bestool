@@ -9,8 +9,9 @@ use algae_cli::{
 	files::{encrypt_file, with_progress_bar},
 	keys::KeyArgs,
 };
+use bes_errors::{Result, one_line};
 use clap::Parser;
-use miette::{Context as _, IntoDiagnostic as _, Result};
+use snafu::ResultExt as _;
 use tokio::{
 	fs::{self, create_dir_all},
 	io::AsyncWriteExt as _,
@@ -113,24 +114,26 @@ pub struct BackupArgs {
 pub async fn run(args: BackupArgs, ctx: Context) -> Result<()> {
 	create_dir_all(&args.write_to)
 		.await
-		.into_diagnostic()
-		.wrap_err("creating dest dir")?;
+		.whatever_context("creating dest dir")?;
 
 	let (_, root) = find_tamanu(ctx.require::<TamanuArgs>()).await?;
-	let config = load_config(&root, None)?;
+	let config = load_config(&root, None).whatever_context("loading the Tamanu config")?;
 	debug!(?config, "parsed Tamanu config");
 
 	// Honours TAMANU_DATABASE_URL when set, otherwise the config's `db` block.
-	let db = config.database()?;
+	let db = config
+		.database()
+		.whatever_context("reading the database settings")?;
 
 	let pg_dump = crate::find_postgres::find_postgres_bin("pg_dump")?;
 
 	// check key
-	args.key.get_public_key().await?;
+	args.key
+		.get_public_key()
+		.await
+		.whatever_context("reading the public key")?;
 
-	let output = args
-		.write_to
-		.join(make_backup_filename(&config, "dump"));
+	let output = args.write_to.join(make_backup_filename(&config, "dump"));
 
 	// Use the default host, which is the localhost via Unix-domain socket on Unix or TCP/IP on Windows
 	#[rustfmt::skip]
@@ -179,10 +182,11 @@ pub async fn run(args: BackupArgs, ctx: Context) -> Result<()> {
 	)
 	.env("PGPASSWORD", db.password)
 	.run()
-	.into_diagnostic()
-	.wrap_err("executing pg_dump")?;
+	.whatever_context("executing pg_dump")?;
 	} else {
-		let _ = fs::File::create_new(&output).await.into_diagnostic()?;
+		let _ = fs::File::create_new(&output)
+			.await
+			.whatever_context("creating the empty output")?;
 	}
 
 	process_backup(
@@ -216,17 +220,24 @@ pub(crate) async fn process_backup(
 	keep_days: Option<u16>,
 	purge_extension: &str,
 	key: KeyArgs,
-) -> Result<PathBuf, miette::Error> {
-	let key = key.get_public_key().await?;
+) -> Result<PathBuf> {
+	let key = key
+		.get_public_key()
+		.await
+		.whatever_context("reading the public key")?;
 
 	let output = if let Some(key) = key {
 		let mut encrypted_path = output.clone().into_os_string();
 		encrypted_path.push(".age");
 		info!(path=?encrypted_path, "encrypting backup");
-		encrypt_file(&output, &encrypted_path, key).await?;
+		encrypt_file(&output, &encrypted_path, key)
+			.await
+			.whatever_context("encrypting the backup")?;
 
 		info!(path=?output, "deleting original");
-		fs::remove_file(output).await.into_diagnostic()?;
+		fs::remove_file(output)
+			.await
+			.whatever_context("deleting the original")?;
 
 		encrypted_path.into()
 	} else {
@@ -236,8 +247,7 @@ pub(crate) async fn process_backup(
 	let full_size = {
 		let meta = fs::metadata(&output)
 			.await
-			.into_diagnostic()
-			.wrap_err("opening the output (metadata)")?;
+			.whatever_context("opening the output (metadata)")?;
 		meta.len()
 	};
 	info!("wrote {full_size} bytes");
@@ -249,8 +259,7 @@ pub(crate) async fn process_backup(
 	if let Some(Then { copy_to, split }) = then {
 		create_dir_all(copy_to)
 			.await
-			.into_diagnostic()
-			.wrap_err("creating copy dest dir")?;
+			.whatever_context("creating copy dest dir")?;
 
 		if let Some(chunk_size) = split {
 			info!(from=?output, to=?copy_to, ?chunk_size, "copying split backup");
@@ -261,7 +270,7 @@ pub(crate) async fn process_backup(
 
 			// attempt copy first via fs, then fallback to via io
 			if let Err(e) = fs::copy(&output, &target_path).await {
-				warn!(?e, "fs::copy failed, falling back to io::copy");
+				warn!(err = %one_line(&e), "fs::copy failed, falling back to io::copy");
 				copy_via_io(&output, full_size, target_path).await?;
 			}
 		}
@@ -270,46 +279,38 @@ pub(crate) async fn process_backup(
 	if let Some(days) = keep_days {
 		purge_old_backups(days, written_to, output_filename, purge_extension)
 			.await
-			.wrap_err("purging old backups in main target")?;
+			.whatever_context("purging old backups in main target")?;
 
 		if let Some(copies) = then.map(|t| t.copy_to) {
 			purge_old_backups(days, copies, output_filename, purge_extension)
 				.await
-				.wrap_err("purging old backups in secondary target")?;
+				.whatever_context("purging old backups in secondary target")?;
 		}
 	}
 
 	Ok(output)
 }
 
-async fn copy_via_io(
-	input: &PathBuf,
-	input_length: u64,
-	target_path: PathBuf,
-) -> Result<(), miette::Error> {
+async fn copy_via_io(input: &PathBuf, input_length: u64, target_path: PathBuf) -> Result<()> {
 	let input = fs::File::open(input)
 		.await
-		.into_diagnostic()
-		.wrap_err("opening the original")?;
+		.whatever_context("opening the original")?;
 
 	let mut writer = fs::File::create_new(target_path)
 		.await
-		.into_diagnostic()
-		.wrap_err("opening the target file")?;
+		.whatever_context("opening the target file")?;
 
 	let mut reader = with_progress_bar(input_length, input);
 
 	let bytes = tokio::io::copy(&mut reader, &mut writer)
 		.await
-		.into_diagnostic()
-		.wrap_err("copying data in stream")?;
+		.whatever_context("copying data in stream")?;
 	debug!("copied {bytes} bytes");
 
 	writer
 		.shutdown()
 		.await
-		.into_diagnostic()
-		.wrap_err("closing the target file")
+		.whatever_context("closing the target file")
 }
 
 #[instrument(level = "debug")]
@@ -340,14 +341,12 @@ async fn purge_old_backups(
 
 	let mut dir = fs::read_dir(from_dir)
 		.await
-		.into_diagnostic()
-		.wrap_err(format!("reading directory {from_dir:?}"))?;
+		.with_whatever_context(|_| format!("reading directory {from_dir:?}"))?;
 
 	while let Some(entry) = dir
 		.next_entry()
 		.await
-		.into_diagnostic()
-		.wrap_err(format!("reading directory entry in {from_dir:?}"))?
+		.with_whatever_context(|_| format!("reading directory entry in {from_dir:?}"))?
 	{
 		let path = entry.path();
 
@@ -368,8 +367,7 @@ async fn purge_old_backups(
 		let meta = entry
 			.metadata()
 			.await
-			.into_diagnostic()
-			.wrap_err(format!("looking up metadata for {path:?}"))?;
+			.with_whatever_context(|_| format!("looking up metadata for {path:?}"))?;
 		let Ok(date_created) = meta.created().or_else(|_| meta.modified()) else {
 			debug!(?path, "ignoring file without created/modified timestamp");
 			continue;
@@ -384,13 +382,11 @@ async fn purge_old_backups(
 		if meta.is_dir() {
 			fs::remove_dir_all(&path)
 				.await
-				.into_diagnostic()
-				.wrap_err(format!("deleting dir {path:?}"))?;
+				.with_whatever_context(|_| format!("deleting dir {path:?}"))?;
 		} else {
 			fs::remove_file(&path)
 				.await
-				.into_diagnostic()
-				.wrap_err(format!("deleting file {path:?}"))?;
+				.with_whatever_context(|_| format!("deleting file {path:?}"))?;
 		}
 	}
 

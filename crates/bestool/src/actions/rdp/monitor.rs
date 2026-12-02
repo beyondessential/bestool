@@ -1,10 +1,9 @@
 use std::{path::PathBuf, time::Duration};
 
-use jiff::{SignedDuration, Timestamp};
+use bes_errors::Result;
 use clap::Parser;
-use miette::{Result, WrapErr};
-#[cfg(windows)]
-use miette::IntoDiagnostic;
+use jiff::{SignedDuration, Timestamp};
+use snafu::ResultExt as _;
 use tracing::{debug, info, warn};
 
 use super::{
@@ -52,17 +51,16 @@ pub async fn run(args: MonitorArgs, _ctx: Context) -> Result<()> {
 		#[cfg(windows)]
 		return tokio::task::spawn_blocking(move || super::service::dispatch_service_mode(args))
 			.await
-			.into_diagnostic()
-			.wrap_err("service dispatcher task panicked")?;
+			.whatever_context("service dispatcher task panicked")?;
 		#[cfg(not(windows))]
-		return Err(miette::miette!(
+		snafu::whatever!(
 			"--service is only valid on Windows; run without it or use `rdp service install`"
-		));
+		);
 	}
 
 	let mut audit = AuditLog::open(&args.audit_log)
 		.await
-		.wrap_err("opening audit log")?;
+		.whatever_context("opening audit log")?;
 	let mut tracker = Tracker::new(Duration::from_secs(args.kick_window));
 	let mut since: Timestamp =
 		Timestamp::now() - SignedDuration::from_secs(args.poll_interval as i64);
@@ -82,7 +80,7 @@ pub async fn run(args: MonitorArgs, _ctx: Context) -> Result<()> {
 		let events = match poll_events(since).await {
 			Ok(ev) => ev,
 			Err(err) => {
-				warn!(?err, "failed to poll event log; will retry");
+				warn!(err = %bes_errors::one_line(&err), "failed to poll event log; will retry");
 				continue;
 			}
 		};
@@ -138,7 +136,7 @@ async fn write_audit(
 	tailscale_source: Option<&str>,
 ) {
 	if let Err(err) = audit.append(ev, tailscale_user, tailscale_source).await {
-		warn!(?err, "audit log write failed");
+		warn!(err = %bes_errors::one_line(&err), "audit log write failed");
 	}
 }
 
@@ -150,8 +148,12 @@ async fn resolve_tailscale(ev: &Event) -> (Option<String>, Option<&'static str>)
 	if let Some(addr) = &ev.address {
 		match whois(addr).await {
 			Ok(Some(user)) => return (Some(user), Some("whois")),
-			Ok(None) => debug!(addr = %addr, "tailscale whois: peer not found; will try handshake fallback"),
-			Err(err) => debug!(?err, addr = %addr, "tailscale whois failed"),
+			Ok(None) => {
+				debug!(addr = %addr, "tailscale whois: peer not found; will try handshake fallback")
+			}
+			Err(err) => {
+				debug!(err = %bes_errors::one_line(&err), addr = %addr, "tailscale whois failed")
+			}
 		}
 	}
 
@@ -172,7 +174,7 @@ async fn resolve_tailscale(ev: &Event) -> (Option<String>, Option<&'static str>)
 				}
 			}
 		}
-		Err(err) => debug!(?err, "tailscale status failed"),
+		Err(err) => debug!(err = %bes_errors::one_line(&err), "tailscale status failed"),
 	}
 
 	(None, None)
@@ -189,10 +191,12 @@ fn emit_kick(ev: &Event, kick: KickDetection) {
 	);
 
 	#[cfg(windows)]
-	if let Err(err) =
-		super::notify::toast_kick(&kick.kicked_user, kick.kicked_tailscale.as_deref(), kick.duration)
-	{
-		warn!(?err, "toast failed");
+	if let Err(err) = super::notify::toast_kick(
+		&kick.kicked_user,
+		kick.kicked_tailscale.as_deref(),
+		kick.duration,
+	) {
+		warn!(err = %bes_errors::one_line(&err), "toast failed");
 	}
 
 	#[cfg(not(windows))]

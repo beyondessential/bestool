@@ -1,9 +1,10 @@
 use std::{path::Path, sync::Arc};
 
 use bestool_postgres::{stringify::get_value, text_cast::CellRef};
-use miette::{IntoDiagnostic, Result};
+use snafu::{ResultExt as _, ensure};
 use turso_core::{CheckpointMode, PlatformIO};
 
+use super::{CheckpointSqliteSnafu, FileExistsSnafu, RemoveWalSnafu, Result, WriteSqliteSnafu};
 use crate::colors::REDACTED_VALUE;
 
 pub async fn display(
@@ -17,17 +18,18 @@ pub async fn display(
 		(0..ctx.columns.len()).collect()
 	};
 
-	if Path::new(file_path).exists() {
-		return Err(miette::miette!("File already exists"));
-	}
+	ensure!(
+		!Path::new(file_path).exists(),
+		FileExistsSnafu { path: file_path }
+	);
 
 	// Create SQLite database the normal way
 	{
 		let db = turso::Builder::new_local(file_path)
 			.build()
 			.await
-			.into_diagnostic()?;
-		let mut conn = db.connect().into_diagnostic()?;
+			.context(WriteSqliteSnafu { path: file_path })?;
+		let mut conn = db.connect().context(WriteSqliteSnafu { path: file_path })?;
 
 		// Build CREATE TABLE statement
 		let mut create_sql = String::from("CREATE TABLE IF NOT EXISTS results (");
@@ -41,7 +43,9 @@ pub async fn display(
 		}
 		create_sql.push(')');
 
-		conn.execute(&create_sql, ()).await.into_diagnostic()?;
+		conn.execute(&create_sql, ())
+			.await
+			.context(WriteSqliteSnafu { path: file_path })?;
 
 		// Build INSERT statement
 		let mut insert_sql = String::from("INSERT INTO results (");
@@ -90,7 +94,10 @@ pub async fn display(
 		}
 
 		// Insert data rows
-		let tx = conn.transaction().await.into_diagnostic()?;
+		let tx = conn
+			.transaction()
+			.await
+			.context(WriteSqliteSnafu { path: file_path })?;
 		{
 			for (row_idx, row) in ctx.rows.iter().enumerate() {
 				let mut values = Vec::new();
@@ -120,28 +127,34 @@ pub async fn display(
 
 				tx.execute(&insert_sql, turso::params_from_iter(values))
 					.await
-					.into_diagnostic()?;
+					.context(WriteSqliteSnafu { path: file_path })?;
 			}
 		}
-		tx.commit().await.into_diagnostic()?;
+		tx.commit()
+			.await
+			.context(WriteSqliteSnafu { path: file_path })?;
 	}
 
 	// Forcefully checkpoint the database
 	// This has to use the core API because this is not exposed through the public API
 	// See also <https://github.com/tursodatabase/turso/issues/1906>
 	{
-		let io = Arc::new(PlatformIO::new().into_diagnostic()?);
-		let db = turso_core::Database::open_file(io, file_path).into_diagnostic()?;
-		let conn = db.connect().into_diagnostic()?;
+		let io = Arc::new(PlatformIO::new().context(CheckpointSqliteSnafu { path: file_path })?);
+		let db = turso_core::Database::open_file(io, file_path)
+			.context(CheckpointSqliteSnafu { path: file_path })?;
+		let conn = db
+			.connect()
+			.context(CheckpointSqliteSnafu { path: file_path })?;
 		conn.checkpoint(CheckpointMode::Truncate {
 			upper_bound_inclusive: None,
 		})
-		.into_diagnostic()?;
-		conn.close().into_diagnostic()?;
+		.context(CheckpointSqliteSnafu { path: file_path })?;
+		conn.close()
+			.context(CheckpointSqliteSnafu { path: file_path })?;
 	}
 
 	// Remove the WAL file, which is now empty since we just checkpointed
-	std::fs::remove_file(format!("{file_path}-wal")).into_diagnostic()?;
+	std::fs::remove_file(format!("{file_path}-wal")).context(RemoveWalSnafu { path: file_path })?;
 
 	Ok(())
 }

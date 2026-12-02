@@ -1,25 +1,27 @@
 use std::{
-	fs::{create_dir_all, File},
+	fs::{File, create_dir_all},
 	io::{self, copy},
 	path::{Path, PathBuf},
 };
 
 use algae_cli::keys::KeyArgs;
+use bes_errors::Result;
 use clap::Parser;
-use miette::{Context as _, IntoDiagnostic as _, Result};
+use snafu::ResultExt as _;
 use tracing::{debug, error, warn};
 use walkdir::WalkDir;
-use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
 use bestool_tamanu::config::{TamanuConfig, find_config_dir, load_config};
 
 use crate::{
 	actions::{
-		tamanu::{
-			backup::{process_backup, Then},
-			find_tamanu, TamanuArgs,
-		},
 		Context,
+		tamanu::{
+			TamanuArgs,
+			backup::{Then, process_backup},
+			find_tamanu,
+		},
 	},
 	now_time,
 };
@@ -88,12 +90,12 @@ fn add_file_impl(zip: &mut ZipWriter<&mut File>, path: &Path, name: &Path) -> Re
 				warn!("skipping {path:?} because {err}");
 			}
 		})
-		.into_diagnostic()?;
+		.with_whatever_context(|_| format!("opening {path:?}"))?;
 
 	zip.start_file_from_path(name, zip_options())
-		.into_diagnostic()?;
+		.with_whatever_context(|_| format!("starting {name:?} in the archive"))?;
 
-	let bytes = copy(&mut file, zip).into_diagnostic()?;
+	let bytes = copy(&mut file, zip).with_whatever_context(|_| format!("zipping {path:?}"))?;
 	debug!(?bytes, "zipped file {path:?} at {name:?}");
 
 	Ok(())
@@ -145,8 +147,7 @@ fn add_dir(
 		if entry.file_type().is_dir() {
 			debug!("creating {zip_path:?} dir entry");
 			zip.add_directory_from_path(zip_path, zip_options())
-				.into_diagnostic()
-				.wrap_err("writing directory entry failed, which is fatal")?;
+				.whatever_context("writing directory entry failed, which is fatal")?;
 			continue;
 		} else if !entry.file_type().is_file() {
 			debug!("skipping {zip_path:?} because it's not a file");
@@ -171,9 +172,7 @@ fn make_backup_filename(config: &TamanuConfig) -> PathBuf {
 }
 
 pub async fn run(args: BackupConfigsArgs, ctx: Context) -> Result<()> {
-	create_dir_all(&args.write_to)
-		.into_diagnostic()
-		.wrap_err("creating dest dir")?;
+	create_dir_all(&args.write_to).whatever_context("creating dest dir")?;
 
 	let (_, root) = find_tamanu(ctx.require::<TamanuArgs>()).await?;
 	// Load config without forcing a specific package: load_config tries each
@@ -181,13 +180,12 @@ pub async fn run(args: BackupConfigsArgs, ctx: Context) -> Result<()> {
 	// with the now-broader `is_facility()` detection, this avoids the old
 	// `find_package` filesystem walk (which doesn't work for container-based
 	// Linux deployments where there's no `packages/` dir at all).
-	let config = load_config(&root, None)?;
+	let config = load_config(&root, None).whatever_context("loading the Tamanu config")?;
 
 	let output = Path::new(&args.write_to).join(make_backup_filename(&config));
 
 	let mut file = std::fs::File::create_new(&output)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("opening file {output:?}"))?;
+		.with_whatever_context(|_| format!("opening file {output:?}"))?;
 
 	let mut zip = ZipWriter::new(&mut file);
 
@@ -219,13 +217,9 @@ pub async fn run(args: BackupConfigsArgs, ctx: Context) -> Result<()> {
 		}
 	}
 
-	zip.finish()
-		.into_diagnostic()
-		.wrap_err("finalising archive")?;
+	zip.finish().whatever_context("finalising archive")?;
 
-	file.sync_all()
-		.into_diagnostic()
-		.wrap_err("fsyncing zip file")?;
+	file.sync_all().whatever_context("fsyncing zip file")?;
 
 	process_backup(
 		output,

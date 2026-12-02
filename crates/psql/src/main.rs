@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
+use bes_errors::Result;
 use clap::{Parser, ValueEnum};
 use lloggs::{LoggingArgs, PreArgs, WorkerGuard};
-use miette::{IntoDiagnostic, Result, miette};
+use snafu::{OptionExt as _, ResultExt as _};
 use tracing::debug;
 
 /// Async PostgreSQL client
@@ -79,7 +80,9 @@ fn help_audit_path() -> String {
 }
 
 fn get_args() -> Result<(Args, WorkerGuard)> {
-	let log_guard = PreArgs::parse().setup().map_err(|err| miette!("{err}"))?;
+	let log_guard = PreArgs::parse()
+		.setup()
+		.whatever_context("setting up logging")?;
 
 	debug!("parsing arguments");
 	let args = Args::parse();
@@ -95,13 +98,14 @@ fn get_args() -> Result<(Args, WorkerGuard)> {
 				3 => "debug,bestool_psql=trace",
 				_ => "trace",
 			})
-			.map_err(|err| miette!("{err}"))?,
+			.whatever_context("setting up logging")?,
 	};
 
 	debug!(?args, "got arguments");
 	Ok((args, log_guard))
 }
 
+#[snafu::report]
 #[tokio::main]
 async fn main() -> Result<()> {
 	let (args, _guard) = get_args()?;
@@ -114,13 +118,14 @@ async fn main() -> Result<()> {
 
 	let connstring = args
 		.connstring
-		.ok_or_else(|| miette!("database name or connection URL is required"))?;
+		.whatever_context("database name or connection URL is required")?;
 
 	let theme = args.theme.resolve();
 	debug!(?theme, "using syntax highlighting theme");
 
 	let url = if connstring.contains("://") {
-		let mut url = url::Url::parse(&connstring).into_diagnostic()?;
+		let mut url =
+			url::Url::parse(&connstring).whatever_context("parsing the connection URL")?;
 		if !url.query_pairs().any(|(key, _)| key == "sslmode") {
 			url.query_pairs_mut()
 				.append_pair("sslmode", args.ssl.as_str());
@@ -136,9 +141,11 @@ async fn main() -> Result<()> {
 	debug!(url, "using connection url");
 
 	debug!("creating connection pool");
-	let pool = bestool_psql::create_pool(&url).await?;
+	let pool = bestool_psql::create_pool(&url)
+		.await
+		.whatever_context("connecting to the database")?;
 
-	bestool_psql::register_sigint_handler()?;
+	bestool_psql::register_sigint_handler().whatever_context("setting up Ctrl-C handling")?;
 	bestool_psql::run(
 		pool,
 		bestool_psql::Config {

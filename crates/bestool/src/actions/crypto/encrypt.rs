@@ -1,5 +1,5 @@
 pub use algae_cli::cli::encrypt::{self, EncryptArgs};
-use miette::Result;
+use bes_errors::Result;
 
 use crate::actions::Context;
 

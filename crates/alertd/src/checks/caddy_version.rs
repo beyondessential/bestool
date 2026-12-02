@@ -14,7 +14,7 @@
 //! check pre-emptively flags any 2.10.x / 2.11.x point releases that aren't
 //! 2.10.0–2.10.2 as unsafe on Linux until 2.11.4 ships.
 
-use node_semver::Version;
+use semver::Version;
 use tokio::process::Command;
 
 use bestool_tamanu::caddy;

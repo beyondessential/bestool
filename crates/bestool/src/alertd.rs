@@ -175,20 +175,3 @@ pub fn http_client() -> reqwest::Client {
 		.build()
 		.expect("failed to build alertd HTTP client")
 }
-
-/// Helper to format miette errors for logging without ANSI codes
-pub(crate) struct LogError<'a>(pub &'a miette::Report);
-
-impl fmt::Display for LogError<'_> {
-	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		use miette::ReportHandler;
-
-		let handler = miette::NarratableReportHandler::new();
-
-		if let Err(e) = handler.debug(self.0.as_ref(), f) {
-			write!(f, "{}: {}", self.0, e)
-		} else {
-			Ok(())
-		}
-	}
-}

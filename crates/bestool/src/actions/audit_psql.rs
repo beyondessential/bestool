@@ -1,6 +1,6 @@
+use bes_errors::Result;
 use bestool_psql::{AuditArgs, run_audit_cli};
 use clap::Parser;
-use miette::Result;
 
 use crate::actions::Context;
 

@@ -2,11 +2,15 @@
 
 use std::{collections::HashMap, time::Duration};
 
+use snafu::ensure;
 use tokio::time::{sleep, timeout};
 use tracing::{debug, info, warn};
 use zbus::{Connection, proxy};
 
-use crate::{Capabilities, DeviceInfo, Error, Network, WifiConfigurator};
+use crate::{
+	Capabilities, DeviceInfo, Error, Network, WifiConfigurator,
+	error::{BadHostnameSnafu, UnableToConnectSnafu, UnknownSnafu},
+};
 
 /// NM device type for Wi-Fi (`NM_DEVICE_TYPE_WIFI`).
 const NM_DEVICE_TYPE_WIFI: u32 = 2;
@@ -174,7 +178,7 @@ impl NetworkManagerBackend {
 			}
 		}
 		warn!("no Wi-Fi device found via NetworkManager");
-		Err(Error::Unknown)
+		UnknownSnafu.fail()
 	}
 
 	/// Whether the Wi-Fi device is currently connected to a network.
@@ -306,9 +310,7 @@ impl WifiConfigurator for NetworkManagerBackend {
 	}
 
 	async fn set_hostname(&self, name: String) -> Result<(), Error> {
-		if !is_valid_rfc1123_hostname(&name) {
-			return Err(Error::BadHostname);
-		}
+		ensure!(is_valid_rfc1123_hostname(&name), BadHostnameSnafu);
 		let proxy = Hostname1Proxy::new(&self.connection)
 			.await
 			.map_err(map_zbus_err)?;
@@ -383,7 +385,7 @@ impl WifiConfigurator for NetworkManagerBackend {
 		if !activated {
 			warn!("connection did not reach ACTIVATED in time, deleting");
 			let _ = delete_connection(&self.connection, &conn_path).await;
-			return Err(Error::UnableToConnect);
+			return UnableToConnectSnafu.fail();
 		}
 
 		Ok(Vec::new())

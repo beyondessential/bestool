@@ -1,13 +1,14 @@
 use std::{sync::Arc, time::Duration};
 
-use miette::{Result, miette};
+use snafu::{ResultExt as _, whatever};
 use tokio::sync::{mpsc, oneshot};
 use tracing::{error, info};
 
+use bes_errors::{Result, one_line};
 use bestool_alertd::canopy::connect_to;
 
 use crate::alertd::{
-	DaemonConfig, LogError, context::InternalContext, http_server, metrics, tasks::TaskContext,
+	DaemonConfig, context::InternalContext, http_server, metrics, tasks::TaskContext,
 };
 
 enum DaemonEvent {
@@ -97,7 +98,12 @@ pub async fn run_with_shutdown(
 		.and_then(|reg| reg.api_url)
 		.unwrap_or_else(|| bestool_alertd::canopy::DEFAULT_CANOPY_URL.to_owned())
 		.parse()
-		.map_err(|err| miette!("canopy api_url is not a URL: {err}"))?;
+		.whatever_context("canopy api_url is not a URL")?;
+	// Reload channel: the SIGHUP/SIGUSR1 handler (and the `/reload` HTTP control)
+	// bump it; tasks watch it to refresh without a restart.
+	let (reload_tx, reload_rx) = tokio::sync::watch::channel(0u64);
+	let reload_tx = Arc::new(reload_tx);
+
 	let tailscale_url = bestool_alertd::canopy::tailnet_for(&base_url);
 	let canopy_client = match connect_to(
 		base_url,
@@ -123,8 +129,19 @@ pub async fn run_with_shutdown(
 					if !renew.transport().is_tailscale().await {
 						info!("renewing canopy mTLS certificate");
 						if let Err(err) = renew.transport().renew().await {
-							error!("failed to renew canopy cert: {}", LogError(&err));
+							error!("failed to renew canopy cert: {}", one_line(&err));
 						}
+					}
+				}
+			});
+			// A reload re-probes the tailnet, so a host on mTLS goes back to it
+			// without waiting for the transport's own retry.
+			let refresh = client.clone();
+			let mut reload = reload_rx.clone();
+			tokio::spawn(async move {
+				while reload.changed().await.is_ok() {
+					if let Err(err) = refresh.transport().refresh().await {
+						error!("failed to refresh canopy transport: {}", one_line(&err));
 					}
 				}
 			});
@@ -137,15 +154,10 @@ pub async fn run_with_shutdown(
 			None
 		}
 		Err(err) => {
-			error!("failed to build canopy client: {}", LogError(&err));
+			error!("failed to build canopy client: {}", one_line(&err));
 			None
 		}
 	};
-
-	// Reload channel: the SIGHUP/SIGUSR1 handler (and the `/reload` HTTP control)
-	// bump it; tasks watch it to refresh without a restart.
-	let (reload_tx, reload_rx) = tokio::sync::watch::channel(0u64);
-	let reload_tx = Arc::new(reload_tx);
 
 	let (event_tx, mut event_rx) = mpsc::channel(100);
 
@@ -268,7 +280,7 @@ pub async fn run_with_shutdown(
 					error!(
 						name = task.name(),
 						"background task failed: {}",
-						LogError(&err)
+						one_line(&err)
 					);
 				}
 			}
@@ -340,11 +352,11 @@ pub async fn run_with_shutdown(
 			// Exit non-zero so the service manager restarts us (systemd
 			// `Restart=`, Windows SCM recovery).
 			info!("restart requested; exiting for the service manager to restart");
-			Err(miette!("restart requested"))
+			whatever!("restart requested")
 		}
 		Some(DaemonEvent::WatchdogTimeout) => {
 			error!("daemon exiting due to watchdog timeout");
-			Err(miette!("watchdog timeout: no task activity detected"))
+			whatever!("watchdog timeout: no task activity detected")
 		}
 	}
 }

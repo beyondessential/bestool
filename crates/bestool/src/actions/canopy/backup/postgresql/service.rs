@@ -7,7 +7,7 @@
 //! open file handles on the data directory make the swap fail with a sharing
 //! violation.
 
-use miette::Result;
+use bes_errors::Result;
 
 use super::resolve::ResolvedCluster;
 use crate::actions::canopy::backup::method::PostgresqlConfig;
@@ -66,7 +66,10 @@ pub async fn quiesce_other_versions(keep_major: &str) {
 			}
 			let name = format!("postgresql-x64-{version}");
 			if let Err(err) = win::stop_and_set_manual(&name).await {
-				tracing::warn!("could not quiesce the postgres service {name}: {err}");
+				tracing::warn!(
+					"could not quiesce the postgres service {name}: {}",
+					bes_errors::one_line(&err)
+				);
 			}
 		}
 	}
@@ -80,7 +83,10 @@ pub async fn quiesce_other_versions(keep_major: &str) {
 /// the restored files (Windows: the EDB service account, e.g.
 /// `NT AUTHORITY\NetworkService`). `None` when there's nothing extra to grant —
 /// off Windows, or when the service runs as LocalSystem (already `SYSTEM`).
-pub async fn service_account(target: &ResolvedCluster, config: &PostgresqlConfig) -> Option<String> {
+pub async fn service_account(
+	target: &ResolvedCluster,
+	config: &PostgresqlConfig,
+) -> Option<String> {
 	#[cfg(windows)]
 	{
 		win::query_account(&service_name(target, config)).await
@@ -112,7 +118,8 @@ fn service_name(target: &ResolvedCluster, config: &PostgresqlConfig) -> String {
 mod win {
 	use std::{process::Stdio, time::Duration};
 
-	use miette::{IntoDiagnostic as _, Result, WrapErr as _, bail};
+	use bes_errors::Result;
+	use snafu::{ResultExt as _, whatever};
 	use tracing::info;
 	use windows_service::{
 		service::{ServiceAccess, ServiceState},
@@ -151,7 +158,9 @@ mod win {
 		tokio::task::spawn_blocking(move || {
 			let manager =
 				ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
-			let service = manager.open_service(&name, ServiceAccess::QUERY_CONFIG).ok()?;
+			let service = manager
+				.open_service(&name, ServiceAccess::QUERY_CONFIG)
+				.ok()?;
 			let account = service.query_config().ok()?.account_name?;
 			let account = account.to_string_lossy().into_owned();
 			if account.eq_ignore_ascii_case("localsystem") {
@@ -176,10 +185,9 @@ mod win {
 			.stdin(Stdio::null())
 			.output()
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("running sc config for {name}"))?;
+			.with_whatever_context(|_| format!("running sc config for {name}"))?;
 		if !output.status.success() {
-			bail!(
+			whatever!(
 				"sc config {name} start= {mode} failed: {}",
 				String::from_utf8_lossy(&output.stdout).trim()
 			);
@@ -199,23 +207,23 @@ mod win {
 		let name = name.to_owned();
 		tokio::task::spawn_blocking(move || transition_blocking(&name, desired))
 			.await
-			.into_diagnostic()
-			.wrap_err("joining service-control task")?
+			.whatever_context("joining service-control task")?
 	}
 
 	fn transition_blocking(name: &str, desired: Desired) -> Result<()> {
 		let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-			.into_diagnostic()
-			.wrap_err("connecting to the Service Control Manager")?;
+			.whatever_context("connecting to the Service Control Manager")?;
 		let service = manager
 			.open_service(
 				name,
 				ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::STOP,
 			)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("opening the postgres service {name:?}"))?;
+			.with_whatever_context(|_| format!("opening the postgres service {name:?}"))?;
 
-		let current = service.query_status().into_diagnostic()?.current_state;
+		let current = service
+			.query_status()
+			.with_whatever_context(|_| format!("querying the postgres service {name}"))?
+			.current_state;
 		match desired {
 			Desired::Stopped => {
 				if current == ServiceState::Stopped {
@@ -223,8 +231,7 @@ mod win {
 				}
 				service
 					.stop()
-					.into_diagnostic()
-					.wrap_err_with(|| format!("stopping the postgres service {name}"))?;
+					.with_whatever_context(|_| format!("stopping the postgres service {name}"))?;
 				wait_for(&service, ServiceState::Stopped, name)?;
 				info!("stopped the postgres service {name}");
 			}
@@ -234,8 +241,7 @@ mod win {
 				}
 				service
 					.start::<&str>(&[])
-					.into_diagnostic()
-					.wrap_err_with(|| format!("starting the postgres service {name}"))?;
+					.with_whatever_context(|_| format!("starting the postgres service {name}"))?;
 				wait_for(&service, ServiceState::Running, name)?;
 				info!("started the postgres service {name}");
 			}
@@ -251,12 +257,15 @@ mod win {
 		name: &str,
 	) -> Result<()> {
 		for _ in 0..120 {
-			if service.query_status().into_diagnostic()?.current_state == want {
+			let status = service
+				.query_status()
+				.with_whatever_context(|_| format!("querying the postgres service {name}"))?;
+			if status.current_state == want {
 				return Ok(());
 			}
 			std::thread::sleep(Duration::from_millis(500));
 		}
-		bail!("the postgres service {name} did not reach {want:?} within 60s");
+		whatever!("the postgres service {name} did not reach {want:?} within 60s");
 	}
 }
 
@@ -288,11 +297,17 @@ mod tests {
 
 	#[test]
 	fn defaults_to_the_edb_service_name() {
-		assert_eq!(service_name(&cluster("18"), &config(None)), "postgresql-x64-18");
+		assert_eq!(
+			service_name(&cluster("18"), &config(None)),
+			"postgresql-x64-18"
+		);
 	}
 
 	#[test]
 	fn the_override_wins() {
-		assert_eq!(service_name(&cluster("18"), &config(Some("pg-custom"))), "pg-custom");
+		assert_eq!(
+			service_name(&cluster("18"), &config(Some("pg-custom"))),
+			"pg-custom"
+		);
 	}
 }

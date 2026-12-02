@@ -1,31 +1,33 @@
-use thiserror::Error;
+use snafu::Snafu;
 
 /// Improv Wi-Fi error codes, as transmitted on the Error State characteristic.
-#[derive(Debug, Error, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Snafu, Clone, Copy, PartialEq, Eq, Hash)]
+#[snafu(visibility(pub(crate)))]
+#[non_exhaustive]
 #[repr(u8)]
 pub enum Error {
 	/// RPC packet was malformed or had a bad checksum.
-	#[error("invalid RPC packet")]
+	#[snafu(display("invalid RPC packet"))]
 	InvalidRPC = 0x01,
 
 	/// The command sent is unknown.
-	#[error("unknown RPC command")]
+	#[snafu(display("unknown RPC command"))]
 	UnknownRPC = 0x02,
 
 	/// Credentials were received but the device couldn't connect to the network.
-	#[error("unable to connect to the requested network")]
+	#[snafu(display("unable to connect to the requested network"))]
 	UnableToConnect = 0x03,
 
 	/// Credentials were sent via RPC but the Improv service is not authorised.
-	#[error("not authorised")]
+	#[snafu(display("not authorised"))]
 	NotAuthorized = 0x04,
 
 	/// A hostname value is not RFC 1123 compliant.
-	#[error("bad hostname")]
+	#[snafu(display("bad hostname"))]
 	BadHostname = 0x05,
 
 	/// Catch-all for backend errors.
-	#[error("unknown error")]
+	#[snafu(display("unknown error"))]
 	Unknown = 0xFF,
 }
 
@@ -47,5 +49,14 @@ mod tests {
 		assert_eq!(Error::NotAuthorized.as_byte(), 0x04);
 		assert_eq!(Error::BadHostname.as_byte(), 0x05);
 		assert_eq!(Error::Unknown.as_byte(), 0xFF);
+	}
+
+	#[test]
+	fn error_messages() {
+		assert_eq!(
+			Error::UnableToConnect.to_string(),
+			"unable to connect to the requested network"
+		);
+		assert_eq!(Error::Unknown.to_string(), "unknown error");
 	}
 }

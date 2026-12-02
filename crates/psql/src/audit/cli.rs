@@ -7,8 +7,9 @@
 
 use std::{io::Write as _, path::PathBuf};
 
+use bes_errors::Result;
 use clap::{Parser, Subcommand};
-use miette::Result;
+use snafu::ResultExt as _;
 
 use super::tools::{self, QueryOptions};
 
@@ -80,12 +81,12 @@ fn help_audit_path() -> String {
 pub fn run_audit_cli(args: AuditArgs) -> Result<bool> {
 	let dir = match args.audit_path {
 		Some(path) => path,
-		None => super::default_path()?,
+		None => super::default_path().whatever_context("finding the audit directory")?,
 	};
 
 	// A tool reading a machine that has not run a session since still sees what
 	// a session would.
-	tools::import_if_legacy(&dir)?;
+	tools::import_if_legacy(&dir).whatever_context("importing the legacy audit store")?;
 
 	match args.command.unwrap_or(AuditCommand::Export(ExportArgs {
 		limit: Some(100),
@@ -99,13 +100,14 @@ pub fn run_audit_cli(args: AuditArgs) -> Result<bool> {
 			match tools::write_export(&mut out, &dir, &args.into()) {
 				// A closed output pipe ends the export quietly.
 				Err(err) if tools::is_broken_pipe(&err) => Ok(true),
-				Err(err) => Err(err),
+				Err(err) => Err(err).whatever_context("exporting audit records"),
 				Ok(()) => Ok(true),
 			}
 		}
 
 		AuditCommand::Verify => {
-			let report = tools::verify_directory(&dir)?;
+			let report =
+				tools::verify_directory(&dir).whatever_context("verifying the audit log")?;
 			let mut out = std::io::stderr().lock();
 
 			for session in &report.sessions {
@@ -197,7 +199,8 @@ pub fn run_audit_cli(args: AuditArgs) -> Result<bool> {
 		}
 
 		AuditCommand::Compact => {
-			let report = tools::compact_directory(&dir)?;
+			let report =
+				tools::compact_directory(&dir).whatever_context("compacting the audit log")?;
 			let mut out = std::io::stderr().lock();
 
 			if report.skipped {

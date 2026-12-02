@@ -22,17 +22,21 @@ impl crate::Driver {
 	#[instrument(level = "trace", skip(self))]
 	pub(crate) fn set_window(&mut self, start: (u16, u16), end: (u16, u16)) -> Result<()> {
 		if (start.0 > end.0) || (start.1 > end.1) {
-			return Err(Error::Io(std::io::Error::new(
-				std::io::ErrorKind::InvalidInput,
-				"window start must be equal or before end",
-			)));
+			return Err(Error::Io {
+				source: std::io::Error::new(
+					std::io::ErrorKind::InvalidInput,
+					"window start must be equal or before end",
+				),
+			});
 		}
 
 		if (self.width < end.0) || (self.height < end.1) {
-			return Err(Error::Io(std::io::Error::new(
-				std::io::ErrorKind::InvalidInput,
-				"window exceeds screen size",
-			)));
+			return Err(Error::Io {
+				source: std::io::Error::new(
+					std::io::ErrorKind::InvalidInput,
+					"window exceeds screen size",
+				),
+			});
 		}
 
 		// if this doesn't work, let's have another look at the c driver code
@@ -71,10 +75,12 @@ impl crate::Driver {
 	#[instrument(level = "trace", skip(self))]
 	pub fn pixel(&mut self, x: u16, y: u16, colour: Rgb565) -> Result<()> {
 		if x >= self.width || y >= self.height {
-			return Err(Error::Io(std::io::Error::new(
-				std::io::ErrorKind::InvalidInput,
-				"pixel out of bounds",
-			)));
+			return Err(Error::Io {
+				source: std::io::Error::new(
+					std::io::ErrorKind::InvalidInput,
+					"pixel out of bounds",
+				),
+			});
 		}
 
 		self.set_window((x, y), (x, y))?;

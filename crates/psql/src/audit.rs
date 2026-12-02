@@ -13,7 +13,7 @@ use std::{
 	sync::{Arc, Mutex},
 };
 
-use miette::Result;
+use bes_errors::one_line;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -55,7 +55,7 @@ impl Audit {
 	/// Builds the recall set from what is already recorded, then starts
 	/// compaction in the background. Neither the read nor the compaction stands
 	/// between the operator and their first prompt.
-	pub fn open(dir: impl AsRef<Path>, repl_state: Arc<Mutex<ReplState>>) -> Result<Self> {
+	pub fn open(dir: impl AsRef<Path>, repl_state: Arc<Mutex<ReplState>>) -> Self {
 		let dir = dir.as_ref();
 		debug!(?dir, "opening audit log");
 
@@ -63,7 +63,7 @@ impl Audit {
 		// that cannot be read yet still gives a session that runs, and the
 		// writer keeps trying as it goes.
 		if let Err(err) = paths::create_dir(dir) {
-			warn!(?err, ?dir, "cannot prepare the audit directory");
+			warn!(err = %one_line(&err), ?dir, "cannot prepare the audit directory");
 		}
 
 		// A store still in the old single-file format is brought across before
@@ -71,25 +71,25 @@ impl Audit {
 		match lock::Lock::try_directory(dir) {
 			Ok(Some(lock)) => {
 				if let Err(err) = legacy::import(dir, &lock) {
-					warn!(?err, "could not import the legacy audit store");
+					warn!(err = %one_line(&err), "could not import the legacy audit store");
 				}
 			}
 			Ok(None) => debug!("another process holds the audit directory"),
-			Err(err) => warn!(?err, "could not take the audit directory lock"),
+			Err(err) => warn!(err = %one_line(&err), "could not take the audit directory lock"),
 		}
 
 		let recall = RecallSet::build(dir);
 		compact::spawn(dir.to_path_buf());
 
-		Ok(Self {
+		Self {
 			writer: Writer::new(dir),
 			recall,
 			repl_state,
-		})
+		}
 	}
 
 	/// Open the log without a REPL behind it, for tests and tools that write.
-	pub fn open_bare(dir: impl AsRef<Path>) -> Result<Self> {
+	pub fn open_bare(dir: impl AsRef<Path>) -> Self {
 		Self::open(dir, Arc::new(Mutex::new(ReplState::new())))
 	}
 
@@ -99,9 +99,8 @@ impl Audit {
 	}
 
 	/// Record a statement typed at the prompt.
-	pub fn add_entry(&mut self, query: String) -> Result<()> {
+	pub fn add_entry(&mut self, query: String) {
 		self.record(query, QuerySource::Typed);
-		Ok(())
 	}
 
 	/// Record a statement, saying where it came from.
@@ -141,7 +140,7 @@ impl Audit {
 }
 
 /// The audit directory a session uses by default.
-pub fn default_path() -> Result<PathBuf> {
+pub fn default_path() -> Result<PathBuf, paths::Error> {
 	paths::default_dir()
 }
 
@@ -157,9 +156,9 @@ mod tests {
 	#[test]
 	fn a_session_records_and_recalls_what_it_typed() {
 		let dir = tempfile::tempdir().unwrap();
-		let mut audit = Audit::open_bare(dir.path()).unwrap();
-		audit.add_entry("select 1;".into()).unwrap();
-		audit.add_entry("select 2;".into()).unwrap();
+		let mut audit = Audit::open_bare(dir.path());
+		audit.add_entry("select 1;".into());
+		audit.add_entry("select 2;".into());
 
 		assert_eq!(audit.recall.len(), 2);
 		assert_eq!(audit.recall.get(0), Some("select 1;"));
@@ -169,7 +168,7 @@ mod tests {
 	#[test]
 	fn statements_a_file_ran_are_recorded_but_not_recalled() {
 		let dir = tempfile::tempdir().unwrap();
-		let mut audit = Audit::open_bare(dir.path()).unwrap();
+		let mut audit = Audit::open_bare(dir.path());
 		audit.record("\\i fixups.sql".into(), QuerySource::Typed);
 		audit.record(
 			"update patients;".into(),
@@ -196,10 +195,10 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let huge = "x".repeat(history::RECALL_CUTOFF + 1);
 
-		let mut audit = Audit::open_bare(dir.path()).unwrap();
-		audit.add_entry("before;".into()).unwrap();
-		audit.add_entry(huge.clone()).unwrap();
-		audit.add_entry("after;".into()).unwrap();
+		let mut audit = Audit::open_bare(dir.path());
+		audit.add_entry("before;".into());
+		audit.add_entry(huge.clone());
+		audit.add_entry("after;".into());
 
 		// A statement over the cutoff is left out of recall here just as it is
 		// in every later session, so what an operator can reach does not depend
@@ -229,11 +228,11 @@ mod tests {
 	fn a_supervisor_named_this_session_is_offered_at_the_next_prompt() {
 		let dir = tempfile::tempdir().unwrap();
 		let state = Arc::new(Mutex::new(ReplState::new()));
-		let mut audit = Audit::open(dir.path(), Arc::clone(&state)).unwrap();
+		let mut audit = Audit::open(dir.path(), Arc::clone(&state));
 
 		state.lock().unwrap().write_mode = true;
 		state.lock().unwrap().ots = Some("Carol".into());
-		audit.add_entry("update patients;".into()).unwrap();
+		audit.add_entry("update patients;".into());
 
 		assert_eq!(audit.supervisors(), &["Carol".to_string()]);
 	}
@@ -241,22 +240,22 @@ mod tests {
 	#[test]
 	fn a_new_session_recalls_what_earlier_ones_recorded() {
 		let dir = tempfile::tempdir().unwrap();
-		let mut first = Audit::open_bare(dir.path()).unwrap();
-		first.add_entry("from the first;".into()).unwrap();
+		let mut first = Audit::open_bare(dir.path());
+		first.add_entry("from the first;".into());
 		drop(first);
 
-		let second = Audit::open_bare(dir.path()).unwrap();
+		let second = Audit::open_bare(dir.path());
 		assert_eq!(second.recall.get(0), Some("from the first;"));
 	}
 
 	#[test]
 	fn a_session_does_not_see_what_a_concurrent_one_runs() {
 		let dir = tempfile::tempdir().unwrap();
-		let mut mine = Audit::open_bare(dir.path()).unwrap();
-		mine.add_entry("mine;".into()).unwrap();
+		let mut mine = Audit::open_bare(dir.path());
+		mine.add_entry("mine;".into());
 
-		let mut theirs = Audit::open_bare(dir.path()).unwrap();
-		theirs.add_entry("theirs;".into()).unwrap();
+		let mut theirs = Audit::open_bare(dir.path());
+		theirs.add_entry("theirs;".into());
 
 		// Pressing up shows what I just ran, never what someone else did in the
 		// meantime.
@@ -267,10 +266,10 @@ mod tests {
 	#[test]
 	fn a_new_session_sees_records_from_one_that_was_live_at_the_time() {
 		let dir = tempfile::tempdir().unwrap();
-		let mut live = Audit::open_bare(dir.path()).unwrap();
-		live.add_entry("from the live one;".into()).unwrap();
+		let mut live = Audit::open_bare(dir.path());
+		live.add_entry("from the live one;".into());
 
-		let later = Audit::open_bare(dir.path()).unwrap();
+		let later = Audit::open_bare(dir.path());
 		assert_eq!(later.recall.get(0), Some("from the live one;"));
 	}
 }

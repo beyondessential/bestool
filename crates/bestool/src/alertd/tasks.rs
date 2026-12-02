@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use futures::{future::BoxFuture, stream::BoxStream};
-use miette::Result;
 use serde_json::Value;
 
+use bes_errors::Result;
 use bestool_alertd::canopy::CanopyClient;
 
 use crate::alertd::context::InternalContext;

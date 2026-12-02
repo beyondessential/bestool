@@ -1,6 +1,7 @@
+use bes_errors::Result;
 use jiff::Timestamp;
-use miette::{IntoDiagnostic, Result, WrapErr};
 use serde::Deserialize;
+use snafu::ResultExt as _;
 use tracing::trace;
 
 /// Resolve `addr` to a Tailscale login name (e.g. `alice@example.com`) via the
@@ -19,9 +20,8 @@ pub async fn whois(addr: &str) -> Result<Option<String>> {
 			.run()
 	})
 	.await
-	.into_diagnostic()?
-	.into_diagnostic()
-	.wrap_err("running tailscale whois")?;
+	.whatever_context("the tailscale whois task panicked")?
+	.whatever_context("running tailscale whois")?;
 
 	if !output.status.success() {
 		trace!(
@@ -35,7 +35,7 @@ pub async fn whois(addr: &str) -> Result<Option<String>> {
 	let parsed: WhoisJson = match serde_json::from_slice(&output.stdout) {
 		Ok(p) => p,
 		Err(err) => {
-			trace!(?err, "failed to parse tailscale whois JSON");
+			trace!(err = %bes_errors::one_line(&err), "failed to parse tailscale whois JSON");
 			return Ok(None);
 		}
 	};
@@ -89,9 +89,8 @@ pub async fn active_peers() -> Result<Vec<ActivePeer>> {
 			.run()
 	})
 	.await
-	.into_diagnostic()?
-	.into_diagnostic()
-	.wrap_err("running tailscale status")?;
+	.whatever_context("the tailscale status task panicked")?
+	.whatever_context("running tailscale status")?;
 
 	if !output.status.success() {
 		trace!(
@@ -109,7 +108,7 @@ fn parse_status(bytes: &[u8]) -> Result<Vec<ActivePeer>> {
 	let status: StatusJson = match serde_json::from_slice(bytes) {
 		Ok(s) => s,
 		Err(err) => {
-			trace!(?err, "failed to parse tailscale status JSON");
+			trace!(err = %bes_errors::one_line(&err), "failed to parse tailscale status JSON");
 			return Ok(Vec::new());
 		}
 	};

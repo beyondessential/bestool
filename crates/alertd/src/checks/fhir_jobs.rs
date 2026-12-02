@@ -6,9 +6,12 @@
 //! about is the *active queue* — rows that workers haven't yet drained:
 //! `Queued`, `Grabbed`, `Started`.
 
+use bes_errors::one_line;
 use jiff::Timestamp;
-use miette::IntoDiagnostic as _;
 use serde_json::{Map, Value};
+use snafu::{ResultExt as _, Snafu};
+use tokio::task::JoinError;
+use tracing::{info, warn};
 
 use bestool_tamanu::{
 	ApiServerKind,
@@ -17,13 +20,24 @@ use bestool_tamanu::{
 	services::{ExpectedState, Supervisor, expected},
 	systemd,
 };
-use tracing::{info, warn};
 
 use super::util::humanise_age;
 use super::{TamanuCx, query_error_check};
 use crate::Stat;
 use crate::check::Check;
 use crate::heal::HealOutcome;
+
+/// Why restarting the FHIR workers failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("restarting the FHIR workers' systemd units"))]
+	RestartUnits { source: systemd::Error },
+	#[snafu(display("restarting the FHIR workers' pm2 processes"))]
+	RestartProcesses { source: pm2::Error },
+	#[snafu(display("waiting for pm2 to restart the FHIR workers"))]
+	JoinRestart { source: JoinError },
+}
 
 const WARN_DEPTH: i64 = 200;
 const FAIL_DEPTH: i64 = 2_000;
@@ -170,13 +184,15 @@ pub async fn heal(ctx: TamanuCx) -> HealOutcome {
 	}
 
 	let result = match supervisor {
-		Supervisor::Systemd => systemd::restart_all(&targets).await,
+		Supervisor::Systemd => systemd::restart_all(&targets)
+			.await
+			.context(RestartUnitsSnafu),
 		// pm2's restart is a blocking stop→pause→start, so keep it off the async
 		// worker thread.
 		Supervisor::Pm2 => tokio::task::spawn_blocking(move || pm2::restart_targets(&targets))
 			.await
-			.into_diagnostic()
-			.and_then(|inner| inner),
+			.context(JoinRestartSnafu)
+			.and_then(|inner| inner.context(RestartProcessesSnafu)),
 	};
 
 	match result {
@@ -185,7 +201,7 @@ pub async fn heal(ctx: TamanuCx) -> HealOutcome {
 			HealOutcome::Healed
 		}
 		Err(err) => {
-			warn!(%err, "fhir_jobs heal: restarting the FHIR workers failed");
+			warn!(err = %one_line(&err), "fhir_jobs heal: restarting the FHIR workers failed");
 			HealOutcome::Failed
 		}
 	}

@@ -11,7 +11,7 @@
 //! unrelated-looking validation message. Catching it here means a deployment
 //! that will break on upgrade is visible before someone runs the upgrade.
 
-use node_semver::Version;
+use semver::Version;
 
 use super::{TamanuCx, is_unknown_version, query_error_check};
 use crate::check::Check;

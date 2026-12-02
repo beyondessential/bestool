@@ -3,15 +3,6 @@
 version = 3
 
 [[package]]
-name = "addr2line"
-version = "0.25.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b5d307320b3181d6d7954e663bd7c774a838b8220fe0593c86d9fb09f498b4b"
-dependencies = [
- "gimli",
-]
-
-[[package]]
 name = "adler2"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -140,10 +131,11 @@ dependencies = [
 
 [[package]]
 name = "algae-cli"
-version = "1.1.15"
+version = "1.1.16"
 dependencies = [
  "age",
  "age-core",
+ "bes-errors",
  "clap",
  "clap-markdown",
  "dialoguer",
@@ -152,9 +144,10 @@ dependencies = [
  "indicatif",
  "itertools 0.15.0",
  "jiff",
- "miette",
  "pinentry",
  "rand 0.10.4",
+ "snafu",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -195,6 +188,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "819e7219dbd41043ac279b19830f2efc897156490d7fd6ea916720117ee66311"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "annotate-snippets"
+version = "0.12.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0258346f92c78dbc5b336b9a5b27c64447aa10643bc64e651db2edb145361564"
+dependencies = [
+ "anstyle",
+ "memchr",
+ "unicode-width 0.2.2",
 ]
 
 [[package]]
@@ -519,30 +523,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7b7e4c2464d97fe331d41de9d5db0def0a96f4d823b8b32a2efd503578988973"
 
 [[package]]
-name = "backtrace"
-version = "0.3.76"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb531853791a215d7c62a30daf0dde835f381ab5de4589cfe7c649d2cbe92bd6"
-dependencies = [
- "addr2line",
- "cfg-if",
- "libc",
- "miniz_oxide",
- "object",
- "rustc-demangle",
- "windows-link",
-]
-
-[[package]]
-name = "backtrace-ext"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "537beee3be4a18fb023b570f80e3ae28003db9167a751266b259926e25539d50"
-dependencies = [
- "backtrace",
-]
-
-[[package]]
 name = "base16ct"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -606,12 +586,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "bes-errors"
+version = "0.1.0"
+dependencies = [
+ "snafu",
+]
+
+[[package]]
 name = "bestool"
-version = "2.6.0"
+version = "2.7.2"
 dependencies = [
  "algae-cli",
  "axum",
  "base64 0.23.1",
+ "bes-errors",
  "bestool-alertd",
  "bestool-canopy",
  "bestool-kopia",
@@ -648,11 +636,9 @@ dependencies = [
  "libc",
  "lloggs",
  "merkle_hash",
- "miette",
  "mimalloc",
  "minisign",
  "minisign-verify",
- "node-semver",
  "notify",
  "owo-colors 4.4.0",
  "percent-encoding",
@@ -667,12 +653,12 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "snafu",
  "ssh-key",
  "sysinfo",
  "target-tuples",
  "tauri-winrt-notification",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
  "tokio-stream",
@@ -696,10 +682,11 @@ dependencies = [
 
 [[package]]
 name = "bestool-alertd"
-version = "29.0.0"
+version = "31.0.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "bes-errors",
  "bestool-canopy",
  "bestool-postgres",
  "bestool-tamanu",
@@ -710,17 +697,17 @@ dependencies = [
  "futures",
  "hickory-resolver",
  "jiff",
- "miette",
- "node-semver",
  "rcgen",
  "reqwest",
  "rustix 1.1.6",
  "rustls",
  "rustls-native-certs",
  "schannel",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "snafu",
  "sysinfo",
  "tempfile",
  "time",
@@ -734,12 +721,13 @@ dependencies = [
 
 [[package]]
 name = "bestool-canopy"
-version = "0.7.23"
+version = "0.8.1"
 dependencies = [
  "algae-cli",
  "async-trait",
  "base64 0.23.1",
  "bes-canopy-api",
+ "bes-errors",
  "blake3",
  "futures",
  "getrandom 0.4.3",
@@ -747,16 +735,15 @@ dependencies = [
  "http",
  "jiff",
  "machine-uid",
- "miette",
  "p256 0.14.0",
  "rcgen",
  "reqwest",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "snafu",
  "sysinfo",
  "tempfile",
- "thiserror 2.0.21",
  "time",
  "tokio",
  "tracing",
@@ -767,40 +754,47 @@ dependencies = [
 
 [[package]]
 name = "bestool-kopia"
-version = "0.5.5"
+version = "0.6.0"
 dependencies = [
+ "base64 0.23.1",
+ "bes-errors",
  "bytes",
  "clap",
  "dialoguer",
+ "flate2",
  "fs4",
  "hex",
  "hmac 0.13.0",
  "http-body-util",
  "hyper",
  "hyper-rustls",
+ "hyper-timeout",
  "hyper-util",
  "jiff",
- "miette",
+ "quick-xml 0.41.0",
  "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "snafu",
  "tempfile",
  "tokio",
  "tracing",
  "whoami",
  "winnow 1.0.5",
+ "zstd 0.13.5",
 ]
 
 [[package]]
 name = "bestool-postgres"
-version = "1.2.5"
+version = "2.0.0"
 dependencies = [
+ "annotate-snippets",
+ "bes-errors",
  "bytes",
  "fraction 0.17.0",
  "hex",
  "jiff",
- "miette",
  "mobc",
  "mobc-postgres",
  "percent-encoding",
@@ -808,8 +802,8 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "serde_json",
+ "snafu",
  "temp-env",
- "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
@@ -818,9 +812,10 @@ dependencies = [
 
 [[package]]
 name = "bestool-psql"
-version = "1.7.25"
+version = "1.7.26"
 dependencies = [
  "aegis",
+ "bes-errors",
  "bestool-postgres",
  "clap",
  "clap-markdown",
@@ -839,7 +834,7 @@ dependencies = [
  "jiff",
  "libc",
  "lloggs",
- "miette",
+ "mobc",
  "percent-encoding",
  "pg_query",
  "rand 0.10.4",
@@ -851,13 +846,13 @@ dependencies = [
  "serde_json",
  "sha2 0.11.1",
  "signal-hook 0.4.6",
+ "snafu",
  "supports-unicode",
  "syntect",
  "sysinfo",
  "temp-env",
  "tempfile",
  "terminal-colorsaurus",
- "thiserror 2.0.21",
  "thread-priority",
  "tokio",
  "tokio-postgres",
@@ -873,29 +868,29 @@ dependencies = [
 
 [[package]]
 name = "bestool-tamanu"
-version = "0.21.0"
+version = "0.23.1"
 dependencies = [
+ "bes-errors",
  "bestool-canopy",
  "bestool-postgres",
  "dirs",
  "duct",
  "futures",
  "glob",
- "itertools 0.15.0",
  "jiff",
  "json5",
  "leon",
  "leon-macros",
- "miette",
- "node-semver",
  "percent-encoding",
  "quinn",
  "regex",
  "rustix 1.1.6",
  "rustls",
  "seedling-protocol",
+ "semver",
  "serde",
  "serde_json",
+ "snafu",
  "sysinfo",
  "tempfile",
  "tokio",
@@ -3078,12 +3073,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gimli"
-version = "0.32.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e629b9b98ef3dd8afe6ca2bd0f89306cec16d43d907889945bc5d6687f2f13c7"
-
-[[package]]
 name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3466,6 +3455,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyper-timeout"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b90d566bffbce6a75bd8b09a05aa8c2cb1fabb6cb348f8840c9e4c90a0d83b0"
+dependencies = [
+ "hyper",
+ "hyper-util",
+ "pin-project-lite",
+ "tokio",
+ "tower-service",
+]
+
+[[package]]
 name = "hyper-util"
 version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3744,9 +3746,9 @@ dependencies = [
 
 [[package]]
 name = "improv-wifi"
-version = "0.1.3"
+version = "0.2.0"
 dependencies = [
- "thiserror 2.0.21",
+ "snafu",
  "tokio",
  "tracing",
  "uuid",
@@ -4219,7 +4221,6 @@ version = "3.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f503290456b1983913e7608c1bfdc7f48927e1d719e1ac525bfbf49f0ec8a307"
 dependencies = [
- "miette",
  "thiserror 2.0.21",
 ]
 
@@ -4532,16 +4533,8 @@ version = "7.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f98efec8807c63c752b5bd61f862c165c115b0a35685bdcfd9238c7aeb592b7"
 dependencies = [
- "backtrace",
- "backtrace-ext",
  "cfg-if",
  "miette-derive",
- "owo-colors 4.4.0",
- "supports-color",
- "supports-hyperlinks",
- "supports-unicode",
- "terminal_size",
- "textwrap",
  "unicode-width 0.1.14",
 ]
 
@@ -4778,19 +4771,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
-]
-
-[[package]]
-name = "node-semver"
-version = "2.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1a233ea5dc37d2cfba31cfc87a5a56cc2a9c04e3672c15d179ca118dae40a7"
-dependencies = [
- "bytecount",
- "miette",
- "nom 7.1.3",
- "serde",
- "thiserror 1.0.69",
 ]
 
 [[package]]
@@ -5043,15 +5023,6 @@ checksum = "7216bd11cbda54ccabcab84d523dc93b858ec75ecfb3a7d89513fa22464da396"
 dependencies = [
  "bitflags 2.13.0",
  "objc2-core-foundation",
-]
-
-[[package]]
-name = "object"
-version = "0.37.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
@@ -6358,14 +6329,13 @@ dependencies = [
 
 [[package]]
 name = "rpi-st7789v2-driver"
-version = "0.3.15"
+version = "0.4.0"
 dependencies = [
  "bitvec",
  "embedded-graphics",
  "itertools 0.15.0",
- "miette",
  "rppal",
- "thiserror 2.0.21",
+ "snafu",
  "tracing",
 ]
 
@@ -6451,12 +6421,6 @@ checksum = "6ca3d0e879a578c1313c2800ab0c6c029d38eed18098675e50341a30d32372ed"
 dependencies = [
  "zip",
 ]
-
-[[package]]
-name = "rustc-demangle"
-version = "0.1.27"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b50b8869d9fc858ce7266cce0194bd74df58b9d0e3f6df3a9fc8eb470d95c09d"
 
 [[package]]
 name = "rustc-hash"
@@ -7161,6 +7125,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 
 [[package]]
+name = "snafu"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e45cb604038abb7b926b679887b3226d8d0f23874b66623625a0454be425a4b7"
+dependencies = [
+ "snafu-derive",
+]
+
+[[package]]
+name = "snafu-derive"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "287f59010008f0d7cf5e3b03196d666c1acc46c8d3e9cf34c28a1a7157601e72"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "snapbox"
 version = "1.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7360,12 +7345,6 @@ checksum = "c64fc7232dd8d2e4ac5ce4ef302b1d81e0b80d055b9d77c7c4f51f6aa4c867d6"
 dependencies = [
  "is_ci",
 ]
-
-[[package]]
-name = "supports-hyperlinks"
-version = "3.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e396b6523b11ccb83120b115a0b7366de372751aa6edf19844dfb13a6af97e91"
 
 [[package]]
 name = "supports-unicode"
@@ -7585,16 +7564,6 @@ checksum = "230a1b821ccbd75b185820a1f1ff7b14d21da1e442e22c0863ea5f08771a8874"
 dependencies = [
  "rustix 1.1.6",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "textwrap"
-version = "0.16.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c13547615a44dc9c452a8a534638acdf07120d4b6847c8178705da06306a3057"
-dependencies = [
- "unicode-linebreak",
- "unicode-width 0.2.2",
 ]
 
 [[package]]
@@ -8376,12 +8345,6 @@ name = "unicode-ident"
 version = "1.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6e4313cd5fcd3dad5cafa179702e2b244f760991f45397d14d4ebf38247da75"
-
-[[package]]
-name = "unicode-linebreak"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b09c83c3c29d37506a3e260c08c03743a6bb66a9cd432c6934ab501a190571f"
 
 [[package]]
 name = "unicode-normalization"

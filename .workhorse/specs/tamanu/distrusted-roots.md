@@ -4,14 +4,15 @@ id: CHK-DTR
 
 # Distrusted root certificates
 
-The `distrusted_roots` healthcheck grades whether the machine, or the Tamanu deployed on it, still trusts a root certificate authority that has been distrusted.
-It is one of the doctor's healthchecks; see [CHK](healthchecks.md) for the framework it runs in.
-It reports for the machine, as described in [SUBJ](subjects.md).
+The `distrusted_roots` healthcheck grades whether the machine's trust store still trusts a root certificate authority that has been distrusted.
+It is one of the [host checks](host-checks.md) and reports for the machine, as described in [SUBJ](subjects.md).
 
 > [!NOTE]
-> Neither the host's trust store nor Node.js's built-in one is checked against revocation information, so a root whose intermediates have been compromised stays trusted until it is removed from each store that carries it.
-> Root programs remove such a root in an emergency, but a host or a container image only follows once it is updated.
+> The host's trust store is not checked against revocation information, so a root whose intermediates have been compromised stays trusted until it is removed from the store.
+> Root programs remove such a root in an emergency, but a host only follows once it is updated.
 > This check shows which machines still trust one, so attention goes where it is needed.
+>
+> An application that verifies TLS against a trust store shipped in its own build, such as a container image, carries that store unchanged from where the build was made, so it is vetted once there rather than on every machine running it.
 
 ## Distrusted roots
 
@@ -23,26 +24,20 @@ The list is:
 > [!NOTE]
 > emSign ECC Root CA - G3 is distrusted because the private keys of TLS intermediates under it can be recovered by anyone (Mozilla bug 2083449).
 
-## Trust stores
+## The host's trust store
 
-The check reads every trust store that TLS connections from the machine or its Tamanu verify against:
+The check reads the host's own trust store.
+On Windows, a root counts as trusted unless it is in the machine's untrusted certificates store, because Windows fetches roots from its root program as they are needed, so a root missing from the local store may still be trusted.
 
-- The host's own trust store.
-  On Windows, a root counts as trusted unless it is in the machine's untrusted certificates store, because Windows fetches roots from its root program as they are needed, so a root missing from the local store may still be trusted.
-- When a Tamanu server container is running on the machine, the default trust store of the Node.js runtime inside it, as a process started in that container sees it, and the container's system trust bundle at `/etc/ssl/certs/ca-certificates.crt`.
-- When a Tamanu deployment on the machine has a bundled Node.js runtime, the default trust store of that runtime.
-
-A Tamanu trust store is absent, rather than unreadable, when the machine has no Tamanu or no running server container or bundled runtime to read it from.
-It is unreadable when the machine's containers or the server container's system trust bundle could not be read.
-
-A trust store that holds no certificates, or that could only be read in part, counts as unreadable, unless what was read already trusts a distrusted root.
+A trust store that could only be read in part counts as unreadable, unless what was read already trusts a distrusted root.
 
 ## Outcome
 
-- Failed when any trust store read trusts a distrusted root.
-  The reason names each distrusted root that is trusted and the trust stores trusting it.
-- Warning when no trust store read trusts a distrusted root but one or more could not be read.
-  The reason names the trust stores that could not be read.
+- Failed when the trust store trusts a distrusted root.
+  The reason names each distrusted root that is trusted.
+- Warning when the trust store was read and holds no certificates at all, since nothing on the host can then verify a TLS peer.
+- Broken when the trust store could not be read, as for any [host check that cannot determine its result](host-checks.md#undetermined-results).
+  The reason says why.
 - Passed otherwise.
 
-The check's details list, for each trust store, the distrusted roots it trusts, or why it could not be read.
+The check's details list the distrusted roots the trust store trusts, whether it is empty, or why it could not be read.

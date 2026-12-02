@@ -2,11 +2,12 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
 use jiff::Timestamp;
-use miette::{Result, miette};
 use serde_json::{Value, json};
+use snafu::ResultExt as _;
 use tokio::sync::{Mutex, mpsc};
 use tracing::warn;
 
+use bes_errors::{Result, one_line};
 use bestool_alertd::{
 	self as doctor,
 	check::{Check, CheckOutcome, CheckStatus},
@@ -237,13 +238,13 @@ impl DoctorTaskInner {
 	/// host, and continuing to report the install we last saw would be a lie.
 	async fn apply_discovery(
 		&self,
-		discovered: Result<Option<doctor::SweepTargets>>,
+		discovered: doctor::sweep::Result<Option<doctor::SweepTargets>>,
 	) -> Option<doctor::SweepTargets> {
 		let mut guard = self.targets.lock().await;
 		match discovered {
 			Ok(resolved) => *guard = resolved,
 			Err(err) => warn!(
-				%err,
+				err = %one_line(&err),
 				"could not resolve the Tamanu install; sweeping against the last known context"
 			),
 		}
@@ -293,7 +294,7 @@ impl DoctorTaskInner {
 				}
 			}
 			Err(err) => {
-				warn!(%err, "could not open a Tamanu DB pool; DB-dependent checks will skip");
+				warn!(err = %one_line(&err), "could not open a Tamanu DB pool; DB-dependent checks will skip");
 				// Leave the cache alone. The early return above means any entry
 				// for this URL was written after our own miss, so it is newer
 				// than this attempt — clearing it would throw away a working
@@ -331,7 +332,8 @@ impl DoctorTaskInner {
 			enable_heal,
 			pg_pool,
 		)
-		.await?;
+		.await
+		.whatever_context("running the doctor sweep")?;
 
 		if let Some(ref version) = sweep.pg_version {
 			let mut guard = self.pg_version_cache.lock().await;
@@ -381,7 +383,7 @@ impl DoctorTaskInner {
 		let response = canopy
 			.status(&machine_id, &sweep.payload)
 			.await
-			.map_err(|err| miette!("posting doctor status to canopy: {err}"))?;
+			.whatever_context("posting doctor status to canopy")?;
 
 		// Cache the effective-severity ceilings for the sweeps we serve locally,
 		// keeping canopy's per-target split so a machine check and an application
@@ -395,7 +397,7 @@ impl DoctorTaskInner {
 		// tags` consult this cache; without this the daemon would never update it.
 		let tags = response.tags.0.into_iter().collect();
 		if let Err(err) = bestool_tamanu::server_info::save_cached_tags(&tags) {
-			warn!(%err, "could not refresh tags cache from status response");
+			warn!(err = %one_line(&err), "could not refresh tags cache from status response");
 		}
 
 		let backup_now = response.backup_now;
@@ -487,7 +489,7 @@ impl DoctorTaskInner {
 					let _ = forwarder.await;
 					let _ = out_tx.send(json!({
 						"event": "error",
-						"message": format!("{err:?}"),
+						"message": one_line(&err).without_locations().to_string(),
 					}));
 				}
 			}
@@ -543,7 +545,7 @@ mod tests {
 
 	use bestool_alertd::subject::{ApplicationKind, ApplicationRef, Subject};
 
-	use node_semver::Version;
+	use semver::Version;
 
 	use bestool_tamanu::config::{Database, TamanuConfig};
 
@@ -615,7 +617,9 @@ mod tests {
 		// the last known install is the better answer.
 		let inner = inner(Some(sweep_targets("2.54.0")), TamanuSource::Fixed);
 		let resolved = inner
-			.apply_discovery(Err(miette!("no tamanu discovered")))
+			.apply_discovery(Err(doctor::SweepError::DiscoverTamanu {
+				source: bestool_tamanu::Error::NotDiscovered,
+			}))
 			.await
 			.expect("the last known context");
 		assert_eq!(tamanu_version(&resolved), Version::parse("2.54.0").unwrap());

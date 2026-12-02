@@ -9,13 +9,46 @@ use std::{
 	sync::{Mutex, OnceLock},
 };
 
-use miette::{IntoDiagnostic, Result, WrapErr as _};
+use snafu::{ResultExt as _, Snafu};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-pub use virtualisation::detect_virtualisation;
-
-mod virtualisation;
+/// Why the tags cache could not be written or the machine id resolved.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[cfg(feature = "canopy-registration")]
+	#[snafu(display("creating tags cache dir {}", path.display()))]
+	CreateTagsDir {
+		path: PathBuf,
+		source: std::io::Error,
+	},
+	#[cfg(feature = "canopy-registration")]
+	#[snafu(display("serialising tags cache"))]
+	SerialiseTags { source: serde_json::Error },
+	#[cfg(feature = "canopy-registration")]
+	#[snafu(display("writing tags cache tempfile at {}", path.display()))]
+	WriteTags {
+		path: PathBuf,
+		source: std::io::Error,
+	},
+	#[cfg(feature = "canopy-registration")]
+	#[snafu(display("renaming tags cache into place at {}", path.display()))]
+	RenameTags {
+		path: PathBuf,
+		source: std::io::Error,
+	},
+	#[cfg(feature = "canopy-registration")]
+	#[snafu(display("reading the canopy registration"))]
+	ReadRegistration {
+		source: bestool_canopy::registration::Error,
+	},
+	#[snafu(display("persisting new machine id to {}", path.display()))]
+	PersistMachineId {
+		path: PathBuf,
+		source: std::io::Error,
+	},
+}
 
 /// Standard on-disk location for the Tamanu device key PEM.
 ///
@@ -131,37 +164,29 @@ fn load_cached_tags_at(path: &Path) -> Option<BTreeMap<String, String>> {
 /// the cache: `bestool canopy tags` on an online fetch, and the alertd doctor,
 /// whose status push echoes the server's effective tags back on every tick.
 #[cfg(feature = "canopy-registration")]
-pub fn save_cached_tags(tags: &BTreeMap<String, String>) -> Result<()> {
+pub fn save_cached_tags(tags: &BTreeMap<String, String>) -> Result<(), Error> {
 	save_cached_tags_at(&bestool_canopy::registration::default_tags_path(), tags)
 }
 
 #[cfg(feature = "canopy-registration")]
-fn save_cached_tags_at(path: &Path, tags: &BTreeMap<String, String>) -> Result<()> {
+fn save_cached_tags_at(path: &Path, tags: &BTreeMap<String, String>) -> Result<(), Error> {
 	if let Some(parent) = path.parent()
 		&& !parent.exists()
 	{
-		std::fs::create_dir_all(parent)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("creating tags cache dir {}", parent.display()))?;
+		std::fs::create_dir_all(parent).context(CreateTagsDirSnafu { path: parent })?;
 	}
 
 	let payload = serde_json::json!({
 		"tags": tags,
 		"fetched_at": jiff::Timestamp::now(),
 	});
-	let json = serde_json::to_vec_pretty(&payload)
-		.into_diagnostic()
-		.wrap_err("serialising tags cache")?;
+	let json = serde_json::to_vec_pretty(&payload).context(SerialiseTagsSnafu)?;
 
 	let tmp = path.with_extension("json.tmp");
-	std::fs::write(&tmp, &json)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("writing tags cache tempfile at {}", tmp.display()))?;
+	std::fs::write(&tmp, &json).context(WriteTagsSnafu { path: &tmp })?;
 	#[cfg(unix)]
 	inherit_dir_group(&tmp);
-	std::fs::rename(&tmp, path)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("renaming tags cache into place at {}", path.display()))
+	std::fs::rename(&tmp, path).context(RenameTagsSnafu { path })
 }
 
 /// Give `path` the group of the directory it sits in, so the group owning the
@@ -207,20 +232,21 @@ fn inherit_dir_group(path: &Path) {
 /// ID must be minted but the file can't be written.
 ///
 /// spec: SUBJ
-pub async fn get_or_create_machine_id() -> Result<String> {
+pub async fn get_or_create_machine_id() -> Result<String, Error> {
 	get_or_create_machine_id_at(&standard_machine_id_path()).await
 }
 
 /// Test-shimmed core of [`get_or_create_machine_id`] — same contract, with
 /// the file path injected so unit tests can drive it without touching
 /// `/etc/tamanu`.
-async fn get_or_create_machine_id_at(path: &Path) -> Result<String> {
+async fn get_or_create_machine_id_at(path: &Path) -> Result<String, Error> {
 	#[cfg(feature = "canopy-registration")]
 	let registered = load_registration()
 		.await
-		.map(|reg| reg.and_then(|reg| reg.server_id));
+		.map(|reg| reg.and_then(|reg| reg.server_id))
+		.context(ReadRegistrationSnafu);
 	#[cfg(not(feature = "canopy-registration"))]
-	let registered: Result<Option<String>> = Ok(None);
+	let registered = Ok(None);
 
 	machine_id_from(registered, path)
 }
@@ -231,7 +257,10 @@ async fn get_or_create_machine_id_at(path: &Path) -> Result<String> {
 /// A registration that is present but unreadable will not mint: the machine
 /// already has an identity, and a fresh one is written over the standard file
 /// and kept.
-fn machine_id_from(registered: Result<Option<String>>, path: &Path) -> Result<String> {
+fn machine_id_from(
+	registered: Result<Option<String>, Error>,
+	path: &Path,
+) -> Result<String, Error> {
 	let unreadable = match registered {
 		Ok(Some(id)) => return Ok(id),
 		Ok(None) => None,
@@ -243,14 +272,12 @@ fn machine_id_from(registered: Result<Option<String>>, path: &Path) -> Result<St
 	}
 
 	if let Some(err) = unreadable {
-		return Err(err).wrap_err("reading the canopy registration");
+		return Err(err);
 	}
 
 	let id = Uuid::new_v4().to_string();
 	info!(machine_id = %id, "generating new machine id");
-	write_machine_id_file(path, &id)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("persisting new machine id to {}", path.display()))?;
+	write_machine_id_file(path, &id).context(PersistMachineIdSnafu { path })?;
 	Ok(id)
 }
 
@@ -319,7 +346,8 @@ fn write_machine_id_file(path: &Path, id: &str) -> std::io::Result<()> {
 /// is an error, so a caller that must not answer with a superseded identity can
 /// tell the two apart.
 #[cfg(feature = "canopy-registration")]
-async fn load_registration() -> Result<Option<bestool_canopy::registration::Registration>> {
+async fn load_registration()
+-> Result<Option<bestool_canopy::registration::Registration>, bestool_canopy::registration::Error> {
 	bestool_canopy::registration::load().await
 }
 
@@ -334,7 +362,10 @@ pub async fn fetch_device_key() -> Option<String> {
 			}
 		}
 		Ok(None) => {}
-		Err(err) => warn!(%err, "could not load canopy registration; falling back to legacy paths"),
+		Err(err) => warn!(
+			err = %bes_errors::one_line(&err),
+			"could not load canopy registration; falling back to legacy paths"
+		),
 	}
 
 	read_device_key_file(&standard_device_key_path())
@@ -534,48 +565,6 @@ async fn windows_embedded_node_version(root: &Path) -> Option<String> {
 	parse_node_version(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Evaluate a Node.js script with the runtime bundled alongside a Windows
-/// Tamanu server and return what it printed.
-///
-/// `Ok(None)` when there is no bundled runtime under `root`; `Err` when there is
-/// but the script could not be run with it.
-// spec: CHK-DTR#trust-stores
-#[cfg(windows)]
-pub async fn embedded_node_eval(root: &Path, script: &str) -> Result<Option<String>, String> {
-	let node = windows_embedded_node_path(root);
-	if !node.exists() {
-		return Ok(None);
-	}
-
-	let mut command = tokio::process::Command::new(&node);
-	command.args(["-e", script]);
-	node_script_output(command, &node.display().to_string())
-		.await
-		.map(Some)
-}
-
-/// Run a prepared `node -e` command and return what it printed, or why it
-/// could not run. `runner` names what ran the script, for the error.
-// spec: CHK-DTR#trust-stores
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) async fn node_script_output(
-	mut command: tokio::process::Command,
-	runner: &str,
-) -> Result<String, String> {
-	let output = command
-		.output()
-		.await
-		.map_err(|err| format!("could not run {runner}: {err}"))?;
-	if !output.status.success() {
-		return Err(format!(
-			"{runner} exited with {}: {}",
-			output.status,
-			String::from_utf8_lossy(&output.stderr).trim()
-		));
-	}
-	Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
 #[cfg(windows)]
 fn windows_embedded_node_path(root: &Path) -> PathBuf {
 	root.join("runtime").join("node.exe")
@@ -633,8 +622,10 @@ mod tests {
 		let err = get_or_create_machine_id_at(&path)
 			.await
 			.expect_err("unwritable path → must error");
-		let msg = format!("{err}");
-		assert!(msg.contains("machine id"), "{msg}");
+		assert!(
+			matches!(&err, Error::PersistMachineId { path: at, .. } if *at == path),
+			"{err:?}"
+		);
 	}
 
 	/// A group this process may chown to, other than `exclude`; `None` when it
@@ -690,6 +681,17 @@ mod tests {
 		assert_eq!(gid, dir_gid, "expected group {dir_gid}, got {gid}");
 	}
 
+	#[cfg(feature = "canopy-registration")]
+	fn unreadable_registration() -> Error {
+		Error::ReadRegistration {
+			source: bestool_canopy::registration::Error::Read {
+				path: PathBuf::from("/etc/bestool/registration"),
+				source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+			},
+		}
+	}
+
+	#[cfg(feature = "canopy-registration")]
 	#[test]
 	fn machine_id_errors_rather_than_minting_when_the_registration_is_unreadable() {
 		// Minting claims a new identity for a box that already has one, and
@@ -697,13 +699,13 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("server-id");
 
-		let err = machine_id_from(Err(miette::miette!("permission denied")), &path)
+		let err = machine_id_from(Err(unreadable_registration()), &path)
 			.expect_err("unreadable registration and no standard file → must error");
-		let msg = format!("{err}");
-		assert!(msg.contains("canopy registration"), "{msg}");
+		assert!(matches!(err, Error::ReadRegistration { .. }), "{err:?}");
 		assert!(!path.exists(), "no id was written");
 	}
 
+	#[cfg(feature = "canopy-registration")]
 	#[test]
 	fn machine_id_still_uses_the_standard_file_when_the_registration_is_unreadable() {
 		// Canopy authorises a push by the device bound to the machine, so an id
@@ -713,7 +715,7 @@ mod tests {
 		let cached = uuid::Uuid::new_v4().to_string();
 		std::fs::write(&path, &cached).unwrap();
 
-		let id = machine_id_from(Err(miette::miette!("permission denied")), &path)
+		let id = machine_id_from(Err(unreadable_registration()), &path)
 			.expect("the standard file still answers");
 		assert_eq!(id, cached);
 	}

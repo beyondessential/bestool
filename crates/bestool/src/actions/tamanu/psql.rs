@@ -1,12 +1,18 @@
-use std::{collections::{BTreeMap, HashSet}, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+	collections::{BTreeMap, HashSet},
+	path::PathBuf,
+	sync::Arc,
+	time::Duration,
+};
 
+use bes_errors::{Result, one_line};
 use bestool_canopy::{CanopyClient, connect};
-use bestool_psql::column_extractor::ColumnRef;
 use bestool_psql::SnippetLookupProvider;
+use bestool_psql::column_extractor::ColumnRef;
 use clap::{Parser, ValueEnum};
-use miette::{IntoDiagnostic as _, Result, WrapErr, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tokio::{fs, sync::RwLock, time::timeout};
 use tracing::{debug, info, instrument, warn};
 
@@ -14,9 +20,9 @@ use crate::actions::{Context, tamanu::on_seedling};
 use crate::download::{DownloadSource, reqwest_client};
 
 use bestool_tamanu::{
-	seedling,
 	config::{database_url_override, load_config},
 	connection_url::ConnectionUrlBuilder,
+	seedling,
 };
 
 use super::{TamanuArgs, find_tamanu};
@@ -51,12 +57,9 @@ impl AsyncSnippetProvider {
 
 	/// Get the cache file path
 	fn cache_path() -> Result<std::path::PathBuf> {
-		if let Some(cache_dir) = dirs::cache_dir() {
-			let path = cache_dir.join("bestool").join("snippets.json");
-			Ok(path)
-		} else {
-			Err(miette::miette!("Unable to determine cache directory"))
-		}
+		let cache_dir =
+			dirs::cache_dir().whatever_context("Unable to determine cache directory")?;
+		Ok(cache_dir.join("bestool").join("snippets.json"))
 	}
 
 	/// Load snippets from cache file asynchronously
@@ -66,8 +69,11 @@ impl AsyncSnippetProvider {
 			return Ok(());
 		}
 
-		let content = tokio::fs::read_to_string(&path).await.into_diagnostic()?;
-		let snippets: BTreeMap<String, Snippet> = serde_json::from_str(&content).into_diagnostic()?;
+		let content = tokio::fs::read_to_string(&path)
+			.await
+			.whatever_context("reading the snippets cache")?;
+		let snippets: BTreeMap<String, Snippet> =
+			serde_json::from_str(&content).whatever_context("parsing the snippets cache")?;
 
 		let count = snippets.len();
 		let mut cached = self.snippets.write().await;
@@ -89,7 +95,7 @@ impl AsyncSnippetProvider {
 					info!(count, "loaded snippets from remote");
 				}
 				Err(e) => {
-					warn!("failed to fetch snippets from remote: {e:#}");
+					warn!("failed to fetch snippets from remote: {}", one_line(&e));
 					if cache_loaded {
 						let snippets = self.snippets.read().await;
 						if let Some(cache) = snippets.as_ref() {
@@ -105,8 +111,7 @@ impl AsyncSnippetProvider {
 	async fn fetch_and_update_snippets(&self) -> Result<usize> {
 		let snippets = tokio::time::timeout(Duration::from_secs(10), self.fetch_snippets_body())
 			.await
-			.into_diagnostic()
-			.wrap_err("snippet fetch timed out")??;
+			.whatever_context("snippet fetch timed out")??;
 
 		let count = snippets.len();
 		let mut cached = self.snippets.write().await;
@@ -117,7 +122,7 @@ impl AsyncSnippetProvider {
 		let cache_path = Self::cache_path()?;
 		tokio::spawn(async move {
 			if let Err(e) = Self::save_to_cache_impl(cache_path, &snippets_to_save).await {
-				warn!("failed to save snippets cache: {e:#}");
+				warn!("failed to save snippets cache: {}", one_line(&e));
 			}
 		});
 
@@ -147,32 +152,41 @@ impl AsyncSnippetProvider {
 						.collect());
 				}
 				Err(err) => {
-					debug!("canopy snippets fetch failed ({err:#}); falling back to direct");
+					debug!(
+						"canopy snippets fetch failed ({}); falling back to direct",
+						one_line(&err)
+					);
 				}
 			}
 		}
 
 		let url = meta_url
 			.join("/bestool/snippets")
-			.into_diagnostic()
-			.wrap_err("building direct snippets URL")?;
+			.whatever_context("building direct snippets URL")?;
 		let response = reqwest_client()
 			.await?
 			.get(url.to_string())
 			.send()
 			.await
-			.into_diagnostic()?;
-		response.json().await.into_diagnostic()
+			.whatever_context("fetching snippets")?;
+		response.json().await.whatever_context("reading snippets")
 	}
 
-	async fn save_to_cache_impl(path: std::path::PathBuf, snippets: &BTreeMap<String, Snippet>) -> Result<()> {
+	async fn save_to_cache_impl(
+		path: std::path::PathBuf,
+		snippets: &BTreeMap<String, Snippet>,
+	) -> Result<()> {
 		if let Some(parent) = path.parent() {
-			tokio::fs::create_dir_all(parent).await.into_diagnostic()?;
+			tokio::fs::create_dir_all(parent)
+				.await
+				.whatever_context("creating the snippets cache directory")?;
 		}
 
 		let count = snippets.len();
-		let json_str = serde_json::to_string(snippets).into_diagnostic()?;
-		tokio::fs::write(&path, json_str).await.into_diagnostic()?;
+		let json_str = serde_json::to_string(snippets).whatever_context("serialising snippets")?;
+		tokio::fs::write(&path, json_str)
+			.await
+			.whatever_context("writing the snippets cache")?;
 		debug!(count, "saved snippets to cache file");
 
 		Ok(())
@@ -188,7 +202,9 @@ impl Default for AsyncSnippetProvider {
 impl SnippetLookupProvider for AsyncSnippetProvider {
 	fn lookup(&self, name: &str) -> Option<String> {
 		if let Ok(snippets) = self.snippets.try_read() {
-			snippets.as_ref().and_then(|s| s.get(name).map(|snippet| snippet.sql.clone()))
+			snippets
+				.as_ref()
+				.and_then(|s| s.get(name).map(|snippet| snippet.sql.clone()))
 		} else {
 			None
 		}
@@ -337,7 +353,9 @@ pub async fn run(args: PsqlArgs, ctx: Context) -> Result<()> {
 				let app = on_seedling::app(&ctl, None).await?;
 				Some(on_seedling::database_url(&app, &ctl, username.as_deref()).await?)
 			}
-			seedling::Reach::Unreachable(why) => bail!("{why}"),
+			seedling::Reach::Unreachable(why) => {
+				return Err(why).whatever_context("connecting to the Seedling daemon");
+			}
 			seedling::Reach::Host => None,
 		}
 	} else {
@@ -347,7 +365,7 @@ pub async fn run(args: PsqlArgs, ctx: Context) -> Result<()> {
 	let url = if let Some(url) = seedling_url {
 		url
 	} else if let Some(url) = url {
-		let mut url = reqwest::Url::parse(&url).into_diagnostic()?;
+		let mut url = reqwest::Url::parse(&url).whatever_context("parsing the database URL")?;
 		if !url.query_pairs().any(|(key, _)| key == "sslmode") {
 			url.query_pairs_mut().append_pair("sslmode", ssl.as_str());
 		}
@@ -359,12 +377,15 @@ pub async fn run(args: PsqlArgs, ctx: Context) -> Result<()> {
 		// socket form (`user@/db?host=…`), and the URL's own `sslmode` (or, for
 		// sockets, the auto-disable in the pool) governs anyway.
 		if username.is_some() {
-			warn!("--username is ignored when {} is set", bestool_tamanu::config::DATABASE_URL_ENV);
+			warn!(
+				"--username is ignored when {} is set",
+				bestool_tamanu::config::DATABASE_URL_ENV
+			);
 		}
 		url
 	} else {
 		let (_, root) = find_tamanu(ctx.require::<TamanuArgs>()).await?;
-		let config = load_config(&root, None)?;
+		let config = load_config(&root, None).whatever_context("loading the Tamanu config")?;
 
 		let (username, password) = if let Some(ref user) = username {
 			// First, check if this matches a report schema connection
@@ -423,10 +444,12 @@ pub async fn run(args: PsqlArgs, ctx: Context) -> Result<()> {
 	};
 
 	debug!(url, "creating connection pool");
-	let pool = bestool_psql::create_pool(&url).await?;
+	let pool = bestool_psql::create_pool(&url)
+		.await
+		.whatever_context("connecting to the database")?;
 
 	// Install a Ctrl-C handler that sets a flag for query cancellation
-	bestool_psql::register_sigint_handler()?;
+	bestool_psql::register_sigint_handler().whatever_context("installing the Ctrl-C handler")?;
 
 	let version = get_tamanu_version(&pool).await;
 
@@ -444,9 +467,7 @@ pub async fn run(args: PsqlArgs, ctx: Context) -> Result<()> {
 
 	let canopy = if version.is_some() {
 		let device_key = bestool_tamanu::server_info::fetch_device_key().await;
-		match connect(device_key.as_deref(), crate::http::client_builder)
-		.await
-		{
+		match connect(device_key.as_deref(), crate::http::client_builder).await {
 			Ok(Some(client)) => {
 				if client.transport().is_tailscale().await {
 					debug!("canopy ready via tailscale for snippet fetch");
@@ -460,7 +481,10 @@ pub async fn run(args: PsqlArgs, ctx: Context) -> Result<()> {
 				None
 			}
 			Err(err) => {
-				warn!("failed to build canopy client for snippets: {err:#}");
+				warn!(
+					"failed to build canopy client for snippets: {}",
+					one_line(&err)
+				);
 				None
 			}
 		}
@@ -511,7 +535,7 @@ async fn load_redactions(version: &str) -> (bool, HashSet<ColumnRef>) {
 			(!redactions.is_empty(), redactions)
 		}
 		Ok(Err(e)) => {
-			warn!("failed to load redactions: {}", e);
+			warn!("failed to load redactions: {}", one_line(&e));
 			(false, HashSet::new())
 		}
 		Err(_) => {
@@ -528,7 +552,9 @@ async fn fetch_and_cache_redactions(version: &str) -> Result<HashSet<ColumnRef>>
 		std::env::temp_dir().join("bestool").join("redactions")
 	};
 
-	fs::create_dir_all(&cache_dir).await.into_diagnostic()?;
+	fs::create_dir_all(&cache_dir)
+		.await
+		.whatever_context("creating the redactions cache directory")?;
 
 	let cache_file = cache_dir.join(format!("redactions-{version}.json"));
 
@@ -541,8 +567,11 @@ async fn fetch_and_cache_redactions(version: &str) -> Result<HashSet<ColumnRef>>
 
 	match fetch_redactions_from_source(version).await {
 		Ok(redactions) => {
-			let json = serde_json::to_string_pretty(&redactions).into_diagnostic()?;
-			fs::write(&cache_file, json).await.into_diagnostic()?;
+			let json = serde_json::to_string_pretty(&redactions)
+				.whatever_context("serialising redactions")?;
+			fs::write(&cache_file, json)
+				.await
+				.whatever_context("writing the redactions cache")?;
 			Ok(redactions)
 		}
 		Err(e) => {
@@ -551,7 +580,9 @@ async fn fetch_and_cache_redactions(version: &str) -> Result<HashSet<ColumnRef>>
 			{
 				debug!(
 					"failed to fetch redactions for {}, trying {}: {}",
-					version, base_version, e
+					version,
+					base_version,
+					one_line(&e)
 				);
 
 				let base_cache_file = cache_dir.join(format!("redactions-{base_version}.json"));
@@ -568,8 +599,11 @@ async fn fetch_and_cache_redactions(version: &str) -> Result<HashSet<ColumnRef>>
 
 				let redactions = fetch_redactions_from_source(&base_version).await?;
 
-				let json = serde_json::to_string_pretty(&redactions).into_diagnostic()?;
-				fs::write(&base_cache_file, json).await.into_diagnostic()?;
+				let json = serde_json::to_string_pretty(&redactions)
+					.whatever_context("serialising redactions")?;
+				fs::write(&base_cache_file, json)
+					.await
+					.whatever_context("writing the redactions cache")?;
 
 				Ok(redactions)
 			} else {
@@ -605,8 +639,11 @@ async fn fetch_redactions_from_source(version: &str) -> Result<HashSet<ColumnRef
 		.get(&url)
 		.send()
 		.await
-		.into_diagnostic()?;
-	let text = response.text().await.into_diagnostic()?;
+		.with_whatever_context(|_| format!("fetching {url}"))?;
+	let text = response
+		.text()
+		.await
+		.with_whatever_context(|_| format!("reading {url}"))?;
 
 	parse_manifest(&text)
 }
@@ -614,12 +651,11 @@ async fn fetch_redactions_from_source(version: &str) -> Result<HashSet<ColumnRef
 fn parse_manifest(json: &str) -> Result<HashSet<ColumnRef>> {
 	let mut redactions = HashSet::new();
 
-	let manifest: Value = serde_json::from_str(json)
-		.into_diagnostic()
-		.wrap_err("failed to parse dbt manifest")?;
+	let manifest: Value =
+		serde_json::from_str(json).whatever_context("failed to parse dbt manifest")?;
 
 	let Some(sources) = manifest.get("sources").and_then(|v| v.as_object()) else {
-		bail!("manifest missing 'sources' object");
+		whatever!("manifest missing 'sources' object");
 	};
 
 	for (source_name, source_def) in sources {

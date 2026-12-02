@@ -2,9 +2,10 @@ use std::path::PathBuf;
 
 use algae_cli::passphrases::Passphrase;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use bes_errors::Result;
 use bestool_canopy::registration;
 use clap::Parser;
-use miette::{Result, WrapErr as _, bail};
+use snafu::{ResultExt as _, whatever};
 
 use crate::actions::Context;
 
@@ -31,14 +32,16 @@ pub async fn run(args: ExportArgs, _ctx: Context) -> Result<()> {
 		.unwrap_or_else(registration::default_dir);
 	let Some(reg) = super::load_registration(args.config.as_deref())
 		.await
-		.wrap_err("reading canopy registration")?
+		.whatever_context("reading canopy registration")?
 	else {
-		bail!("no canopy registration to export at {}", dir.display());
+		whatever!("no canopy registration to export at {}", dir.display());
 	};
 
-	let passphrase = registration::generate_passphrase()?;
-	let blob = registration::encrypt_with_passphrase(&reg, Passphrase::new(passphrase.clone().into()))
-		.wrap_err("encrypting registration for export")?;
+	let passphrase =
+		registration::generate_passphrase().whatever_context("generating an export passphrase")?;
+	let blob =
+		registration::encrypt_with_passphrase(&reg, Passphrase::new(passphrase.clone().into()))
+			.whatever_context("encrypting registration for export")?;
 	let encoded = STANDARD.encode(&blob);
 
 	println!("Canopy registration export.");

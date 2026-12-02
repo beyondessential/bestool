@@ -1,15 +1,9 @@
 use std::{
 	collections::BTreeMap,
+	io,
 	pin::pin,
 	sync::{Arc, Mutex},
 };
-
-use futures::StreamExt as _;
-use miette::Result;
-use tokio::io::{AsyncWrite, AsyncWriteExt};
-use tracing::{debug, warn};
-
-use crate::{Config, colors};
 
 use bestool_postgres::{
 	error::PgDatabaseError,
@@ -17,8 +11,13 @@ use bestool_postgres::{
 	stringify::{can_print, get_value},
 	text_cast::{CellRef, TextCaster},
 };
+use futures::StreamExt as _;
+use snafu::{ResultExt as _, Snafu};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
+use tracing::{debug, warn};
 
 use crate::{
+	Config, colors,
 	column_extractor::extract_column_refs,
 	parser::{QueryModifier, QueryModifiers, SqlLexState},
 	repl::ReplState,
@@ -28,6 +27,42 @@ use crate::{
 
 pub(crate) mod display;
 mod vars;
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("variable '{name}' is not set"))]
+	VariableNotSet { name: String },
+	/// The server rejected the statement.
+	#[snafu(display("running the query"))]
+	Database {
+		#[snafu(source(from(PgDatabaseError, Box::new)))]
+		source: Box<PgDatabaseError>,
+	},
+	/// The statement could not be run, for a reason other than the server
+	/// rejecting it (the connection dropped, for example).
+	#[snafu(display("running the query"))]
+	Query { source: tokio_postgres::Error },
+	#[snafu(display("flushing output"))]
+	FlushOutput { source: io::Error },
+	#[snafu(display("writing output"))]
+	WriteOutput { source: io::Error },
+	#[snafu(transparent)]
+	Display { source: display::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Turn a failed statement into a query error, keeping the server's details
+/// and the statement they point into.
+fn statement_error(error: tokio_postgres::Error, statement: &str) -> Error {
+	match error.as_db_error() {
+		Some(db_error) => Error::Database {
+			source: Box::new(PgDatabaseError::from_db_error(db_error, Some(statement))),
+		},
+		None => Error::Query { source: error },
+	}
+}
 
 /// Context for executing a query.
 pub(crate) struct QueryContext<'a, W: AsyncWrite + Unpin> {
@@ -54,15 +89,9 @@ pub(crate) async fn execute_query<W: AsyncWrite + Unpin>(
 	if let Some(schema_cache_manager) = ctx.schema_cache_manager {
 		let cache = schema_cache_manager.cache_arc();
 		let cache_guard = cache.read().unwrap();
-		match extract_column_refs(sql, Some(&cache_guard)) {
-			Ok(column_refs) => {
-				if !column_refs.is_empty() {
-					debug!(?column_refs, "extracted column references");
-				}
-			}
-			Err(e) => {
-				debug!("failed to extract column references: {}", e);
-			}
+		let column_refs = extract_column_refs(sql, Some(&cache_guard));
+		if !column_refs.is_empty() {
+			debug!(?column_refs, "extracted column references");
 		}
 	}
 
@@ -253,7 +282,7 @@ async fn execute_single_statement<W: AsyncWrite + Unpin>(
 	let column_refs = if let Some(schema_cache_manager) = ctx.schema_cache_manager {
 		let cache = schema_cache_manager.cache_arc();
 		let cache_guard = cache.read().unwrap();
-		extract_column_refs(statement, Some(&cache_guard)).unwrap_or_default()
+		extract_column_refs(statement, Some(&cache_guard))
 	} else {
 		Vec::new()
 	};
@@ -319,35 +348,13 @@ async fn execute_single_statement<W: AsyncWrite + Unpin>(
 		}
 	};
 
-	let (prepared, row_stream) = match result {
-		Ok(result) => result,
-		Err(e) => {
-			// Convert to our custom error type with query context
-			if let Some(db_error) = e.as_db_error() {
-				return Err(PgDatabaseError::from_db_error(db_error, Some(statement)).into());
-			} else {
-				// Non-database error (connection error, etc)
-				return Err(miette::miette!("Database error: {:?}", e));
-			}
-		}
-	};
+	let (prepared, row_stream) = result.map_err(|err| statement_error(err, statement))?;
 
 	// Collect all rows from the stream (need to pin for next())
 	let mut row_stream = pin!(row_stream);
 	let mut rows = Vec::new();
 	while let Some(row_result) = row_stream.next().await {
-		match row_result {
-			Ok(row) => rows.push(row),
-			Err(e) => {
-				// Convert to our custom error type with query context
-				if let Some(db_error) = e.as_db_error() {
-					return Err(PgDatabaseError::from_db_error(db_error, Some(statement)).into());
-				} else {
-					// Non-database error (connection error, etc)
-					return Err(miette::miette!("Database error: {:?}", e));
-				}
-			}
-		}
+		rows.push(row_result.map_err(|err| statement_error(err, statement))?);
 	}
 
 	let duration = start.elapsed();
@@ -368,10 +375,7 @@ async fn execute_single_statement<W: AsyncWrite + Unpin>(
 		// Status message goes to stderr like psql
 		eprint!("{status_msg}");
 
-		ctx.writer
-			.flush()
-			.await
-			.map_err(|e| miette::miette!("Failed to flush output: {}", e))?;
+		ctx.writer.flush().await.context(FlushOutputSnafu)?;
 		return Ok(());
 	}
 
@@ -468,7 +472,7 @@ async fn execute_single_statement<W: AsyncWrite + Unpin>(
 						.writer
 						.write_all(msg.as_bytes())
 						.await
-						.map_err(|e| miette::miette!("Failed to write output: {}", e))?;
+						.context(WriteOutputSnafu)?;
 				} else {
 					let truncation_msg = format!(
 						"{}\n",

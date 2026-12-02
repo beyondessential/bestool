@@ -196,14 +196,14 @@ fn newest_first(path: &Path, kind: AuditFile, budget: usize) -> Box<dyn Iterator
 		AuditFile::Segment { .. } => match ReverseFramedReader::open(path) {
 			Ok(reader) => Box::new(reader.filter_map(FramedItem::into_record)),
 			Err(err) => {
-				debug!(?err, ?path, "skipping unreadable audit segment");
+				debug!(err = %bes_errors::one_line(&err), ?path, "skipping unreadable audit segment");
 				Box::new(std::iter::empty())
 			}
 		},
 		AuditFile::DayFile { .. } => match open(path, kind) {
 			Ok(reader) => Box::new(bounded_tail(reader, budget).into_iter().rev()),
 			Err(err) => {
-				debug!(?err, ?path, "skipping unreadable audit day file");
+				debug!(err = %bes_errors::one_line(&err), ?path, "skipping unreadable audit day file");
 				Box::new(std::iter::empty())
 			}
 		},

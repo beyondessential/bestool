@@ -1,5 +1,7 @@
 use algae_cli::cli::*;
+use bes_errors::Result;
 use clap::Parser;
+use snafu::ResultExt as _;
 
 /// Simple, user-friendly, encryption commands.
 ///
@@ -45,11 +47,12 @@ enum Command {
 	Docs,
 }
 
-fn main() -> miette::Result<()> {
+#[snafu::report]
+fn main() -> Result<()> {
 	tokio::runtime::Builder::new_multi_thread()
 		.enable_all()
 		.build()
-		.unwrap()
+		.whatever_context("starting the async runtime")?
 		.block_on(async {
 			let command = Command::parse();
 			match command {

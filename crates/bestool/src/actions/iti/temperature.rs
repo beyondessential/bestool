@@ -1,15 +1,19 @@
 use std::time::Duration;
 
+use bes_errors::Result;
 use clap::Parser;
-use miette::{IntoDiagnostic, Result};
+use snafu::ResultExt as _;
 use tokio::time::sleep;
 
 use crate::actions::{
-	iti::{lcd::{
-		json::{Item, Screen},
-		send,
-	}, parse_friendly_duration},
 	Context,
+	iti::{
+		lcd::{
+			json::{Item, Screen},
+			send,
+		},
+		parse_friendly_duration,
+	},
 };
 
 /// Get core temperature from the Raspberry Pi.
@@ -52,11 +56,11 @@ pub async fn run(args: TemperatureArgs, _ctx: Context) -> Result<()> {
 pub async fn once(args: &TemperatureArgs) -> Result<()> {
 	let temperature = duct::cmd!("vcgencmd", "measure_temp")
 		.read()
-		.into_diagnostic()?
+		.whatever_context("running vcgencmd measure_temp")?
 		.trim_start_matches("temp=")
 		.trim_end_matches("'C")
 		.parse::<f32>()
-		.into_diagnostic()?;
+		.whatever_context("parsing the vcgencmd temperature")?;
 
 	if args.json {
 		println!(

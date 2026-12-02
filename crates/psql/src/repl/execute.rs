@@ -1,6 +1,6 @@
-use std::ops::ControlFlow;
+use std::{io::IsTerminal as _, ops::ControlFlow};
 
-use bestool_postgres::error::format_miette_error;
+use bestool_postgres::error::{Rendering, format_error_chain};
 use tokio::{fs::File, io};
 use tracing::{error, warn};
 
@@ -125,7 +125,14 @@ pub async fn handle_execute(
 			}
 		}
 		Err(e) => {
-			eprintln!("{}", format_miette_error(&e, None));
+			// A server error already carries the statement it came from, which
+			// is narrower than the whole input when that ran several.
+			let rendering = if std::io::stderr().is_terminal() {
+				Rendering::Styled
+			} else {
+				Rendering::Plain
+			};
+			eprintln!("{}", format_error_chain(&e, None, rendering));
 		}
 	}
 

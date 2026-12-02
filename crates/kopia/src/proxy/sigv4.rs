@@ -106,6 +106,20 @@ pub fn canonical_uri(path: &str) -> String {
 	out
 }
 
+/// One URI component, as SigV4 encodes it: unreserved characters pass
+/// through and everything else, `/` and `%` included, is `%XX`.
+pub fn uri_encode(component: &str) -> String {
+	let mut out = String::with_capacity(component.len());
+	for &b in component.as_bytes() {
+		if is_unreserved(b) {
+			out.push(b as char);
+		} else {
+			push_pct(&mut out, b);
+		}
+	}
+	out
+}
+
 /// Canonical query string: each key and value percent-encoded, pairs sorted by
 /// encoded key. kopia forwards already-encoded parameters, so an existing `%`
 /// triplet is passed through rather than re-encoded.

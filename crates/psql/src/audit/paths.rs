@@ -2,11 +2,27 @@
 //!
 //! spec: AUD-STO, AUD-RET
 
-use std::path::{Path, PathBuf};
+use std::{
+	io,
+	path::{Path, PathBuf},
+};
 
 use jiff::civil::Date;
-use miette::{IntoDiagnostic, Result, WrapErr as _, miette};
+use snafu::{ResultExt as _, Snafu};
 use uuid::Uuid;
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("listing the audit directory {}", dir.display()))]
+	ListDirectory { dir: PathBuf, source: io::Error },
+	#[snafu(display("creating audit directory {}", dir.display()))]
+	CreateDirectory { dir: PathBuf, source: io::Error },
+	#[snafu(display("could not determine {what} directory"))]
+	NoDefaultDirectory { what: &'static str },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Extension of a plain segment: the framing, not a format a JSON-lines reader
 /// would cope with.
@@ -73,12 +89,12 @@ pub fn list_set_aside(dir: &Path) -> Result<Vec<(PathBuf, Date)>> {
 
 	let entries = match std::fs::read_dir(dir) {
 		Ok(entries) => entries,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(found),
-		Err(err) => return Err(err).into_diagnostic(),
+		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(found),
+		Err(err) => return Err(err).context(ListDirectorySnafu { dir }),
 	};
 
 	for entry in entries {
-		let entry = entry.into_diagnostic()?;
+		let entry = entry.context(ListDirectorySnafu { dir })?;
 		let name = entry.file_name();
 		let Some(name) = name.to_str() else { continue };
 		let Some(rest) = name.strip_suffix(IMPORTED_SUFFIX) else {
@@ -135,12 +151,12 @@ pub fn list_locks(dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
 
 	let entries = match std::fs::read_dir(dir) {
 		Ok(entries) => entries,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(found),
-		Err(err) => return Err(err).into_diagnostic(),
+		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(found),
+		Err(err) => return Err(err).context(ListDirectorySnafu { dir }),
 	};
 
 	for entry in entries {
-		let entry = entry.into_diagnostic()?;
+		let entry = entry.context(ListDirectorySnafu { dir })?;
 		let name = entry.file_name();
 		let Some(name) = name.to_str() else { continue };
 		let Some(segment) = name.strip_suffix(LOCK_EXT) else {
@@ -212,12 +228,12 @@ pub fn list(dir: &Path) -> Result<Vec<(PathBuf, AuditFile)>> {
 
 	let entries = match std::fs::read_dir(dir) {
 		Ok(entries) => entries,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(found),
-		Err(err) => return Err(err).into_diagnostic(),
+		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(found),
+		Err(err) => return Err(err).context(ListDirectorySnafu { dir }),
 	};
 
 	for entry in entries {
-		let entry = entry.into_diagnostic()?;
+		let entry = entry.context(ListDirectorySnafu { dir })?;
 		let name = entry.file_name();
 		let Some(name) = name.to_str() else { continue };
 		if let Some(kind) = classify(name) {
@@ -244,12 +260,12 @@ pub fn list_legacy(dir: &Path) -> Result<Vec<PathBuf>> {
 
 	let entries = match std::fs::read_dir(dir) {
 		Ok(entries) => entries,
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(found),
-		Err(err) => return Err(err).into_diagnostic(),
+		Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(found),
+		Err(err) => return Err(err).context(ListDirectorySnafu { dir }),
 	};
 
 	for entry in entries {
-		let entry = entry.into_diagnostic()?;
+		let entry = entry.context(ListDirectorySnafu { dir })?;
 		let name = entry.file_name();
 		if name.to_str().is_some_and(is_legacy) {
 			found.push(entry.path());
@@ -292,10 +308,7 @@ pub fn create_dir(dir: &Path) -> Result<()> {
 			builder.mode(0o700);
 		}
 
-		builder
-			.create(dir)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("creating audit directory {}", dir.display()))?;
+		builder.create(dir).context(CreateDirectorySnafu { dir })?;
 	}
 
 	make_private(dir);
@@ -402,7 +415,7 @@ fn platform_default_dir() -> Result<PathBuf> {
 				.join("state")
 				.join("bestool-psql"))
 		} else {
-			Err(miette!("could not determine home directory"))
+			NoDefaultDirectorySnafu { what: "home" }.fail()
 		}
 	}
 
@@ -420,7 +433,7 @@ fn platform_default_dir() -> Result<PathBuf> {
 					.join("Application Support")
 					.join("bestool-psql"))
 			} else {
-				Err(miette!("could not determine home directory"))
+				NoDefaultDirectorySnafu { what: "home" }.fail()
 			}
 		}
 		#[cfg(target_os = "windows")]
@@ -428,7 +441,10 @@ fn platform_default_dir() -> Result<PathBuf> {
 			if let Some(localappdata) = std::env::var_os("LOCALAPPDATA") {
 				Ok(PathBuf::from(localappdata).join("bestool-psql"))
 			} else {
-				Err(miette!("could not determine LOCALAPPDATA directory"))
+				NoDefaultDirectorySnafu {
+					what: "LOCALAPPDATA",
+				}
+				.fail()
 			}
 		}
 	}

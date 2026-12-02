@@ -3,10 +3,9 @@ use std::collections::HashMap;
 use bestool_canopy::schema::{CheckResult, CheckSeverity, HealthCheck, HealthCheckInstance};
 use serde_json::{Map, Value, json};
 
-use crate::{
-	stat::Stat,
-	subject::{ApplicationKind, ApplicationRef, Subject},
-};
+use crate::stat::Stat;
+#[cfg(feature = "daemon")]
+use crate::subject::{ApplicationKind, ApplicationRef, Subject};
 
 /// Outcome of a single healthcheck.
 ///
@@ -674,6 +673,7 @@ impl Check {
 /// application `foo` are different checks and must not be collated.
 ///
 /// spec: SUBJ
+#[cfg(feature = "daemon")]
 #[derive(Debug, Clone)]
 pub struct CheckOutcome {
 	pub subject: Subject,
@@ -682,6 +682,7 @@ pub struct CheckOutcome {
 	pub on_wire: bool,
 }
 
+#[cfg(feature = "daemon")]
 impl CheckOutcome {
 	/// `subject:name`, how this check is named and selected.
 	pub fn qualified_name(&self) -> String {

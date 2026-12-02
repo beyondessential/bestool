@@ -1,6 +1,9 @@
 //! Clients for the daemon's control HTTP API.
 
+use snafu::{ResultExt as _, whatever};
 use tracing::info;
+
+use bes_errors::Result;
 
 pub use control::{reload, restart};
 pub use logs::{LogsArgs, show_logs};
@@ -62,7 +65,7 @@ pub fn default_server_addrs() -> Vec<std::net::SocketAddr> {
 /// Returns a tuple of (client, base_url) on success, or an error if no daemon could be reached.
 pub async fn try_connect_daemon(
 	addrs: &[std::net::SocketAddr],
-) -> miette::Result<(reqwest::Client, String)> {
+) -> Result<(reqwest::Client, String)> {
 	let client = crate::alertd::http_client();
 	let mut last_error = None;
 
@@ -87,16 +90,14 @@ pub async fn try_connect_daemon(
 	}
 
 	if let Some(err) = last_error {
-		Err(miette::miette!(
-			"failed to connect to daemon at any of {} address(es): {}",
-			addrs.len(),
-			err
-		))
+		Err(err).with_whatever_context(|_| {
+			format!(
+				"failed to connect to daemon at any of {} address(es)",
+				addrs.len()
+			)
+		})
 	} else {
-		Err(miette::miette!(
-			"no daemon found at any of {} address(es)",
-			addrs.len()
-		))
+		whatever!("no daemon found at any of {} address(es)", addrs.len())
 	}
 }
 

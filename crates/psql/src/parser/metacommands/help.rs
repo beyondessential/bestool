@@ -22,25 +22,25 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_help_question_mark() {
-		let result = parse_metacommand(r"\?").unwrap();
+		let result = parse_metacommand(r"\?");
 		assert_eq!(result, Some(Metacommand::Help));
 	}
 
 	#[test]
 	fn test_parse_metacommand_help_word() {
-		let result = parse_metacommand(r"\help").unwrap();
+		let result = parse_metacommand(r"\help");
 		assert_eq!(result, Some(Metacommand::Help));
 	}
 
 	#[test]
 	fn test_parse_metacommand_help_with_whitespace() {
-		let result = parse_metacommand(r"  \?  ").unwrap();
+		let result = parse_metacommand(r"  \?  ");
 		assert_eq!(result, Some(Metacommand::Help));
 	}
 
 	#[test]
 	fn test_parse_metacommand_help_word_with_whitespace() {
-		let result = parse_metacommand(r"  \help  ").unwrap();
+		let result = parse_metacommand(r"  \help  ");
 		assert_eq!(result, Some(Metacommand::Help));
 	}
 }

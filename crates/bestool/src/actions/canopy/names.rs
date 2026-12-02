@@ -9,9 +9,10 @@
 
 use std::net::SocketAddr;
 
-use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
+use bes_errors::Result;
 use reqwest::Method;
 use serde_json::Value;
+use snafu::{ResultExt as _, whatever};
 
 use crate::alertd::{certificates::TASK_NAME, commands};
 
@@ -44,32 +45,34 @@ async fn call(
 	} else {
 		addrs.to_vec()
 	};
-	let (client, base) = commands::try_connect_daemon(&addrs).await.wrap_err(
-		"no alertd daemon is running here; certificates are collected by the daemon, so start it first",
-	)?;
+	let (client, base) = commands::try_connect_daemon(&addrs)
+		.await
+		.whatever_context(
+			"no alertd daemon is running here; certificates are collected by the daemon, so start it first",
+		)?;
 
 	let response = client
 		.request(method, format!("{base}/tasks/{TASK_NAME}/{endpoint}"))
 		.query(query)
 		.send()
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("asking the daemon for {endpoint}"))?;
+		.with_whatever_context(|_| format!("asking the daemon for {endpoint}"))?;
 
 	let status = response.status();
-	let body = response.text().await.into_diagnostic()?;
+	let body = response
+		.text()
+		.await
+		.whatever_context("reading the daemon's answer")?;
 	if status == reqwest::StatusCode::FORBIDDEN {
-		return Err(miette!(
+		whatever!(
 			"the daemon refused: {} (this command changes what canopy publishes, so run it as root)",
 			body.trim()
-		));
+		);
 	}
 	if !status.is_success() {
-		return Err(miette!("the daemon refused: {}", body.trim()));
+		whatever!("the daemon refused: {}", body.trim());
 	}
-	serde_json::from_str(&body)
-		.into_diagnostic()
-		.wrap_err("parsing the daemon's answer")
+	serde_json::from_str(&body).whatever_context("parsing the daemon's answer")
 }
 
 /// Print a value under a heading, or say there is nothing to print.

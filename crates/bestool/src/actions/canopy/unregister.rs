@@ -1,11 +1,12 @@
 use std::path::{Path, PathBuf};
 
+use bes_errors::Result;
 use bestool_canopy::registration;
 use bestool_tamanu::server_info::{
 	standard_device_key_path, standard_machine_id_path, standard_tags_path,
 };
 use clap::Parser;
-use miette::{IntoDiagnostic as _, Result, WrapErr as _};
+use snafu::ResultExt as _;
 
 use crate::actions::Context;
 
@@ -52,7 +53,7 @@ pub async fn run(args: UnregisterArgs, _ctx: Context) -> Result<()> {
 	// The encrypted registration: the source of truth.
 	if registration::delete_in(&dir)
 		.await
-		.wrap_err("removing canopy registration")?
+		.whatever_context("removing canopy registration")?
 	{
 		removed.push(format!("canopy registration ({})", dir.display()));
 	}
@@ -88,10 +89,14 @@ fn confirm(dir: &Path, tags_path: &Path) -> Result<bool> {
 	println!("  {} (legacy cached tags)", standard_tags_path().display());
 	println!("  deviceKey/metaServerId rows in the Tamanu database (if reachable)");
 	print!("Proceed? [y/N] ");
-	std::io::stdout().flush().into_diagnostic()?;
+	std::io::stdout()
+		.flush()
+		.whatever_context("flushing the confirmation prompt")?;
 
 	let mut line = String::new();
-	std::io::stdin().read_line(&mut line).into_diagnostic()?;
+	std::io::stdin()
+		.read_line(&mut line)
+		.whatever_context("reading the confirmation answer")?;
 	Ok(matches!(
 		line.trim().to_ascii_lowercase().as_str(),
 		"y" | "yes"

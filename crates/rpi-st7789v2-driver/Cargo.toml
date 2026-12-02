@@ -1,8 +1,8 @@
 [package]
 name = "rpi-st7789v2-driver"
-version = "0.3.15"
+version = "0.4.0"
 edition = "2021"
-rust-version = "1.76.0"
+rust-version = "1.81.0"
 resolver = "2"
 
 authors = ["Félix Saparelli <felix@passcod.name>", "BES Developers <contact@bes.au>"]
@@ -20,12 +20,8 @@ workspace = true
 bitvec = "1.0.1"
 embedded-graphics = "0.8.1"
 itertools = { workspace = true }
-miette = { workspace = true, optional = true }
-thiserror = { workspace = true }
+snafu = { workspace = true }
 tracing = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rppal = "0.22.1"
-
-[features]
-miette = ["dep:miette"]

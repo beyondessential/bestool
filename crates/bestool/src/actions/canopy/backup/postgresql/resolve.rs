@@ -8,7 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
-use miette::{Context as _, IntoDiagnostic as _, Result, bail};
+use bes_errors::Result;
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 
 use crate::actions::canopy::backup::method::PostgresqlConfig;
 
@@ -58,7 +59,10 @@ fn resolve_in(config: &PostgresqlConfig, base: &Path) -> Result<ResolvedCluster>
 	// An explicit data dir wins; derive version/cluster from it (or the config).
 	if let Some(data_dir) = &config.data_dir {
 		if !is_data_dir(data_dir) {
-			bail!("{} is not a postgres data dir (no PG_VERSION)", data_dir.display());
+			whatever!(
+				"{} is not a postgres data dir (no PG_VERSION)",
+				data_dir.display()
+			);
 		}
 		let version = config
 			.version
@@ -76,7 +80,7 @@ fn resolve_in(config: &PostgresqlConfig, base: &Path) -> Result<ResolvedCluster>
 	if let Some(version) = &config.version {
 		let data_dir = base.join(version).join(cluster_subdir(config));
 		if !is_data_dir(&data_dir) {
-			bail!(
+			whatever!(
 				"cluster '{}' version {} not found at {}",
 				config.cluster,
 				version,
@@ -92,21 +96,18 @@ fn resolve_in(config: &PostgresqlConfig, base: &Path) -> Result<ResolvedCluster>
 
 	// Otherwise scan <base>/<version>/<cluster> for the one matching cluster.
 	let mut matches: Vec<(String, PathBuf)> = Vec::new();
-	let entries = std::fs::read_dir(base)
-		.map_err(|e| miette::miette!("reading {}: {e}", base.display()))?;
+	let entries =
+		std::fs::read_dir(base).with_whatever_context(|_| format!("reading {}", base.display()))?;
 	for entry in entries.flatten() {
 		let version_dir = entry.path();
 		let candidate = version_dir.join(cluster_subdir(config));
 		if is_data_dir(&candidate) {
-			matches.push((
-				dir_name(Some(&version_dir)).unwrap_or_default(),
-				candidate,
-			));
+			matches.push((dir_name(Some(&version_dir)).unwrap_or_default(), candidate));
 		}
 	}
 	matches.sort();
 	match matches.len() {
-		0 => bail!(
+		0 => whatever!(
 			"no cluster '{}' found under {}; set `version` or `data_dir`",
 			config.cluster,
 			base.display()
@@ -119,7 +120,7 @@ fn resolve_in(config: &PostgresqlConfig, base: &Path) -> Result<ResolvedCluster>
 				data_dir,
 			})
 		}
-		_ => bail!(
+		_ => whatever!(
 			"cluster '{}' is ambiguous across versions {:?}; set `version`",
 			config.cluster,
 			matches.iter().map(|(v, _)| v).collect::<Vec<_>>()
@@ -174,7 +175,7 @@ pub fn locate_pgdata(staging: &Path) -> Result<PathBuf> {
 			}
 		}
 	}
-	bail!(
+	whatever!(
 		"no postgres data dir (PG_VERSION) found in restored tree {}",
 		staging.display()
 	)
@@ -230,8 +231,8 @@ fn plan_restore_in(staging: &Path, config: &PostgresqlConfig, base: &Path) -> Re
 		None
 	};
 	if let Some(install_root) = install_root {
-		let dest = target.data_dir.parent().ok_or_else(|| {
-			miette::miette!(
+		let dest = target.data_dir.parent().with_whatever_context(|| {
+			format!(
 				"target data dir {} has no parent install directory to restore into",
 				target.data_dir.display()
 			)
@@ -257,7 +258,11 @@ fn plan_restore_in(staging: &Path, config: &PostgresqlConfig, base: &Path) -> Re
 /// Resolve the restore target pinned to `major` (the snapshot's own version). An
 /// explicit `data_dir` override still wins; otherwise the path is
 /// `<base>/<major>/<cluster-subdir>`.
-fn resolve_target_for_version(config: &PostgresqlConfig, major: &str, base: &Path) -> ResolvedCluster {
+fn resolve_target_for_version(
+	config: &PostgresqlConfig,
+	major: &str,
+	base: &Path,
+) -> ResolvedCluster {
 	if let Some(data_dir) = &config.data_dir {
 		return ResolvedCluster {
 			version: major.to_owned(),
@@ -275,8 +280,7 @@ fn resolve_target_for_version(config: &PostgresqlConfig, major: &str, base: &Pat
 /// The cluster's major version from its `PG_VERSION` file (e.g. `18`, or `9.6`).
 fn read_pg_version(data_dir: &Path) -> Result<String> {
 	let raw = std::fs::read_to_string(data_dir.join("PG_VERSION"))
-		.into_diagnostic()
-		.wrap_err_with(|| format!("reading PG_VERSION in {}", data_dir.display()))?;
+		.with_whatever_context(|_| format!("reading PG_VERSION in {}", data_dir.display()))?;
 	Ok(raw.trim().to_owned())
 }
 
@@ -350,7 +354,7 @@ fn ensure_version_present(wanted: &str, installed: &[String]) -> Result<()> {
 	} else {
 		format!("found {}", installed.join(", "))
 	};
-	bail!(
+	whatever!(
 		"PostgreSQL {wanted} server binaries are not installed ({found}); a data-only \
 		 backup restores only under its own major version. Install PostgreSQL {wanted} and retry."
 	)
@@ -600,7 +604,10 @@ mod tests {
 		// the installs it's about to replace; it isn't an installed version.
 		std::fs::create_dir_all(tmp.path().join(".bestool-restore.2152").join("bin")).unwrap();
 		std::fs::create_dir_all(tmp.path().join("18.old").join("bin")).unwrap();
-		assert_eq!(versions_under(tmp.path()), vec!["16".to_owned(), "18".to_owned()]);
+		assert_eq!(
+			versions_under(tmp.path()),
+			vec!["16".to_owned(), "18".to_owned()]
+		);
 	}
 
 	#[test]

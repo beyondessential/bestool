@@ -26,6 +26,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use bes_errors::one_line;
 use futures::{StreamExt, stream};
 use jiff::Timestamp;
 use serde_json::Value;
@@ -36,7 +37,7 @@ use x509_parser::prelude::*;
 use super::{
 	Certificate, CertificateSource, HttpRuntime, TrafficCounters, TrafficSource, Unavailable,
 };
-use crate::{checks::fmt_chain, local_http, sweep_cache::SweepCache};
+use crate::{local_http, sweep_cache::SweepCache};
 
 const METRICS_URL: &str = "http://localhost:2019/metrics";
 const CONFIG_URL: &str = "http://localhost:2019/config/apps/http";
@@ -99,7 +100,7 @@ impl CaddyRuntime {
 			Err(err) => {
 				return Err(Unavailable::new(format!(
 					"caddy reported no requests at all, and its config at {CONFIG_URL} could not be read ({}) — whether it counts requests could not be established",
-					fmt_chain(&err)
+					one_line(&err)
 				)));
 			}
 		};
@@ -108,7 +109,7 @@ impl CaddyRuntime {
 			Ok(config) => Ok(metrics_enabled_in(&config)),
 			Err(err) => Err(Unavailable::new(format!(
 				"caddy reported no requests at all, and its config at {CONFIG_URL} did not parse ({}) — whether it counts requests could not be established",
-				fmt_chain(&err)
+				one_line(&err)
 			))),
 		}
 	}
@@ -126,7 +127,7 @@ impl HttpRuntime for CaddyRuntime {
 			Ok(resp) if resp.status().is_success() => resp.text().await.map_err(|err| {
 				Unavailable::new(format!(
 					"caddy /metrics body read failed: {}",
-					fmt_chain(&err)
+					one_line(&err)
 				))
 			})?,
 			Ok(resp) => {
@@ -138,7 +139,7 @@ impl HttpRuntime for CaddyRuntime {
 			Err(err) => {
 				return Err(Unavailable::new(format!(
 					"could not reach caddy admin at {METRICS_URL}: {}",
-					fmt_chain(&err)
+					one_line(&err)
 				)));
 			}
 		};

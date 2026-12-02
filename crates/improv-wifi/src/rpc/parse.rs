@@ -1,26 +1,27 @@
-use thiserror::Error;
+use snafu::{Snafu, ensure};
 use winnow::{ModalResult, Parser, binary::u8 as parse_u8, error::ContextError, token::take};
 
 use super::{Command, checksum};
 
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Debug, Snafu, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ParseError {
-	#[error("incomplete RPC packet: need {needed} more bytes")]
+	#[snafu(display("incomplete RPC packet: need {needed} more bytes"))]
 	Incomplete { needed: usize },
 
-	#[error("malformed RPC packet")]
+	#[snafu(display("malformed RPC packet"))]
 	Malformed,
 
-	#[error("RPC packet checksum mismatch")]
+	#[snafu(display("RPC packet checksum mismatch"))]
 	BadChecksum,
 
-	#[error("unknown RPC command id: {0:#04x}")]
-	UnknownCommand(u8),
+	#[snafu(display("unknown RPC command id: {id:#04x}"))]
+	UnknownCommand { id: u8 },
 
-	#[error("RPC payload contains invalid UTF-8")]
+	#[snafu(display("RPC payload contains invalid UTF-8"))]
 	BadUtf8,
 
-	#[error("Send Wi-Fi Settings payload is malformed")]
+	#[snafu(display("Send Wi-Fi Settings payload is malformed"))]
 	BadWifiSettings,
 }
 
@@ -37,28 +38,28 @@ pub struct Parsed {
 /// Returns `Ok(Parsed)` on success, [`ParseError::Incomplete`] when the buffer doesn't yet hold a
 /// full packet, and any other [`ParseError`] for unrecoverable problems with this packet.
 pub fn parse_packet(input: &[u8]) -> Result<Parsed, ParseError> {
-	if input.len() < 2 {
-		return Err(ParseError::Incomplete {
+	ensure!(
+		input.len() >= 2,
+		IncompleteSnafu {
 			needed: 2 - input.len(),
-		});
-	}
+		}
+	);
 
 	let command_id = input[0];
 	let data_length = input[1] as usize;
 	let total_len = 2 + data_length + 1;
 
-	if input.len() < total_len {
-		return Err(ParseError::Incomplete {
+	ensure!(
+		input.len() >= total_len,
+		IncompleteSnafu {
 			needed: total_len - input.len(),
-		});
-	}
+		}
+	);
 
 	let header_and_data = &input[..2 + data_length];
 	let provided_checksum = input[2 + data_length];
 	let expected_checksum = checksum(header_and_data);
-	if provided_checksum != expected_checksum {
-		return Err(ParseError::BadChecksum);
-	}
+	ensure!(provided_checksum == expected_checksum, BadChecksumSnafu);
 
 	let data = &input[2..2 + data_length];
 	let command = decode_command(command_id, data)?;
@@ -76,16 +77,13 @@ fn decode_command(id: u8, data: &[u8]) -> Result<Command, ParseError> {
 		0x04 => expect_empty(data).map(|_| Command::Scan),
 		0x05 => decode_hostname_or_get(data, || Command::GetHostname, Command::SetHostname),
 		0x06 => decode_hostname_or_get(data, || Command::GetDeviceName, Command::SetDeviceName),
-		other => Err(ParseError::UnknownCommand(other)),
+		other => UnknownCommandSnafu { id: other }.fail(),
 	}
 }
 
 fn expect_empty(data: &[u8]) -> Result<(), ParseError> {
-	if data.is_empty() {
-		Ok(())
-	} else {
-		Err(ParseError::Malformed)
-	}
+	ensure!(data.is_empty(), MalformedSnafu);
+	Ok(())
 }
 
 fn decode_hostname_or_get(
@@ -106,9 +104,7 @@ fn decode_wifi_settings(data: &[u8]) -> Result<Command, ParseError> {
 	let (ssid_bytes, pwd_bytes) = parse_wifi_payload
 		.parse_next(&mut input)
 		.map_err(|_| ParseError::BadWifiSettings)?;
-	if !input.is_empty() {
-		return Err(ParseError::BadWifiSettings);
-	}
+	ensure!(input.is_empty(), BadWifiSettingsSnafu);
 	let ssid = std::str::from_utf8(ssid_bytes)
 		.map_err(|_| ParseError::BadUtf8)?
 		.to_owned();
@@ -271,7 +267,10 @@ mod tests {
 	#[test]
 	fn unknown_command_id() {
 		let pkt = build(0x99, &[]);
-		assert_eq!(parse_packet(&pkt), Err(ParseError::UnknownCommand(0x99)));
+		assert_eq!(
+			parse_packet(&pkt),
+			Err(ParseError::UnknownCommand { id: 0x99 })
+		);
 	}
 
 	#[test]
@@ -284,6 +283,18 @@ mod tests {
 	fn invalid_utf8_in_hostname() {
 		let pkt = build(0x05, &[0xff, 0xfe, 0xfd]);
 		assert_eq!(parse_packet(&pkt), Err(ParseError::BadUtf8));
+	}
+
+	#[test]
+	fn error_messages() {
+		assert_eq!(
+			ParseError::Incomplete { needed: 3 }.to_string(),
+			"incomplete RPC packet: need 3 more bytes"
+		);
+		assert_eq!(
+			ParseError::UnknownCommand { id: 0x9 }.to_string(),
+			"unknown RPC command id: 0x09"
+		);
 	}
 
 	#[test]

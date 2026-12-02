@@ -16,19 +16,19 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_quit() {
-		let result = parse_metacommand(r"\q").unwrap();
+		let result = parse_metacommand(r"\q");
 		assert_eq!(result, Some(Metacommand::Quit));
 	}
 
 	#[test]
 	fn test_parse_metacommand_quit_with_whitespace() {
-		let result = parse_metacommand(r"  \q  ").unwrap();
+		let result = parse_metacommand(r"  \q  ");
 		assert_eq!(result, Some(Metacommand::Quit));
 	}
 
 	#[test]
 	fn test_parse_metacommand_quit_with_text_after() {
-		let result = parse_metacommand(r"\q quit now").unwrap();
+		let result = parse_metacommand(r"\q quit now");
 		assert_eq!(result, None);
 	}
 }

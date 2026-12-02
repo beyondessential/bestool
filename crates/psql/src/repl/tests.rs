@@ -14,9 +14,9 @@ fn test_snippet_save_excluded_from_preceding_command() {
 	let audit_path = temp_dir.path().join("audit");
 
 	let repl_state = Arc::new(Mutex::new(ReplState::new()));
-	let mut audit = Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
-	audit.add_entry("SELECT 1;".into()).unwrap();
-	audit.add_entry("SELECT 2;".into()).unwrap();
+	let mut audit = Audit::open(&audit_path, Arc::clone(&repl_state));
+	audit.add_entry("SELECT 1;".into());
+	audit.add_entry("SELECT 2;".into());
 
 	let last_idx = audit.len() - 1;
 	let last_entry = audit
@@ -52,8 +52,8 @@ fn test_edit_invocation_excluded_from_history() {
 	let temp_dir = TempDir::new().unwrap();
 	let audit_path = temp_dir.path().join("audit");
 	let repl_state = Arc::new(Mutex::new(ReplState::new()));
-	let mut audit = Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
-	audit.add_entry("SELECT 42;".into()).unwrap();
+	let mut audit = Audit::open(&audit_path, Arc::clone(&repl_state));
+	audit.add_entry("SELECT 42;".into());
 
 	let last_idx = audit.len() - 1;
 	let initial = audit
@@ -749,7 +749,7 @@ async fn test_describe_table_with_database() {
 	repl_state.output_file = Some(Arc::new(tokio::sync::Mutex::new(file)));
 
 	let repl_state = Arc::new(Mutex::new(repl_state));
-	let audit = Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = Audit::open(&audit_path, Arc::clone(&repl_state));
 	let completer = SqlCompleter::new(Theme::Dark);
 	let mut rl: Editor<SqlCompleter, Audit> = Editor::with_history(
 		rustyline::Config::builder()
@@ -867,7 +867,7 @@ async fn test_describe_view_with_database() {
 	repl_state.output_file = Some(Arc::new(tokio::sync::Mutex::new(file)));
 
 	let repl_state = Arc::new(Mutex::new(repl_state));
-	let audit = Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = Audit::open(&audit_path, Arc::clone(&repl_state));
 	let completer = SqlCompleter::new(Theme::Dark);
 	let mut rl: Editor<SqlCompleter, Audit> = Editor::with_history(
 		rustyline::Config::builder()
@@ -988,7 +988,7 @@ async fn test_describe_index_with_database() {
 	repl_state.output_file = Some(Arc::new(tokio::sync::Mutex::new(file)));
 
 	let repl_state = Arc::new(Mutex::new(repl_state));
-	let audit = Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = Audit::open(&audit_path, Arc::clone(&repl_state));
 	let completer = SqlCompleter::new(Theme::Dark);
 	let mut rl: Editor<SqlCompleter, Audit> = Editor::with_history(
 		rustyline::Config::builder()
@@ -1112,7 +1112,7 @@ async fn test_describe_sequence_with_database() {
 	repl_state.output_file = Some(Arc::new(tokio::sync::Mutex::new(file)));
 
 	let repl_state = Arc::new(Mutex::new(repl_state));
-	let audit = Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = Audit::open(&audit_path, Arc::clone(&repl_state));
 	let completer = SqlCompleter::new(Theme::Dark);
 	let mut rl: Editor<SqlCompleter, Audit> = Editor::with_history(
 		rustyline::Config::builder()
@@ -1231,7 +1231,7 @@ async fn test_describe_function_with_database() {
 	repl_state.output_file = Some(Arc::new(tokio::sync::Mutex::new(file)));
 
 	let repl_state = Arc::new(Mutex::new(repl_state));
-	let audit = Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = Audit::open(&audit_path, Arc::clone(&repl_state));
 	let completer = SqlCompleter::new(Theme::Dark);
 	let mut rl: Editor<SqlCompleter, Audit> = Editor::with_history(
 		rustyline::Config::builder()
@@ -1395,7 +1395,7 @@ async fn test_multiple_statements() {
 	repl_state.output_file = Some(Arc::new(tokio::sync::Mutex::new(file)));
 
 	let repl_state = Arc::new(Mutex::new(repl_state));
-	let audit = Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = Audit::open(&audit_path, Arc::clone(&repl_state));
 	let completer = SqlCompleter::new(Theme::Dark);
 	let mut rl: Editor<SqlCompleter, Audit> = Editor::with_history(
 		rustyline::Config::builder()
@@ -1516,7 +1516,7 @@ async fn test_exit_blocked_with_active_transaction() {
 	// Create a dummy audit and readline editor
 	let temp_dir = tempfile::TempDir::new().unwrap();
 	let audit_path = temp_dir.path().join("audit");
-	let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 	let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 		rustyline::Editor::with_history(
 			rustyline::Config::builder()
@@ -1608,7 +1608,7 @@ async fn test_exit_allowed_after_commit() {
 	// Create a dummy audit and readline editor
 	let temp_dir = tempfile::TempDir::new().unwrap();
 	let audit_path = temp_dir.path().join("audit");
-	let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 	let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 		rustyline::Editor::with_history(
 			rustyline::Config::builder()
@@ -1681,7 +1681,7 @@ async fn test_exit_allowed_in_readonly_mode() {
 	// Create a dummy audit and readline editor
 	let temp_dir = tempfile::TempDir::new().unwrap();
 	let audit_path = temp_dir.path().join("audit");
-	let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 	let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 		rustyline::Editor::with_history(
 			rustyline::Config::builder()
@@ -1992,7 +1992,7 @@ async fn test_include_runs_metacommands_before_query() {
 	repl_state.output_file = Some(Arc::new(tokio::sync::Mutex::new(file)));
 	let repl_state = Arc::new(Mutex::new(repl_state));
 
-	let audit = Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+	let audit = Audit::open(&audit_path, Arc::clone(&repl_state));
 	let completer = SqlCompleter::new(Theme::Dark);
 	let mut rl: Editor<SqlCompleter, Audit> = Editor::with_history(
 		rustyline::Config::builder()

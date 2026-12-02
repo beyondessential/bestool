@@ -13,6 +13,7 @@
 //!
 //! spec: CHK-REG
 
+use bes_errors::one_line;
 use bestool_canopy::registration::{self, Registration};
 use tracing::{debug, info, warn};
 
@@ -27,7 +28,7 @@ pub async fn run(_ctx: MachineCx) -> Check {
 		Err(err) => Check::broken(
 			CHECK_NAME,
 			"could not read the Canopy registration",
-			err.to_string(),
+			one_line(&err).to_string(),
 		),
 	}
 }
@@ -48,7 +49,7 @@ pub async fn heal(ctx: MachineCx) -> HealOutcome {
 		// is `bestool canopy register`'s job, not the healer's.
 		Ok(None) => return HealOutcome::Deferred,
 		Err(err) => {
-			warn!(%err, "canopy_registration heal: could not read the registration");
+			warn!(err = %one_line(&err), "canopy_registration heal: could not read the registration");
 			return HealOutcome::Failed;
 		}
 	};
@@ -74,7 +75,7 @@ pub async fn heal(ctx: MachineCx) -> HealOutcome {
 					HealOutcome::Healed
 				}
 				Err(err) => {
-					warn!(%err, "canopy_registration heal: could not store the recovered identity");
+					warn!(err = %one_line(&err), "canopy_registration heal: could not store the recovered identity");
 					HealOutcome::Failed
 				}
 			}
@@ -87,7 +88,7 @@ pub async fn heal(ctx: MachineCx) -> HealOutcome {
 				debug!(status = %http.status, "canopy_registration heal: /servers/self gave no identity");
 				HealOutcome::Deferred
 			} else {
-				warn!(%err, "canopy_registration heal: /servers/self request failed");
+				warn!(err = %one_line(&err), "canopy_registration heal: /servers/self request failed");
 				HealOutcome::Failed
 			}
 		}

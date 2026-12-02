@@ -5,15 +5,21 @@
 //!
 //! spec: AUD, AUD-STO
 
-use std::{collections::VecDeque, fs::File, io::Write as _, path::PathBuf};
+use std::{
+	collections::VecDeque,
+	fs::File,
+	io::{self, Write as _},
+	path::PathBuf,
+};
 
+use bes_errors::one_line;
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
-use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
+use snafu::{OptionExt as _, ResultExt as _, Snafu};
 use tracing::{debug, trace, warn};
 use uuid::Uuid;
 
 use super::{
-	lock::Lock,
+	lock::{self, Lock},
 	paths,
 	record::{
 		ContextRecord, FORMAT_VERSION, GapRecord, QueryRecord, QuerySource, Record, RecordKind,
@@ -21,6 +27,25 @@ use super::{
 	},
 	tailscale::{self, TailscalePeer},
 };
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("serialising an audit record"))]
+	SerialiseRecord { source: serde_json::Error },
+	#[snafu(display("appending to {}", path.display()))]
+	AppendSegment { path: PathBuf, source: io::Error },
+	#[snafu(display("audit segment {} is held by another writer", path.display()))]
+	SegmentHeld { path: PathBuf },
+	#[snafu(display("opening audit segment {}", path.display()))]
+	OpenSegment { path: PathBuf, source: io::Error },
+	#[snafu(transparent)]
+	Lock { source: lock::Error },
+	#[snafu(transparent)]
+	Paths { source: paths::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// How many unwritten records are held in memory before the oldest are dropped.
 pub const BACKLOG_RECORDS: usize = 1000;
@@ -251,10 +276,13 @@ impl Writer {
 
 		if !self.warned {
 			self.warned = true;
-			eprintln!("warning: the audit log cannot be written: {err}");
+			eprintln!(
+				"warning: the audit log cannot be written: {}",
+				one_line(&err)
+			);
 			eprintln!("warning: statements still run, but are no longer being recorded");
 		}
-		trace!(?err, "audit write failed");
+		trace!(err = %one_line(&err), "audit write failed");
 	}
 
 	/// Drop the oldest held records once either bound is reached, tallying them
@@ -397,14 +425,15 @@ impl Writer {
 			prev: self.prev.clone(),
 			kind: pending.kind.clone(),
 		};
-		let json = record.to_json().into_diagnostic()?;
+		let json = record.to_json().context(SerialiseRecordSnafu)?;
 
 		let segment = self.segment.as_mut().expect("just opened");
 		segment
 			.file
 			.write_all(&frame(&json))
-			.into_diagnostic()
-			.wrap_err_with(|| format!("appending to {}", segment.path.display()))?;
+			.context(AppendSegmentSnafu {
+				path: &segment.path,
+			})?;
 
 		self.prev = hash(&json);
 		Ok(())
@@ -427,8 +456,7 @@ impl Writer {
 		paths::create_dir(&self.dir)?;
 
 		let path = self.dir.join(paths::segment_name(date, self.instance));
-		let lock = Lock::try_segment(&path)?
-			.ok_or_else(|| miette!("audit segment {} is held by another writer", path.display()))?;
+		let lock = Lock::try_segment(&path)?.context(SegmentHeldSnafu { path: &path })?;
 
 		// Created exclusively the first time this session opens the day, and
 		// appended to on reopening. A name this session has not written before
@@ -447,8 +475,7 @@ impl Writer {
 		} else {
 			paths::private().append(true).read(true).open(&path)
 		}
-		.into_diagnostic()
-		.wrap_err_with(|| format!("opening audit segment {}", path.display()))?;
+		.context(OpenSegmentSnafu { path: &path })?;
 
 		if first {
 			self.opened.push(date);

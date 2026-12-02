@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::{io, sync::Arc};
 
 use bestool_postgres::text_cast::TextCaster;
-use miette::Result;
+use snafu::Snafu;
 use tokio::io::AsyncWrite;
 
 use crate::{Config, column_extractor::ColumnRef};
@@ -14,6 +14,38 @@ mod normal;
 mod plain;
 mod sql;
 mod sqlite;
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("writing output"))]
+	WriteOutput { source: io::Error },
+	#[snafu(display("serialising rows as JSON"))]
+	SerialiseJson { source: serde_json::Error },
+	#[snafu(display("writing rows as CSV"))]
+	WriteCsv { source: ::csv::Error },
+	#[snafu(display("{path} already exists"))]
+	FileExists { path: String },
+	#[snafu(display("writing the Excel workbook"))]
+	WriteExcel { source: rust_xlsxwriter::XlsxError },
+	#[snafu(display("saving the Excel workbook to {path}"))]
+	SaveExcel {
+		path: String,
+		source: rust_xlsxwriter::XlsxError,
+	},
+	#[snafu(display("writing rows to the SQLite database {path}"))]
+	WriteSqlite { path: String, source: turso::Error },
+	#[snafu(display("checkpointing the SQLite database {path}"))]
+	CheckpointSqlite {
+		path: String,
+		#[snafu(source(from(turso_core::LimboError, Box::new)))]
+		source: Box<turso_core::LimboError>,
+	},
+	#[snafu(display("removing the write-ahead log of {path}"))]
+	RemoveWal { path: String, source: io::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Context for displaying query results.
 pub struct DisplayContext<'a, W: AsyncWrite + Unpin> {

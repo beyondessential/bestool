@@ -16,19 +16,19 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_expanded() {
-		let result = parse_metacommand(r"\x").unwrap();
+		let result = parse_metacommand(r"\x");
 		assert_eq!(result, Some(Metacommand::Expanded));
 	}
 
 	#[test]
 	fn test_parse_metacommand_expanded_with_whitespace() {
-		let result = parse_metacommand(r"  \x  ").unwrap();
+		let result = parse_metacommand(r"  \x  ");
 		assert_eq!(result, Some(Metacommand::Expanded));
 	}
 
 	#[test]
 	fn test_parse_metacommand_expanded_with_text_after() {
-		let result = parse_metacommand(r"\x on").unwrap();
+		let result = parse_metacommand(r"\x on");
 		assert_eq!(result, None);
 	}
 }

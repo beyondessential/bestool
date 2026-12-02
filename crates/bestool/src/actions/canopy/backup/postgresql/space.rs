@@ -12,7 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
-use miette::{Result, bail};
+use bes_errors::Result;
+use snafu::whatever;
 
 use super::super::method::PostgresqlConfig;
 // Free space, sizes and how to print them are not postgres questions, and the
@@ -93,9 +94,7 @@ struct Candidate {
 /// The staging root under a base directory: `<base>/bestool/backup-source/<type>`,
 /// matching the layout of the default location.
 fn staging_root_under(base: &Path, backup_type: &str) -> PathBuf {
-	base.join("bestool")
-		.join("backup-source")
-		.join(backup_type)
+	base.join("bestool").join("backup-source").join(backup_type)
 }
 
 /// Choose where to stage the base backup.
@@ -115,7 +114,7 @@ pub fn choose_staging_root(
 		if let Some(need) = need {
 			let free = available(&root);
 			if free.is_some_and(|f| f < required_free(need)) {
-				bail!(
+				whatever!(
 					"configured staging directory {} has {} free, but the base backup needs about {} ({} with headroom); free space there or point staging at a larger disk",
 					dir.display(),
 					fmt_bytes(free.unwrap_or(0)),
@@ -148,7 +147,7 @@ pub fn choose_staging_root(
 
 	match pick(&candidates, required_free(need)) {
 		Some(root) => Ok(root),
-		None => bail!("{}", shortfall_message(&candidates, need)),
+		None => whatever!("{}", shortfall_message(&candidates, need)),
 	}
 }
 
@@ -220,7 +219,10 @@ mod tests {
 	#[test]
 	fn required_free_uses_the_larger_of_a_fifth_or_a_gib() {
 		// Small DB: the 1 GiB floor dominates the 20% fraction.
-		assert_eq!(required_free(100 * 1024 * 1024), 100 * 1024 * 1024 + HEADROOM_FLOOR);
+		assert_eq!(
+			required_free(100 * 1024 * 1024),
+			100 * 1024 * 1024 + HEADROOM_FLOOR
+		);
 		// Large DB: 20% exceeds the floor.
 		let ten_gib = 10 * 1024 * 1024 * 1024;
 		assert_eq!(required_free(ten_gib), ten_gib + ten_gib / 5);
@@ -291,6 +293,4 @@ mod tests {
 		let root = choose_staging_root("pg", Some(Path::new("/mnt/backups")), None).unwrap();
 		assert_eq!(root, PathBuf::from("/mnt/backups/bestool/backup-source/pg"));
 	}
-
-
 }

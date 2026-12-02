@@ -29,10 +29,11 @@ use std::{
 
 use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
 use jiff::Timestamp;
-use miette::Result;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, Semaphore, broadcast, mpsc};
 use tokio_stream::wrappers::BroadcastStream;
+
+use bes_errors::Result;
 
 use crate::alertd::{
 	BackgroundTask, TaskContext, TaskEndpoint, TaskEndpointResponse, tasks::TaskEndpointHandler,

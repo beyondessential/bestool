@@ -1,6 +1,7 @@
 use std::time::Duration;
 
-use miette::{IntoDiagnostic, Result};
+use bes_errors::Result;
+use snafu::ResultExt as _;
 use tauri_winrt_notification::{Duration as ToastDuration, Toast};
 
 /// Raise a Windows toast notification telling the current user that they may
@@ -16,7 +17,10 @@ pub fn toast_kick(
 	let who = kicked_tailscale.unwrap_or(kicked_user);
 	let mins = connected_for.as_secs() / 60;
 	let detail = if mins >= 1 {
-		format!("{who} was active for {mins} minute{} — consider letting them know.", plural(mins))
+		format!(
+			"{who} was active for {mins} minute{} — consider letting them know.",
+			plural(mins)
+		)
 	} else {
 		let secs = connected_for.as_secs();
 		format!("{who} was active for {secs} seconds — consider letting them know.")
@@ -27,7 +31,7 @@ pub fn toast_kick(
 		.text1(&detail)
 		.duration(ToastDuration::Long)
 		.show()
-		.into_diagnostic()
+		.whatever_context("showing the toast notification")
 }
 
 fn plural(n: u64) -> &'static str {

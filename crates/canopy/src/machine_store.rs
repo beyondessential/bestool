@@ -13,14 +13,17 @@
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::{
+	io,
+	path::{Path, PathBuf},
+};
 
 use algae_cli::{
 	passphrases::Passphrase,
 	streams::{decrypt_stream, encrypt_stream},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
-use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
+use snafu::{ResultExt as _, Snafu};
 
 /// Environment variable overriding the base directory for the machine-bound
 /// files. Set by tests and honoured for ad-hoc relocation; when set, legacy
@@ -62,6 +65,28 @@ pub const PRIVATE_FILE_MODE: u32 = 0o600;
 /// service MemoryMax. 2^12 keeps the arena at 4MiB.
 pub const WORK_FACTOR: u8 = 12;
 
+/// Why reading or writing a machine-bound file failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("could not read the host machine id: {reason}"))]
+	ReadMachineId { reason: String },
+	#[snafu(display("encrypting"))]
+	Encrypt { source: algae_cli::streams::Error },
+	#[snafu(display("decrypting"))]
+	Decrypt { source: algae_cli::streams::Error },
+	#[snafu(display("creating {}", path.display()))]
+	CreateTemp { path: PathBuf, source: io::Error },
+	#[snafu(display("writing {}", path.display()))]
+	WriteTemp { path: PathBuf, source: io::Error },
+	#[snafu(display("setting permissions on {}", path.display()))]
+	SetPermissions { path: PathBuf, source: io::Error },
+	#[snafu(display("renaming into {}", path.display()))]
+	Rename { path: PathBuf, source: io::Error },
+	#[snafu(display("removing {}", path.display()))]
+	Remove { path: PathBuf, source: io::Error },
+}
+
 /// Default base directory for machine-bound files (honours [`DIR_ENV`]).
 ///
 /// Uses the platform convention for machine-global state: `/etc` on Linux,
@@ -84,9 +109,11 @@ pub fn default_dir() -> PathBuf {
 /// Build the passphrase that unlocks a machine-bound file from the host's
 /// machine id, read via the `machine-uid` crate (machine-id on Linux,
 /// MachineGuid on Windows, IOPlatformUUID on macOS).
-pub fn machine_passphrase() -> Result<Passphrase> {
-	let id =
-		machine_uid::get().map_err(|err| miette!("could not read the host machine id: {err}"))?;
+pub fn machine_passphrase() -> Result<Passphrase, Error> {
+	// The error is not `Send`, so only its text is kept.
+	let id = machine_uid::get().map_err(|err| Error::ReadMachineId {
+		reason: err.to_string(),
+	})?;
 	Ok(Passphrase::with_work_factor(
 		derive_passphrase(&id).into(),
 		WORK_FACTOR,
@@ -103,23 +130,23 @@ pub(crate) fn derive_passphrase(machine_id: &str) -> String {
 // in-memory (no tokio reactor needed), so we drive algae to completion on the
 // current thread with `block_on` inside a synchronous helper — nothing
 // non-`Send` is then held across an `.await` in the async callers.
-pub fn encrypt_bytes(plaintext: &[u8], passphrase: Passphrase) -> Result<Vec<u8>> {
+pub fn encrypt_bytes(plaintext: &[u8], passphrase: Passphrase) -> Result<Vec<u8>, Error> {
 	futures::executor::block_on(async {
 		let mut out = futures::io::Cursor::new(Vec::new());
 		encrypt_stream(plaintext, &mut out, Box::new(passphrase))
 			.await
-			.wrap_err("encrypting")?;
+			.context(EncryptSnafu)?;
 		Ok(out.into_inner())
 	})
 }
 
-pub fn decrypt_bytes(ciphertext: &[u8], passphrase: Passphrase) -> Result<Vec<u8>> {
+pub fn decrypt_bytes(ciphertext: &[u8], passphrase: Passphrase) -> Result<Vec<u8>, Error> {
 	futures::executor::block_on(async {
 		let reader = futures::io::Cursor::new(ciphertext.to_vec());
 		let mut out: Vec<u8> = Vec::new();
 		decrypt_stream(reader, &mut out, Box::new(passphrase))
 			.await
-			.wrap_err("decrypting")?;
+			.context(DecryptSnafu)?;
 		Ok(out)
 	})
 }
@@ -141,7 +168,7 @@ pub fn scrypt_work_factor(ciphertext: &[u8]) -> Option<u8> {
 /// Write `bytes` to `path` through a temporary file and a rename, so a reader
 /// never sees a half-written file and a failed write leaves the previous
 /// contents intact.
-pub async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+pub async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 	write_atomic_with_mode(path, bytes, Sharing::WithDirGroup).await
 }
 
@@ -149,7 +176,7 @@ pub async fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 ///
 /// Written [`PRIVATE_FILE_MODE`] and left with the group it was created under,
 /// rather than the config directory's.
-pub async fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<()> {
+pub async fn write_atomic_private(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 	write_atomic_with_mode(path, bytes, Sharing::OwnerOnly).await
 }
 
@@ -172,7 +199,7 @@ impl Sharing {
 	}
 }
 
-async fn write_atomic_with_mode(path: &Path, bytes: &[u8], sharing: Sharing) -> Result<()> {
+async fn write_atomic_with_mode(path: &Path, bytes: &[u8], sharing: Sharing) -> Result<(), Error> {
 	// A mode is a unix concern; on Windows what a file is readable by is the
 	// directory's ACL inheritance, which this does not set either way.
 	#[cfg(not(unix))]
@@ -193,11 +220,12 @@ async fn write_atomic_with_mode(path: &Path, bytes: &[u8], sharing: Sharing) -> 
 	let mut f = opts
 		.open(&tmp)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", tmp.display()))?;
+		.context(CreateTempSnafu { path: &tmp })?;
 	use tokio::io::AsyncWriteExt as _;
-	f.write_all(bytes).await.into_diagnostic()?;
-	f.sync_all().await.into_diagnostic()?;
+	f.write_all(bytes)
+		.await
+		.context(WriteTempSnafu { path: &tmp })?;
+	f.sync_all().await.context(WriteTempSnafu { path: &tmp })?;
 	drop(f);
 
 	// `mode()` only applies on creation and is filtered by the umask, so set
@@ -206,8 +234,7 @@ async fn write_atomic_with_mode(path: &Path, bytes: &[u8], sharing: Sharing) -> 
 	#[cfg(unix)]
 	tokio::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(sharing.mode()))
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("setting permissions on {}", tmp.display()))?;
+		.context(SetPermissionsSnafu { path: &tmp })?;
 	#[cfg(unix)]
 	if sharing == Sharing::WithDirGroup {
 		inherit_dir_group(&tmp).await;
@@ -215,18 +242,15 @@ async fn write_atomic_with_mode(path: &Path, bytes: &[u8], sharing: Sharing) -> 
 
 	tokio::fs::rename(&tmp, path)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("renaming into {}", path.display()))
+		.context(RenameSnafu { path })
 }
 
 /// Remove `path`, reporting whether it was there to remove.
-pub async fn remove_if_present(path: &Path) -> Result<bool> {
+pub async fn remove_if_present(path: &Path) -> Result<bool, Error> {
 	match tokio::fs::remove_file(path).await {
 		Ok(()) => Ok(true),
-		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-		Err(err) => Err(err)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("removing {}", path.display())),
+		Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+		Err(err) => Err(err).context(RemoveSnafu { path }),
 	}
 }
 
@@ -323,5 +347,32 @@ mod tests {
 		write_atomic(&path, b"contents").await.unwrap();
 		assert_eq!(std::fs::read(&path).unwrap(), b"contents");
 		assert!(!path.with_extension("tmp").exists());
+	}
+
+	#[tokio::test]
+	async fn write_atomic_into_a_missing_directory_names_the_temp_file() {
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("missing").join("thing");
+		let err = write_atomic(&path, b"contents").await.unwrap_err();
+		assert!(
+			matches!(&err, Error::CreateTemp { path: tmp, .. } if *tmp == path.with_extension("tmp")),
+			"{err:?}"
+		);
+	}
+
+	#[tokio::test]
+	async fn remove_if_present_tells_absence_from_failure() {
+		let dir = tempfile::tempdir().unwrap();
+		assert!(!remove_if_present(&dir.path().join("absent")).await.unwrap());
+
+		let err = remove_if_present(dir.path()).await.unwrap_err();
+		assert!(matches!(err, Error::Remove { .. }), "{err:?}");
+	}
+
+	#[test]
+	fn decrypting_garbage_is_a_decrypt_error() {
+		let passphrase = Passphrase::with_work_factor("p".to_owned().into(), WORK_FACTOR);
+		let err = decrypt_bytes(b"not an age file", passphrase).unwrap_err();
+		assert!(matches!(err, Error::Decrypt { .. }), "{err:?}");
 	}
 }

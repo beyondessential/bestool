@@ -13,9 +13,64 @@
 
 use std::path::{Path, PathBuf};
 
-use miette::{Result, bail, miette};
+use snafu::{OptionExt as _, ResultExt as _, Snafu, ensure};
 
-use crate::{ApiServerKind, config::load_config, detect_kind};
+use crate::{
+	ApiServerKind,
+	config::{LoadError, load_config},
+	detect_kind,
+};
+
+/// Why the key could not be located, read, or written.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("loading the server config"))]
+	LoadConfig { source: LoadError },
+	#[snafu(display("crypto.keyFile ({}) does not name a podman secret", key_file.display()))]
+	NotASecretName { key_file: PathBuf },
+	#[snafu(display(
+		"no key found: {} does not exist and does not name a podman secret",
+		key_file.display()
+	))]
+	NoKey { key_file: PathBuf },
+	#[snafu(display(
+		"crypto.keyFile is relative ({key_file}) and there is no {} to resolve it against; \
+		 set it to an absolute path",
+		base.display()
+	))]
+	RelativeKeyFile { key_file: String, base: PathBuf },
+	#[cfg(target_os = "linux")]
+	#[snafu(display("running podman"))]
+	RunPodman { source: std::io::Error },
+	#[cfg(target_os = "linux")]
+	#[snafu(display("podman secret {command} {name} failed: {stderr}"))]
+	Podman {
+		command: &'static str,
+		name: String,
+		stderr: String,
+	},
+	#[cfg(target_os = "linux")]
+	#[snafu(display("podman secret {name} holds no data"))]
+	EmptySecret { name: String },
+	#[cfg(target_os = "linux")]
+	#[snafu(display("running podman secret create"))]
+	SpawnCreate { source: std::io::Error },
+	#[cfg(target_os = "linux")]
+	#[snafu(display("podman secret create has no stdin"))]
+	CreateStdin,
+	#[cfg(target_os = "linux")]
+	#[snafu(display("passing the value to podman secret create"))]
+	WriteValue { source: std::io::Error },
+	#[cfg(target_os = "linux")]
+	#[snafu(display("waiting for podman secret create"))]
+	WaitCreate { source: std::io::Error },
+	#[cfg(not(target_os = "linux"))]
+	#[snafu(display(
+		"podman secret {name} cannot {action} here: podman secrets are a Linux shape"
+	))]
+	Unsupported { name: String, action: &'static str },
+}
 
 /// The config default when `crypto.keyFile` is unset, from
 /// `packages/{central,facility}-server/config/default.json5` in Tamanu.
@@ -57,8 +112,8 @@ impl std::fmt::Display for SecretKeyLocation {
 /// Find the key on this host, reading the server config for `crypto.keyFile`.
 ///
 /// `package` picks which server's config to read; when `None` it is detected.
-pub async fn locate(root: &Path, package: Option<&str>) -> Result<SecretKeyLocation> {
-	let config = load_config(root, package)?;
+pub async fn locate(root: &Path, package: Option<&str>) -> Result<SecretKeyLocation, Error> {
+	let config = load_config(root, package).context(LoadConfigSnafu)?;
 	let kind = match package.and_then(ApiServerKind::from_str_ci) {
 		Some(kind) => kind,
 		None => detect_kind(&config, None, Some(root)).await,
@@ -79,7 +134,7 @@ pub async fn locate(root: &Path, package: Option<&str>) -> Result<SecretKeyLocat
 /// Anything else is an error rather than a guess — a bare-metal host whose
 /// named key file is missing has a real problem, and capturing something
 /// other than its key would hide it.
-fn choose(key_file: PathBuf) -> Result<SecretKeyLocation> {
+fn choose(key_file: PathBuf) -> Result<SecretKeyLocation, Error> {
 	if key_file.is_file() {
 		return Ok(SecretKeyLocation::KeyFile(key_file));
 	}
@@ -87,52 +142,55 @@ fn choose(key_file: PathBuf) -> Result<SecretKeyLocation> {
 		let name = name
 			.to_str()
 			.filter(|name| !name.is_empty() && !name.contains('/'))
-			.ok_or_else(|| {
-				miette!(
-					"crypto.keyFile ({}) does not name a podman secret",
-					key_file.display()
-				)
+			.context(NotASecretNameSnafu {
+				key_file: &key_file,
 			})?;
 		return Ok(SecretKeyLocation::PodmanSecret(name.into()));
 	}
-	bail!(
-		"no key found: {} does not exist and does not name a podman secret",
-		key_file.display()
-	)
+	NoKeySnafu { key_file }.fail()
 }
 
 /// Resolve a relative key file the way the server does: against its working
 /// directory, the server package directory under the install root. An absolute
 /// path passes through. A relative path with no package directory to resolve
 /// against is an error rather than a guess.
-pub fn resolve_key_file(key_file: &str, root: &Path, kind: ApiServerKind) -> Result<PathBuf> {
+pub fn resolve_key_file(
+	key_file: &str,
+	root: &Path,
+	kind: ApiServerKind,
+) -> Result<PathBuf, Error> {
 	let path = Path::new(key_file);
 	if path.is_absolute() {
 		return Ok(path.to_path_buf());
 	}
 	let base = root.join("packages").join(kind.package_name());
-	if !base.is_dir() {
-		bail!(
-			"crypto.keyFile is relative ({key_file}) and there is no {} to resolve it against; \
-			 set it to an absolute path",
-			base.display()
-		);
-	}
+	ensure!(base.is_dir(), RelativeKeyFileSnafu { key_file, base });
 	Ok(base.join(path))
 }
 
 /// Whether a podman secret with this name exists on the host.
 #[cfg(target_os = "linux")]
-pub async fn podman_secret_exists(name: &str) -> Result<bool> {
+pub async fn podman_secret_exists(name: &str) -> Result<bool, Error> {
 	let output = run_podman(&["secret", "exists", name]).await?;
 	match output.status.code() {
 		Some(0) => Ok(true),
 		Some(1) => Ok(false),
-		_ => bail!(
-			"podman secret exists {name} failed: {}",
-			String::from_utf8_lossy(&output.stderr).trim()
-		),
+		_ => podman_failed("exists", name, &output),
 	}
+}
+
+#[cfg(target_os = "linux")]
+fn podman_failed<T>(
+	command: &'static str,
+	name: &str,
+	output: &std::process::Output,
+) -> Result<T, Error> {
+	PodmanSnafu {
+		command,
+		name,
+		stderr: String::from_utf8_lossy(&output.stderr).trim(),
+	}
+	.fail()
 }
 
 /// Read a podman secret's value, byte-exact.
@@ -142,7 +200,7 @@ pub async fn podman_secret_exists(name: &str) -> Result<bool> {
 /// one newline to the template output, so popping one (and nothing else)
 /// recovers the value even when it genuinely ends with a newline itself.
 #[cfg(target_os = "linux")]
-pub async fn read_podman_secret(name: &str) -> Result<Vec<u8>> {
+pub async fn read_podman_secret(name: &str) -> Result<Vec<u8>, Error> {
 	let output = run_podman(&[
 		"secret",
 		"inspect",
@@ -153,18 +211,13 @@ pub async fn read_podman_secret(name: &str) -> Result<Vec<u8>> {
 	])
 	.await?;
 	if !output.status.success() {
-		bail!(
-			"podman secret inspect {name} failed: {}",
-			String::from_utf8_lossy(&output.stderr).trim()
-		);
+		return podman_failed("inspect", name, &output);
 	}
 	let mut data = output.stdout;
 	if data.last() == Some(&b'\n') {
 		data.pop();
 	}
-	if data.is_empty() {
-		bail!("podman secret {name} holds no data");
-	}
+	ensure!(!data.is_empty(), EmptySecretSnafu { name });
 	Ok(data)
 }
 
@@ -173,10 +226,9 @@ pub async fn read_podman_secret(name: &str) -> Result<Vec<u8>> {
 /// Containers resolve secrets by name when they are created, so quadlet
 /// services pick the new value up on their next start.
 #[cfg(target_os = "linux")]
-pub async fn write_podman_secret(name: &str, value: &[u8]) -> Result<()> {
+pub async fn write_podman_secret(name: &str, value: &[u8]) -> Result<(), Error> {
 	use std::process::Stdio;
 
-	use miette::{Context as _, IntoDiagnostic as _};
 	use tokio::io::AsyncWriteExt as _;
 
 	// Clear any existing secret of this name first, rather than asking podman to
@@ -193,54 +245,52 @@ pub async fn write_podman_secret(name: &str, value: &[u8]) -> Result<()> {
 		.stdout(Stdio::null())
 		.stderr(Stdio::piped())
 		.spawn()
-		.into_diagnostic()
-		.wrap_err("running podman secret create")?;
-	let mut stdin = child
-		.stdin
-		.take()
-		.ok_or_else(|| miette!("podman secret create has no stdin"))?;
-	stdin.write_all(value).await.into_diagnostic()?;
+		.context(SpawnCreateSnafu)?;
+	let mut stdin = child.stdin.take().context(CreateStdinSnafu)?;
+	stdin.write_all(value).await.context(WriteValueSnafu)?;
 	drop(stdin);
-	let output = child
-		.wait_with_output()
-		.await
-		.into_diagnostic()
-		.wrap_err("waiting for podman secret create")?;
+	let output = child.wait_with_output().await.context(WaitCreateSnafu)?;
 	if !output.status.success() {
-		bail!(
-			"podman secret create {name} failed: {}",
-			String::from_utf8_lossy(&output.stderr).trim()
-		);
+		return podman_failed("create", name, &output);
 	}
 	Ok(())
 }
 
 #[cfg(target_os = "linux")]
-async fn run_podman(args: &[&str]) -> Result<std::process::Output> {
-	use miette::{Context as _, IntoDiagnostic as _};
-
+async fn run_podman(args: &[&str]) -> Result<std::process::Output, Error> {
 	crate::versions::podman_command()
 		.args(args)
 		.output()
 		.await
-		.into_diagnostic()
-		.wrap_err("running podman")
+		.context(RunPodmanSnafu)
 }
 
 /// A podman secret is a Linux shape; elsewhere these can only fail.
 #[cfg(not(target_os = "linux"))]
-pub async fn podman_secret_exists(name: &str) -> Result<bool> {
-	bail!("podman secret {name} cannot exist here: podman secrets are a Linux shape")
+pub async fn podman_secret_exists(name: &str) -> Result<bool, Error> {
+	UnsupportedSnafu {
+		name,
+		action: "exist",
+	}
+	.fail()
 }
 
 #[cfg(not(target_os = "linux"))]
-pub async fn read_podman_secret(name: &str) -> Result<Vec<u8>> {
-	bail!("podman secret {name} cannot be read here: podman secrets are a Linux shape")
+pub async fn read_podman_secret(name: &str) -> Result<Vec<u8>, Error> {
+	UnsupportedSnafu {
+		name,
+		action: "be read",
+	}
+	.fail()
 }
 
 #[cfg(not(target_os = "linux"))]
-pub async fn write_podman_secret(name: &str, _value: &[u8]) -> Result<()> {
-	bail!("podman secret {name} cannot be written here: podman secrets are a Linux shape")
+pub async fn write_podman_secret(name: &str, _value: &[u8]) -> Result<(), Error> {
+	UnsupportedSnafu {
+		name,
+		action: "be written",
+	}
+	.fail()
 }
 
 #[cfg(test)]
@@ -269,7 +319,10 @@ mod tests {
 			resolve_key_file(DEFAULT_KEY_FILE, tmp.path(), ApiServerKind::Facility).unwrap(),
 			package_dir.join(DEFAULT_KEY_FILE)
 		);
-		assert!(resolve_key_file(DEFAULT_KEY_FILE, tmp.path(), ApiServerKind::Central).is_err());
+		assert!(matches!(
+			resolve_key_file(DEFAULT_KEY_FILE, tmp.path(), ApiServerKind::Central),
+			Err(Error::RelativeKeyFile { .. })
+		));
 	}
 
 	#[test]
@@ -295,8 +348,14 @@ mod tests {
 	#[cfg(unix)]
 	#[test]
 	fn a_nested_run_secrets_path_is_not_a_secret_name() {
-		assert!(choose(PathBuf::from("/run/secrets/a/b")).is_err());
-		assert!(choose(PathBuf::from("/run/secrets")).is_err());
+		assert!(matches!(
+			choose(PathBuf::from("/run/secrets/a/b")),
+			Err(Error::NotASecretName { .. })
+		));
+		assert!(matches!(
+			choose(PathBuf::from("/run/secrets")),
+			Err(Error::NotASecretName { .. })
+		));
 	}
 
 	#[test]

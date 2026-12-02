@@ -3,20 +3,53 @@ use std::{io::IsTerminal, path::PathBuf};
 use age::{Identity, Recipient};
 use clap::Parser;
 use dialoguer::Password;
-use miette::{bail, miette, Context as _, IntoDiagnostic as _, Result};
 use pinentry::PassphraseInput;
+use snafu::{ensure, ResultExt as _, Snafu};
 use tokio::fs::read_to_string;
 
 /// Re-exported from [`age`] so dependents can name and read passphrase secrets
 /// without taking a direct dependency on age.
 pub use age::secrecy::{ExposeSecret, SecretString};
 
+/// Errors from obtaining a passphrase.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	/// The passphrase file given with `--passphrase-path` could not be read.
+	#[snafu(display("reading passphrase file {}", path.display()))]
+	ReadPassphraseFile {
+		/// The passphrase file.
+		path: PathBuf,
+		/// The underlying error.
+		source: std::io::Error,
+	},
+
+	/// There is neither a terminal nor a display to prompt on.
+	#[snafu(display(
+		"no terminal or display is available to prompt for a passphrase; pass --passphrase-path or --insecure-passphrase"
+	))]
+	NoPrompt,
+
+	/// Prompting through pinentry failed, including the user cancelling.
+	#[snafu(display("prompting for a passphrase with pinentry: {reason}"))]
+	Pinentry {
+		/// The pinentry failure.
+		reason: pinentry::Error,
+	},
+
+	/// Prompting on the terminal failed.
+	#[snafu(display("prompting for a passphrase"))]
+	Prompt {
+		/// The underlying error.
+		source: dialoguer::Error,
+	},
+}
+
 /// [Clap][clap] arguments for passphrases.
 ///
 /// ```no_run
 /// use clap::Parser;
-/// use miette::Result;
-/// use algae_cli::passphrases::PassphraseArgs;
+/// use algae_cli::passphrases::{Error, PassphraseArgs};
 ///
 /// /// Your CLI tool
 /// #[derive(Parser)]
@@ -26,7 +59,7 @@ pub use age::secrecy::{ExposeSecret, SecretString};
 /// }
 ///
 /// #[tokio::main]
-/// async fn main() -> Result<()> {
+/// async fn main() -> Result<(), Error> {
 ///     let args = Args::parse();
 ///     let key = args.pass.require().await?;
 ///     // use key somehow...
@@ -53,37 +86,36 @@ pub struct PassphraseArgs {
 
 impl PassphraseArgs {
 	/// Retrieve a passphrase from the user.
-	pub async fn require(&self) -> Result<Passphrase> {
+	pub async fn require(&self) -> Result<Passphrase, Error> {
 		self.get(false).await
 	}
 
 	/// Retrieve a passphrase from the user, with confirmation when prompting.
-	pub async fn require_with_confirmation(&self) -> Result<Passphrase> {
+	pub async fn require_with_confirmation(&self) -> Result<Passphrase, Error> {
 		self.get(true).await
 	}
 
 	/// Retrieve a passphrase from the user, as a [`SecretString`].
-	pub async fn require_phrase(&self) -> Result<SecretString> {
+	pub async fn require_phrase(&self) -> Result<SecretString, Error> {
 		self.get_phrase(false).await
 	}
 
 	/// Retrieve a passphrase from the user, as a [`SecretString`], with confirmation when prompting.
-	pub async fn require_phrase_with_confirmation(&self) -> Result<SecretString> {
+	pub async fn require_phrase_with_confirmation(&self) -> Result<SecretString, Error> {
 		self.get_phrase(true).await
 	}
 
-	async fn get(&self, confirm: bool) -> Result<Passphrase> {
+	async fn get(&self, confirm: bool) -> Result<Passphrase, Error> {
 		self.get_phrase(confirm).await.map(Passphrase::new)
 	}
 
-	async fn get_phrase(&self, confirm: bool) -> Result<SecretString> {
+	async fn get_phrase(&self, confirm: bool) -> Result<SecretString, Error> {
 		if let Some(ref phrase) = self.insecure_passphrase {
 			Ok(phrase.clone())
 		} else if let Some(ref path) = self.passphrase_path {
 			Ok(read_to_string(path)
 				.await
-				.into_diagnostic()
-				.wrap_err("reading keyfile")?
+				.context(ReadPassphraseFileSnafu { path })?
 				.trim()
 				.into())
 		} else {
@@ -121,7 +153,7 @@ fn pinentry_mode(stdin_is_tty: bool, has_display: bool, over_ssh: bool) -> Pinen
 }
 
 /// Prompt the user for a passphrase, via pinentry when available.
-fn prompt_passphrase(confirm: bool) -> Result<SecretString> {
+fn prompt_passphrase(confirm: bool) -> Result<SecretString, Error> {
 	let ssh_tty = std::env::var("SSH_TTY").ok().filter(|tty| !tty.is_empty());
 	let over_ssh = ssh_tty.is_some() || std::env::var_os("SSH_CONNECTION").is_some();
 	let has_display = ["DISPLAY", "WAYLAND_DISPLAY"]
@@ -130,11 +162,7 @@ fn prompt_passphrase(confirm: bool) -> Result<SecretString> {
 	let stdin_is_tty = std::io::stdin().is_terminal();
 
 	let mode = pinentry_mode(stdin_is_tty, has_display, over_ssh);
-	if mode == PinentryMode::Unavailable {
-		bail!(
-			"no terminal or display is available to prompt for a passphrase; pass --passphrase-path or --insecure-passphrase"
-		);
-	}
+	ensure!(mode != PinentryMode::Unavailable, NoPromptSnafu);
 
 	if let Some(mut input) = PassphraseInput::with_default_binary() {
 		input
@@ -157,13 +185,15 @@ fn prompt_passphrase(confirm: bool) -> Result<SecretString> {
 			input.with_unix_options(builder.build());
 		}
 
-		input.interact().map_err(|err| miette!("{err}"))
+		input
+			.interact()
+			.map_err(|reason| PinentrySnafu { reason }.build())
 	} else {
 		let mut prompt = Password::new().with_prompt("Passphrase");
 		if confirm {
 			prompt = prompt.with_confirmation("Confirm passphrase", "Passphrases do not match");
 		}
-		let phrase = prompt.interact().into_diagnostic()?;
+		let phrase = prompt.interact().context(PromptSnafu)?;
 		Ok(phrase.into())
 	}
 }
@@ -235,7 +265,22 @@ impl Identity for Passphrase {
 
 #[cfg(test)]
 mod tests {
-	use super::{pinentry_mode, PinentryMode};
+	use super::{pinentry_mode, Error, PassphraseArgs, PinentryMode};
+
+	#[tokio::test]
+	async fn missing_passphrase_file() {
+		let dir = tempfile::tempdir().unwrap();
+		let missing = dir.path().join("passphrase");
+		let args = PassphraseArgs {
+			passphrase_path: Some(missing.clone()),
+			insecure_passphrase: None,
+		};
+		let err = args.require_phrase().await.err();
+		assert!(
+			matches!(err, Some(Error::ReadPassphraseFile { ref path, .. }) if *path == missing),
+			"{err:?}"
+		);
+	}
 
 	#[test]
 	fn ssh_with_terminal_forces_tty() {

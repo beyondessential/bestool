@@ -18,14 +18,14 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use miette::{IntoDiagnostic, Result, bail, miette};
 use seedling_protocol::{
 	actor::Actor,
-	client::{ClientAuth, OiClient},
+	client::{ClientAuth, ClientError, OiClient},
 	keys::ClientIdentity,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use snafu::{IntoError as _, OptionExt as _, ResultExt as _, Snafu};
 use tracing::debug;
 
 use super::{
@@ -35,6 +35,75 @@ use crate::systemd;
 
 /// The port the daemon's operator interface listens on for local clients.
 const OI_PORT: u16 = 7891;
+
+/// Why speaking to the Seedling daemon failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(transparent)]
+	Elevate { source: super::Error },
+	#[snafu(display(
+		"cannot read the Seedling daemon's published identity at {}",
+		path.display()
+	))]
+	ReadFingerprint { path: PathBuf, source: io::Error },
+	#[snafu(display(
+		"no Seedling identity to present: you have none at {}, and this host has none at {}; \
+		 generate yours with `seedling-ctl client fingerprint` and authorise it with `seedling-ctl user add`",
+		operator.display(),
+		host.display(),
+	))]
+	NoIdentity { operator: PathBuf, host: PathBuf },
+	#[snafu(display("cannot load the Seedling identity at {}", path.display()))]
+	LoadIdentity { path: PathBuf, source: io::Error },
+	#[snafu(display("cannot reach the Seedling daemon at {addr}"))]
+	Connect {
+		addr: SocketAddr,
+		source: ClientError,
+	},
+	#[snafu(display(
+		"cannot reach the Seedling daemon at {addr} as you \
+		 (this host has an identity for bestool at {}, which a privileged run would use)",
+		host_key.display()
+	))]
+	ConnectAsOperator {
+		addr: SocketAddr,
+		host_key: PathBuf,
+		source: ClientError,
+	},
+	#[snafu(display("the Seedling daemon rejected {method}"))]
+	Request { method: String, source: ClientError },
+	#[snafu(display("cannot read the Seedling daemon's answer to {method}"))]
+	ParseAnswer {
+		method: &'static str,
+		source: serde_json::Error,
+	},
+	#[snafu(display("cannot open a stream to the Seedling daemon"))]
+	OpenStream { source: ClientError },
+	#[snafu(display("cannot encode the log request"))]
+	EncodeLogRequest { source: serde_json::Error },
+	#[snafu(display("cannot send the log request"))]
+	SendLogRequest { source: quinn::WriteError },
+	#[snafu(display("cannot read the log response"))]
+	ReadLogResponse { source: quinn::ReadToEndError },
+	#[snafu(display("the Seedling daemon refused the log request: [{code}] {message}"))]
+	LogRequestRefused { code: String, message: String },
+	#[snafu(display("the Seedling daemon opened no log stream"))]
+	AcceptLogStream { source: ClientError },
+	#[snafu(display("cannot read the log stream"))]
+	ReadLogStream { source: quinn::ReadError },
+	#[snafu(display("cannot read a log entry"))]
+	ParseLogEntry { source: serde_json::Error },
+	#[snafu(display("the Seedling daemon manages no app named {name}{}", listing(apps)))]
+	NoSuchApp { name: String, apps: Vec<String> },
+	#[snafu(display("the Seedling daemon manages no Tamanu app{}", listing(apps)))]
+	NoTamanuApp { apps: Vec<String> },
+	#[snafu(display(
+		"the Seedling daemon manages more than one Tamanu app ({first}, {second}); \
+		 name the one to act on"
+	))]
+	SeveralTamanuApps { first: String, second: String },
+}
 
 /// Which runtime owns Tamanu on this host.
 pub enum Reach {
@@ -47,7 +116,7 @@ pub enum Reach {
 	/// Callers must report this and stop. Falling back to the host service
 	/// manager would act on services that aren't the ones the operator means,
 	/// reporting success while leaving the running system untouched.
-	Unreachable(String),
+	Unreachable(Error),
 }
 
 /// Resolve which runtime owns Tamanu on this host.
@@ -66,7 +135,7 @@ pub async fn reach() -> Reach {
 
 	match Oi::open(Path::new(DATA_DIR)).await {
 		Ok(oi) => Reach::Seedling(Box::new(oi)),
-		Err(err) => Reach::Unreachable(format!("{err}")),
+		Err(err) => Reach::Unreachable(err),
 	}
 }
 
@@ -78,7 +147,7 @@ pub struct Oi {
 impl Oi {
 	/// Connect to the daemon, verifying it against the identity it published in
 	/// its data directory.
-	pub async fn open(data_dir: &Path) -> Result<Self> {
+	pub async fn open(data_dir: &Path) -> Result<Self, Error> {
 		let host = host_identity();
 
 		let fingerprint_path = fingerprint_path(data_dir);
@@ -92,13 +161,13 @@ impl Oi {
 					"the Seedling daemon's published identity at {} is not readable unprivileged",
 					fingerprint_path.display()
 				))
-				.await);
+				.await
+				.into());
 			}
 			Err(err) => {
-				return Err(miette!(
-					"cannot read the Seedling daemon's published identity at {}: {err}",
-					fingerprint_path.display()
-				));
+				return Err(err).context(ReadFingerprintSnafu {
+					path: fingerprint_path,
+				});
 			}
 		};
 
@@ -128,7 +197,7 @@ impl Oi {
 	/// daemon's record of who acted names them rather than the host, and their
 	/// authority is exactly the authority the daemon already grants them.
 	/// The host identity is the fallback that needs no operator setup at all.
-	async fn identity(host: &HostIdentity) -> Result<(ClientIdentity, bool)> {
+	async fn identity(host: &HostIdentity) -> Result<(ClientIdentity, bool), Error> {
 		let operator = ClientIdentity::default_path();
 		if operator.exists() {
 			return load(&operator).map(|identity| (identity, false));
@@ -140,22 +209,32 @@ impl Oi {
 				"this host's Seedling identity at {} is not readable unprivileged",
 				path.display()
 			))
-			.await),
-			HostIdentity::Absent => bail!(
-				"no Seedling identity to present: you have none at {}, and this host has none at {}; \
-				 generate yours with `seedling-ctl client fingerprint` and authorise it with `seedling-ctl user add`",
-				operator.display(),
-				host_key_path().display(),
-			),
+			.await
+			.into()),
+			HostIdentity::Absent => NoIdentitySnafu {
+				operator,
+				host: host_key_path(),
+			}
+			.fail(),
 		}
 	}
 
-	async fn request(&self, method: &str, params: Value) -> Result<Value> {
+	async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
 		debug!(method, %params, "operator interface request");
 		self.client
 			.request(method, params)
 			.await
-			.map_err(|err| miette!("the Seedling daemon rejected {method}: {err}"))
+			.context(RequestSnafu { method })
+	}
+
+	/// A request whose answer is read as `T`.
+	async fn query<T: serde::de::DeserializeOwned>(
+		&self,
+		method: &'static str,
+		params: Value,
+	) -> Result<T, Error> {
+		serde_json::from_value(self.request(method, params).await?)
+			.context(ParseAnswerSnafu { method })
 	}
 
 	/// The underlying client, for callers that need a stream rather than a
@@ -165,18 +244,17 @@ impl Oi {
 	}
 
 	/// Every app the daemon manages.
-	pub async fn apps(&self) -> Result<Vec<App>> {
-		serde_json::from_value(self.request("/apps/list", json!({})).await?).into_diagnostic()
+	pub async fn apps(&self) -> Result<Vec<App>, Error> {
+		self.query("/apps/list", json!({})).await
 	}
 
 	/// Everything the daemon knows about one app, including its resources.
-	pub async fn show(&self, app: &str) -> Result<Show> {
-		serde_json::from_value(self.request("/apps/show", json!({ "app": app })).await?)
-			.into_diagnostic()
+	pub async fn show(&self, app: &str) -> Result<Show, Error> {
+		self.query("/apps/show", json!({ "app": app })).await
 	}
 
 	/// Bring every stopped resource of an app back to its desired state.
-	pub async fn unstop(&self, app: &str) -> Result<()> {
+	pub async fn unstop(&self, app: &str) -> Result<(), Error> {
 		self.request("/apps/unstop", json!({ "app": app }))
 			.await
 			.map(drop)
@@ -188,7 +266,7 @@ impl Oi {
 	/// uninstalled app is recovered by installing it again, and an install takes
 	/// the parameters the app was installed with, which a stop has no business
 	/// knowing or re-supplying.
-	pub async fn stop_resource(&self, app: &str, kind: &str, name: &str) -> Result<()> {
+	pub async fn stop_resource(&self, app: &str, kind: &str, name: &str) -> Result<(), Error> {
 		self.request(
 			"/apps/resource/stop",
 			json!({ "app": app, "kind": kind, "name": name }),
@@ -198,7 +276,7 @@ impl Oi {
 	}
 
 	/// Bring one stopped resource back to its desired state.
-	pub async fn unstop_resource(&self, app: &str, kind: &str, name: &str) -> Result<()> {
+	pub async fn unstop_resource(&self, app: &str, kind: &str, name: &str) -> Result<(), Error> {
 		self.request(
 			"/apps/resource/unstop",
 			json!({ "app": app, "kind": kind, "name": name }),
@@ -208,7 +286,7 @@ impl Oi {
 	}
 
 	/// Roll one deployment, following the update strategy it declares.
-	pub async fn restart(&self, app: &str, deployment: &str) -> Result<()> {
+	pub async fn restart(&self, app: &str, deployment: &str) -> Result<(), Error> {
 		self.request(
 			"/apps/restart",
 			json!({ "app": app, "deployment": deployment }),
@@ -221,24 +299,20 @@ impl Oi {
 	///
 	/// The request and its response ride one bidirectional stream; the entries
 	/// then arrive on a unidirectional stream the daemon opens in reply.
-	pub async fn log_stream(&self, params: Value) -> Result<LogStream> {
-		let (mut send, mut recv) = self
-			.client
-			.open_bi()
-			.await
-			.map_err(|err| miette!("cannot open a stream to the Seedling daemon: {err}"))?;
+	pub async fn log_stream(&self, params: Value) -> Result<LogStream, Error> {
+		let (mut send, mut recv) = self.client.open_bi().await.context(OpenStreamSnafu)?;
 
 		let request = serde_json::to_vec(&json!({ "method": "/logs/stream", "params": params }))
-			.into_diagnostic()?;
+			.context(EncodeLogRequestSnafu)?;
 		send.write_all(&request)
 			.await
-			.map_err(|err| miette!("cannot send the log request: {err}"))?;
+			.context(SendLogRequestSnafu)?;
 		let _ = send.finish();
 
 		let response = recv
 			.read_to_end(64 * 1024)
 			.await
-			.map_err(|err| miette!("cannot read the log response: {err}"))?;
+			.context(ReadLogResponseSnafu)?;
 		if let Ok(value) = serde_json::from_slice::<Value>(&response)
 			&& let Some(error) = value.get("error")
 		{
@@ -250,14 +324,14 @@ impl Oi {
 				.get("message")
 				.and_then(Value::as_str)
 				.unwrap_or("unknown error");
-			bail!("the Seedling daemon refused the log request: [{code}] {message}");
+			return LogRequestRefusedSnafu { code, message }.fail();
 		}
 
 		let stream = self
 			.client
 			.accept_uni()
 			.await
-			.map_err(|err| miette!("the Seedling daemon opened no log stream: {err}"))?;
+			.context(AcceptLogStreamSnafu)?;
 		Ok(LogStream {
 			stream,
 			buffer: Vec::new(),
@@ -265,22 +339,16 @@ impl Oi {
 	}
 
 	/// Every volume an app exports for other things to use.
-	pub async fn exported_volumes(&self) -> Result<Vec<ExportedVolume>> {
-		serde_json::from_value(self.request("/volumes/exported/list", json!({})).await?)
-			.into_diagnostic()
+	pub async fn exported_volumes(&self) -> Result<Vec<ExportedVolume>, Error> {
+		self.query("/volumes/exported/list", json!({})).await
 	}
 }
 
 /// Load an identity from a key file that is already known to exist.
-fn load(path: &Path) -> Result<ClientIdentity> {
+fn load(path: &Path) -> Result<ClientIdentity, Error> {
 	ClientIdentity::load_or_generate(path)
 		.map(|(identity, _)| identity)
-		.map_err(|err| {
-			miette!(
-				"cannot load the Seedling identity at {}: {err}",
-				path.display()
-			)
-		})
+		.context(LoadIdentitySnafu { path })
 }
 
 /// Explain a connection the daemon would not accept.
@@ -289,16 +357,16 @@ fn load(path: &Path) -> Result<ClientIdentity> {
 /// us is the one case with an obvious remedy the operator can't be expected to
 /// guess: the daemon would accept the host identity, and reaching it only takes
 /// running the same command elevated.
-fn refusal(err: impl std::fmt::Display, host: &HostIdentity, as_host: bool) -> miette::Report {
+fn refusal(err: ClientError, host: &HostIdentity, as_host: bool) -> Error {
 	let addr = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), OI_PORT);
 	if !as_host && host.needs_elevation() {
-		miette!(
-			"cannot reach the Seedling daemon at {addr} as you: {err}\n\
-			 this host has an identity for bestool at {}, which a privileged run would use",
-			host_key_path().display()
-		)
+		ConnectAsOperatorSnafu {
+			addr,
+			host_key: host_key_path(),
+		}
+		.into_error(err)
 	} else {
-		miette!("cannot reach the Seedling daemon at {addr}: {err}")
+		ConnectSnafu { addr }.into_error(err)
 	}
 }
 
@@ -421,7 +489,7 @@ impl LogStream {
 	///
 	/// Entries are newline-delimited, so a read can land mid-entry and the
 	/// remainder is held until the rest arrives.
-	pub async fn next(&mut self) -> Result<Option<LogEntry>> {
+	pub async fn next(&mut self) -> Result<Option<LogEntry>, Error> {
 		let mut chunk = [0u8; 4096];
 		loop {
 			if let Some(end) = self.buffer.iter().position(|&b| b == b'\n') {
@@ -432,15 +500,14 @@ impl LogStream {
 				}
 				return serde_json::from_slice(line)
 					.map(Some)
-					.into_diagnostic()
-					.map_err(|err| err.wrap_err("cannot read a log entry"));
+					.context(ParseLogEntrySnafu);
 			}
 
 			match self
 				.stream
 				.read(&mut chunk)
 				.await
-				.map_err(|err| miette!("cannot read the log stream: {err}"))?
+				.context(ReadLogStreamSnafu)?
 			{
 				Some(read) => self.buffer.extend_from_slice(&chunk[..read]),
 				None => return Ok(None),
@@ -507,39 +574,35 @@ impl Show {
 /// guessing could act on the wrong deployment.
 ///
 /// spec: SEED#targeting-an-application
-pub fn target<'a>(apps: &'a [App], named: Option<&str>) -> Result<&'a App> {
+pub fn target<'a>(apps: &'a [App], named: Option<&str>) -> Result<&'a App, Error> {
+	let names = || apps.iter().map(|app| app.name.clone()).collect::<Vec<_>>();
 	if let Some(name) = named {
-		return apps.iter().find(|app| app.name == name).ok_or_else(|| {
-			miette!(
-				"the Seedling daemon manages no app named {name}{}",
-				listing(apps)
-			)
-		});
+		return apps
+			.iter()
+			.find(|app| app.name == name)
+			.with_context(|| NoSuchAppSnafu {
+				name,
+				apps: names(),
+			});
 	}
 
 	let mut tamanu = apps.iter().filter(|app| app.name.contains("tamanu"));
 	match (tamanu.next(), tamanu.next()) {
 		(Some(only), None) => Ok(only),
-		(None, _) => bail!("the Seedling daemon manages no Tamanu app{}", listing(apps)),
-		(Some(one), Some(two)) => bail!(
-			"the Seedling daemon manages more than one Tamanu app ({}, {}); name the one to act on",
-			one.name,
-			two.name
-		),
+		(None, _) => NoTamanuAppSnafu { apps: names() }.fail(),
+		(Some(one), Some(two)) => SeveralTamanuAppsSnafu {
+			first: &one.name,
+			second: &two.name,
+		}
+		.fail(),
 	}
 }
 
-fn listing(apps: &[App]) -> String {
+fn listing(apps: &[String]) -> String {
 	if apps.is_empty() {
 		return ", and manages no apps at all".into();
 	}
-	format!(
-		"; it manages: {}",
-		apps.iter()
-			.map(|a| a.name.as_str())
-			.collect::<Vec<_>>()
-			.join(", ")
-	)
+	format!("; it manages: {}", apps.join(", "))
 }
 
 #[cfg(test)]

@@ -1,17 +1,72 @@
 use std::{
 	fmt::Debug,
-	io::{stderr, IsTerminal as _},
+	io::{self, stderr, IsTerminal as _},
 	path::{Path, PathBuf},
 };
 
 use age::{Identity, Recipient};
 use indicatif::{ProgressBar, ProgressBarIter, ProgressStyle};
-use miette::{Context as _, IntoDiagnostic as _, Result};
+use snafu::{ResultExt as _, Snafu};
 use tokio::{fs::File, io::AsyncRead};
 use tokio_util::compat::{TokioAsyncReadCompatExt as _, TokioAsyncWriteCompatExt as _};
 use tracing::instrument;
 
 use crate::streams::{decrypt_stream, encrypt_stream};
+
+/// Errors from encrypting and decrypting files.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	/// The input file could not be opened.
+	#[snafu(display("opening the input file {}", path.display()))]
+	OpenInput {
+		/// The input file.
+		path: PathBuf,
+		/// The underlying error.
+		source: io::Error,
+	},
+
+	/// The input file's length could not be read.
+	#[snafu(display("reading the length of {}", path.display()))]
+	ReadInputLength {
+		/// The input file.
+		path: PathBuf,
+		/// The underlying error.
+		source: io::Error,
+	},
+
+	/// The output file could not be created, including when it already exists.
+	#[snafu(display("creating the output file {}", path.display()))]
+	CreateOutput {
+		/// The output file.
+		path: PathBuf,
+		/// The underlying error.
+		source: io::Error,
+	},
+
+	/// Encrypting or decrypting the contents failed.
+	#[snafu(transparent)]
+	Stream {
+		/// The underlying error.
+		source: crate::streams::Error,
+	},
+}
+
+async fn open_input(path: &Path) -> Result<(File, u64), Error> {
+	let input = File::open(path).await.context(OpenInputSnafu { path })?;
+	let length = input
+		.metadata()
+		.await
+		.context(ReadInputLengthSnafu { path })?
+		.len();
+	Ok((input, length))
+}
+
+async fn create_output(path: &Path) -> Result<File, Error> {
+	File::create_new(path)
+		.await
+		.context(CreateOutputSnafu { path })
+}
 
 /// Wraps a [`tokio::io::AsyncRead`] with an [`indicatif::ProgressBar`].
 ///
@@ -39,29 +94,16 @@ pub async fn encrypt_file(
 	input_path: impl AsRef<Path> + Debug,
 	output_path: impl AsRef<Path> + Debug,
 	key: Box<dyn Recipient + Send>,
-) -> Result<u64> {
-	let input = File::open(input_path)
-		.await
-		.into_diagnostic()
-		.wrap_err("opening the plainetxt")?;
-	let input_length = input
-		.metadata()
-		.await
-		.into_diagnostic()
-		.wrap_err("reading input file length")?
-		.len();
+) -> Result<u64, Error> {
+	let (input, input_length) = open_input(input_path.as_ref()).await?;
+	let output = create_output(output_path.as_ref()).await?;
 
-	let output = File::create_new(output_path)
-		.await
-		.into_diagnostic()
-		.wrap_err("opening the encrypted output")?;
-
-	encrypt_stream(
+	Ok(encrypt_stream(
 		with_progress_bar(input_length, input),
 		output.compat_write(),
 		key,
 	)
-	.await
+	.await?)
 }
 
 /// Decrypt a path to another given an [`Identity`].
@@ -72,24 +114,11 @@ pub async fn decrypt_file(
 	input_path: impl AsRef<Path> + Debug,
 	output_path: impl AsRef<Path> + Debug,
 	key: Box<dyn Identity>,
-) -> Result<u64> {
-	let input = File::open(input_path)
-		.await
-		.into_diagnostic()
-		.wrap_err("opening the input file")?;
-	let input_length = input
-		.metadata()
-		.await
-		.into_diagnostic()
-		.wrap_err("reading input file length")?
-		.len();
+) -> Result<u64, Error> {
+	let (input, input_length) = open_input(input_path.as_ref()).await?;
+	let output = create_output(output_path.as_ref()).await?;
 
-	let output = File::create_new(output_path)
-		.await
-		.into_diagnostic()
-		.wrap_err("opening the output file")?;
-
-	decrypt_stream(with_progress_bar(input_length, input).compat(), output, key).await
+	Ok(decrypt_stream(with_progress_bar(input_length, input).compat(), output, key).await?)
 }
 
 /// Append `.age` to a file path.
@@ -102,10 +131,107 @@ pub fn append_age_ext(path: impl AsRef<Path>) -> PathBuf {
 /// Remove the `.age` suffix from a file path, if present.
 ///
 /// Returns `Err(original path)` if the suffix isn't present.
-pub fn remove_age_ext<T: AsRef<Path>>(path: T) -> std::result::Result<PathBuf, T> {
+pub fn remove_age_ext<T: AsRef<Path>>(path: T) -> Result<PathBuf, T> {
 	if !path.as_ref().extension().is_some_and(|ext| ext == "age") {
 		Err(path)
 	} else {
 		Ok(path.as_ref().with_extension(""))
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use age::x25519;
+
+	use super::*;
+
+	#[tokio::test]
+	async fn round_trip() {
+		let dir = tempfile::tempdir().unwrap();
+		let plain = dir.path().join("data");
+		let encrypted = dir.path().join("data.age");
+		let decrypted = dir.path().join("data.out");
+		tokio::fs::write(&plain, b"some data").await.unwrap();
+
+		let secret = x25519::Identity::generate();
+		encrypt_file(&plain, &encrypted, Box::new(secret.to_public()))
+			.await
+			.unwrap();
+		decrypt_file(&encrypted, &decrypted, Box::new(secret))
+			.await
+			.unwrap();
+
+		assert_eq!(tokio::fs::read(&decrypted).await.unwrap(), b"some data");
+	}
+
+	#[tokio::test]
+	async fn missing_input() {
+		let dir = tempfile::tempdir().unwrap();
+		let missing = dir.path().join("data");
+		let err = encrypt_file(
+			&missing,
+			dir.path().join("data.age"),
+			Box::new(x25519::Identity::generate().to_public()),
+		)
+		.await
+		.unwrap_err();
+		assert!(
+			matches!(err, Error::OpenInput { ref path, .. } if *path == missing),
+			"{err:?}"
+		);
+	}
+
+	#[tokio::test]
+	async fn existing_output_is_not_overwritten() {
+		let dir = tempfile::tempdir().unwrap();
+		let plain = dir.path().join("data");
+		let existing = dir.path().join("data.age");
+		tokio::fs::write(&plain, b"some data").await.unwrap();
+		tokio::fs::write(&existing, b"keep me").await.unwrap();
+
+		let err = encrypt_file(
+			&plain,
+			&existing,
+			Box::new(x25519::Identity::generate().to_public()),
+		)
+		.await
+		.unwrap_err();
+		assert!(
+			matches!(err, Error::CreateOutput { ref path, .. } if *path == existing),
+			"{err:?}"
+		);
+		assert_eq!(tokio::fs::read(&existing).await.unwrap(), b"keep me");
+	}
+
+	#[tokio::test]
+	async fn wrong_key() {
+		let dir = tempfile::tempdir().unwrap();
+		let plain = dir.path().join("data");
+		let encrypted = dir.path().join("data.age");
+		tokio::fs::write(&plain, b"some data").await.unwrap();
+
+		encrypt_file(
+			&plain,
+			&encrypted,
+			Box::new(x25519::Identity::generate().to_public()),
+		)
+		.await
+		.unwrap();
+		let err = decrypt_file(
+			&encrypted,
+			dir.path().join("data.out"),
+			Box::new(x25519::Identity::generate()),
+		)
+		.await
+		.unwrap_err();
+		assert!(
+			matches!(
+				err,
+				Error::Stream {
+					source: crate::streams::Error::UnlockStream { .. }
+				}
+			),
+			"{err:?}"
+		);
 	}
 }

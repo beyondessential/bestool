@@ -30,7 +30,8 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use miette::{Context as _, IntoDiagnostic as _, Result, bail};
+use bes_errors::Result;
+use snafu::{ResultExt as _, whatever};
 use tracing::{debug, info};
 
 /// How much of a file is read at a time when comparing it against its captured
@@ -121,7 +122,12 @@ impl Delta {
 /// `skip` names paths (relative to the roots) the walk must not look at, which
 /// is how the interlock keeps its own files out of the sync so they can be
 /// written back last.
-pub async fn compare(capture: &Path, dest: &Path, skip: &[PathBuf], decide: Decide) -> Result<Delta> {
+pub async fn compare(
+	capture: &Path,
+	dest: &Path,
+	skip: &[PathBuf],
+	decide: Decide,
+) -> Result<Delta> {
 	let capture = capture.to_path_buf();
 	let dest = dest.to_path_buf();
 	let skip = skip.to_vec();
@@ -141,13 +147,15 @@ pub async fn compare(capture: &Path, dest: &Path, skip: &[PathBuf], decide: Deci
 		};
 		walk.descend(Path::new(""))?;
 		if walk.read > 0 {
-			debug!(bytes = walk.read, "compared the same-size entries by content");
+			debug!(
+				bytes = walk.read,
+				"compared the same-size entries by content"
+			);
 		}
 		Ok(walk.delta)
 	})
 	.await
-	.into_diagnostic()
-	.wrap_err("joining the capture comparison")?
+	.whatever_context("joining the capture comparison")?
 }
 
 fn compare_buffer(decide: &Decide) -> Vec<u8> {
@@ -176,24 +184,20 @@ fn read_side(dir: &Path) -> Result<Option<BTreeMap<std::ffi::OsString, std::fs::
 		Ok(entries) => entries,
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
 		Err(err) => {
-			return Err(err)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("reading {}", dir.display()));
+			return Err(err).with_whatever_context(|_| format!("reading {}", dir.display()));
 		}
 	};
 	let mut out = BTreeMap::new();
 	for entry in entries {
-		let entry = entry
-			.into_diagnostic()
-			.wrap_err_with(|| format!("reading an entry of {}", dir.display()))?;
+		let entry =
+			entry.with_whatever_context(|_| format!("reading an entry of {}", dir.display()))?;
 		// `DirEntry::metadata` does not follow symlinks — a tablespace link in
 		// `pg_tblspc` is part of the captured state, and following it would compare
 		// whatever it points at — and on Windows it is answered from the directory
 		// listing already read, with no further syscall.
 		let meta = entry
 			.metadata()
-			.into_diagnostic()
-			.wrap_err_with(|| format!("stating {}", entry.path().display()))?;
+			.with_whatever_context(|_| format!("stating {}", entry.path().display()))?;
 		out.insert(entry.file_name(), meta);
 	}
 	Ok(Some(out))
@@ -226,7 +230,8 @@ impl Walk<'_> {
 					// of another kind, which goes.
 					self.delta.mkdir.push(child.clone());
 					if let Some(live) = live_meta {
-						self.delta.remove_bytes = self.delta.remove_bytes.saturating_add(live.len());
+						self.delta.remove_bytes =
+							self.delta.remove_bytes.saturating_add(live.len());
 						self.delta.remove.push(Removal {
 							rel: child.clone(),
 							is_dir: false,
@@ -454,7 +459,10 @@ fn same_contents(a: &Path, b: &Path, ours: &mut [u8], theirs: &mut [u8]) -> Comp
 	}
 
 	let (Ok(mut a), Ok(mut b)) = (std::fs::File::open(a), std::fs::File::open(b)) else {
-		return Comparison { same: false, bytes: 0 };
+		return Comparison {
+			same: false,
+			bytes: 0,
+		};
 	};
 	let mut bytes = 0u64;
 	loop {
@@ -490,14 +498,12 @@ pub async fn apply(capture: &Path, dest: &Path, delta: &Delta) -> Result<()> {
 	tokio::task::spawn_blocking(move || {
 		for (path, is_dir) in removals {
 			remove_entry(&path, is_dir)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("removing {}", path.display()))?;
+				.with_whatever_context(|_| format!("removing {}", path.display()))?;
 		}
-		Ok::<_, miette::Report>(())
+		Ok::<_, bes_errors::AppError>(())
 	})
 	.await
-	.into_diagnostic()
-	.wrap_err("joining the removal pass")??;
+	.whatever_context("joining the removal pass")??;
 
 	// Parents were pushed before their children, so each one only needs its own
 	// component made — `create_dir_all` would re-stat every ancestor of every
@@ -512,21 +518,18 @@ pub async fn apply(capture: &Path, dest: &Path, delta: &Delta) -> Result<()> {
 				// A parent can be missing when the destination itself is not there.
 				Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
 					std::fs::create_dir_all(&path)
-						.into_diagnostic()
-						.wrap_err_with(|| format!("creating {}", path.display()))?;
+						.with_whatever_context(|_| format!("creating {}", path.display()))?;
 				}
 				Err(err) => {
 					return Err(err)
-						.into_diagnostic()
-						.wrap_err_with(|| format!("creating {}", path.display()));
+						.with_whatever_context(|_| format!("creating {}", path.display()));
 				}
 			}
 		}
-		Ok::<_, miette::Report>(())
+		Ok::<_, bes_errors::AppError>(())
 	})
 	.await
-	.into_diagnostic()
-	.wrap_err("joining the directory pass")??;
+	.whatever_context("joining the directory pass")??;
 
 	// Copied in batches on one blocking thread each, rather than one dispatch and
 	// one await per entry: a postgres delta is thousands of small segment files,
@@ -563,17 +566,21 @@ pub async fn apply(capture: &Path, dest: &Path, delta: &Delta) -> Result<()> {
 						last_parent = parent;
 					}
 				}
-				Ok::<_, miette::Report>(bytes)
+				Ok::<_, bes_errors::AppError>(bytes)
 			})
 			.await
-			.into_diagnostic()
-			.wrap_err("joining the copy pass")??,
+			.whatever_context("joining the copy pass")??,
 		);
 		done += size;
 		// A large sync is otherwise a silent wait, and this one runs against a
 		// cluster that is down.
 		if last_report.elapsed() >= std::time::Duration::from_secs(30) {
-			info!(done, total, bytes = copied, "copying the divergence into place");
+			info!(
+				done,
+				total,
+				bytes = copied,
+				"copying the divergence into place"
+			);
 			last_report = std::time::Instant::now();
 		}
 	}
@@ -599,8 +606,7 @@ pub async fn apply(capture: &Path, dest: &Path, delta: &Delta) -> Result<()> {
 		}
 	})
 	.await
-	.into_diagnostic()
-	.wrap_err("joining the directory metadata pass")?;
+	.whatever_context("joining the directory metadata pass")?;
 
 	Ok(())
 }
@@ -639,22 +645,17 @@ pub async fn copy_entry(from: &Path, to: &Path, make_parent: bool) -> Result<u64
 	let to = to.to_path_buf();
 	tokio::task::spawn_blocking(move || copy_entry_blocking(&from, &to, make_parent))
 		.await
-		.into_diagnostic()
-		.wrap_err("joining the entry copy")?
+		.whatever_context("joining the entry copy")?
 }
 
 fn copy_entry_blocking(from: &Path, to: &Path, make_parent: bool) -> Result<u64> {
 	let meta = from
 		.symlink_metadata()
-		.into_diagnostic()
-		.wrap_err_with(|| format!("stating {}", from.display()))?;
+		.with_whatever_context(|_| format!("stating {}", from.display()))?;
 
-	if make_parent
-		&& let Some(parent) = to.parent()
-	{
+	if make_parent && let Some(parent) = to.parent() {
 		std::fs::create_dir_all(parent)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("creating {}", parent.display()))?;
+			.with_whatever_context(|_| format!("creating {}", parent.display()))?;
 	}
 
 	// Whatever is there now may be the wrong kind, or a symlink that a plain
@@ -662,31 +663,27 @@ fn copy_entry_blocking(from: &Path, to: &Path, make_parent: bool) -> Result<u64>
 	match to.symlink_metadata() {
 		Ok(existing) if existing.is_dir() => {
 			std::fs::remove_dir_all(to)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("removing {} to replace it", to.display()))?;
+				.with_whatever_context(|_| format!("removing {} to replace it", to.display()))?;
 		}
 		Ok(existing) if existing.is_symlink() || meta.is_symlink() => {
 			// `is_dir` is false for a link, so this goes through the same removal
 			// the delta's own does, which knows a Windows directory link needs
 			// `RemoveDirectoryW`.
 			remove_entry(to, false)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("removing {} to replace it", to.display()))?;
+				.with_whatever_context(|_| format!("removing {} to replace it", to.display()))?;
 		}
 		_ => {}
 	}
 
 	if meta.is_symlink() {
 		let target = std::fs::read_link(from)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("reading the link {}", from.display()))?;
+			.with_whatever_context(|_| format!("reading the link {}", from.display()))?;
 		symlink(&target, to)?;
 		return Ok(0);
 	}
 	if meta.is_dir() {
 		std::fs::create_dir_all(to)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("creating {}", to.display()))?;
+			.with_whatever_context(|_| format!("creating {}", to.display()))?;
 		carry_metadata(&meta, to);
 		return Ok(0);
 	}
@@ -697,8 +694,7 @@ fn copy_entry_blocking(from: &Path, to: &Path, make_parent: bool) -> Result<u64>
 	}
 
 	std::fs::copy(from, to)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("copying {} to {}", from.display(), to.display()))?;
+		.with_whatever_context(|_| format!("copying {} to {}", from.display(), to.display()))?;
 	carry_metadata(&meta, to);
 	Ok(meta.len())
 }
@@ -706,8 +702,7 @@ fn copy_entry_blocking(from: &Path, to: &Path, make_parent: bool) -> Result<u64>
 #[cfg(unix)]
 fn symlink(target: &Path, at: &Path) -> Result<()> {
 	std::os::unix::fs::symlink(target, at)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("linking {} -> {}", at.display(), target.display()))
+		.with_whatever_context(|_| format!("linking {} -> {}", at.display(), target.display()))
 }
 
 #[cfg(windows)]
@@ -719,9 +714,7 @@ fn symlink(target: &Path, at: &Path) -> Result<()> {
 	} else {
 		std::os::windows::fs::symlink_file(target, at)
 	};
-	result
-		.into_diagnostic()
-		.wrap_err_with(|| format!("linking {} -> {}", at.display(), target.display()))
+	result.with_whatever_context(|_| format!("linking {} -> {}", at.display(), target.display()))
 }
 
 /// Carry the capture's permissions, ownership, and modification time onto the
@@ -748,24 +741,41 @@ fn carry_metadata(meta: &std::fs::Metadata, to: &Path) {
 		// restore that is the captured binaries, and on any tree it is setgid
 		// directories.
 		if let Err(err) = std::os::unix::fs::chown(to, Some(meta.uid()), Some(meta.gid())) {
-			debug!("could not set the owner of {}: {err}", to.display());
+			debug!(
+				"could not set the owner of {}: {}",
+				to.display(),
+				bes_errors::one_line(&err)
+			);
 		}
-		if let Err(err) =
-			std::fs::set_permissions(to, std::fs::Permissions::from_mode(meta.permissions().mode()))
-		{
-			debug!("could not set the mode of {}: {err}", to.display());
+		if let Err(err) = std::fs::set_permissions(
+			to,
+			std::fs::Permissions::from_mode(meta.permissions().mode()),
+		) {
+			debug!(
+				"could not set the mode of {}: {}",
+				to.display(),
+				bes_errors::one_line(&err)
+			);
 		}
 	}
 	#[cfg(not(unix))]
 	{
 		if let Err(err) = std::fs::set_permissions(to, meta.permissions()) {
-			debug!("could not set the permissions of {}: {err}", to.display());
+			debug!(
+				"could not set the permissions of {}: {}",
+				to.display(),
+				bes_errors::one_line(&err)
+			);
 		}
 	}
 	if let Ok(mtime) = meta.modified()
 		&& let Err(err) = filetime::set_file_mtime(to, filetime::FileTime::from(mtime))
 	{
-		debug!("could not set the mtime of {}: {err}", to.display());
+		debug!(
+			"could not set the mtime of {}: {}",
+			to.display(),
+			bes_errors::one_line(&err)
+		);
 	}
 }
 
@@ -775,12 +785,12 @@ fn carry_metadata(meta: &std::fs::Metadata, to: &Path) {
 pub async fn ensure_readable(capture: &Path) -> Result<()> {
 	match read_side(capture) {
 		Ok(Some(entries)) if !entries.is_empty() => Ok(()),
-		Ok(Some(_)) => bail!(
+		Ok(Some(_)) => whatever!(
 			"the capture at {} is an empty directory, so restoring from it would \
 			 erase the cluster rather than roll it back",
 			capture.display()
 		),
-		Ok(None) => bail!("the capture at {} is not there", capture.display()),
+		Ok(None) => whatever!("the capture at {} is not there", capture.display()),
 		Err(err) => Err(err),
 	}
 }
@@ -796,20 +806,28 @@ mod tests {
 	}
 
 	/// The two trees and the delta between them, compared by content.
-	async fn delta_of(build: impl FnOnce(&Path, &Path)) -> (tempfile::TempDir, PathBuf, PathBuf, Delta) {
+	async fn delta_of(
+		build: impl FnOnce(&Path, &Path),
+	) -> (tempfile::TempDir, PathBuf, PathBuf, Delta) {
 		let tmp = tempfile::tempdir().unwrap();
 		let capture = tmp.path().join("capture");
 		let dest = tmp.path().join("dest");
 		std::fs::create_dir_all(&capture).unwrap();
 		std::fs::create_dir_all(&dest).unwrap();
 		build(&capture, &dest);
-		let delta = compare(&capture, &dest, &[], Decide::Compare).await.unwrap();
+		let delta = compare(&capture, &dest, &[], Decide::Compare)
+			.await
+			.unwrap();
 		(tmp, capture, dest, delta)
 	}
 
 	/// The paths a delta removes, in order.
 	fn removed(delta: &Delta) -> Vec<&Path> {
-		delta.remove.iter().map(|entry| entry.rel.as_path()).collect()
+		delta
+			.remove
+			.iter()
+			.map(|entry| entry.rel.as_path())
+			.collect()
 	}
 
 	/// Compare and then lay down, which is what a restore does.
@@ -843,7 +861,10 @@ mod tests {
 		assert!(removes.contains(&Path::new("base")));
 		// Children are removed before their parents.
 		let file = removes.iter().position(|p| p.ends_with("9999")).unwrap();
-		let dir = removes.iter().position(|p| *p == Path::new("base")).unwrap();
+		let dir = removes
+			.iter()
+			.position(|p| *p == Path::new("base"))
+			.unwrap();
 		assert!(file < dir, "children must be removed before their parents");
 	}
 
@@ -887,9 +908,14 @@ mod tests {
 		let dest = tmp.path().join("dest");
 		write(&capture, "PG_VERSION", "16");
 		write(&dest, "PG_VERSION", "9.6");
-		let delta = compare(&capture, &dest, &[PathBuf::from("PG_VERSION")], Decide::Compare)
-			.await
-			.unwrap();
+		let delta = compare(
+			&capture,
+			&dest,
+			&[PathBuf::from("PG_VERSION")],
+			Decide::Compare,
+		)
+		.await
+		.unwrap();
 		assert!(!delta.has_work(), "the interlock's file must not be synced");
 	}
 
@@ -904,9 +930,14 @@ mod tests {
 		write(&capture, "data/base/1", "page");
 		std::fs::create_dir_all(&dest).unwrap();
 
-		let delta = compare(&capture, &dest, &[PathBuf::from("data/PG_VERSION")], Decide::Compare)
-			.await
-			.unwrap();
+		let delta = compare(
+			&capture,
+			&dest,
+			&[PathBuf::from("data/PG_VERSION")],
+			Decide::Compare,
+		)
+		.await
+		.unwrap();
 		assert!(delta.copy.contains(&PathBuf::from("data/base/1")));
 		assert!(!delta.copy.contains(&PathBuf::from("data/PG_VERSION")));
 	}
@@ -926,11 +957,16 @@ mod tests {
 		write(&dest, "gone/take-me", "post-freeze");
 
 		let skip = vec![PathBuf::from("gone/keep-me")];
-		let delta = compare(&capture, &dest, &skip, Decide::Compare).await.unwrap();
+		let delta = compare(&capture, &dest, &skip, Decide::Compare)
+			.await
+			.unwrap();
 
 		let removes = removed(&delta);
 		assert!(removes.contains(&Path::new("gone/take-me")));
-		assert!(!removes.contains(&Path::new("gone/keep-me")), "the skip must hold");
+		assert!(
+			!removes.contains(&Path::new("gone/keep-me")),
+			"the skip must hold"
+		);
 		assert!(
 			!removes.contains(&Path::new("gone")),
 			"a directory with something kept in it cannot be removed"
@@ -971,11 +1007,15 @@ mod tests {
 		write(&dest, "data/PG_VERSION", "16");
 		std::fs::set_permissions(capture.join("data"), std::fs::Permissions::from_mode(0o700))
 			.unwrap();
-		std::fs::set_permissions(dest.join("data"), std::fs::Permissions::from_mode(0o777)).unwrap();
+		std::fs::set_permissions(dest.join("data"), std::fs::Permissions::from_mode(0o777))
+			.unwrap();
 
 		roll_back(&capture, &dest, &[]).await;
 
-		let mode = std::fs::metadata(dest.join("data")).unwrap().permissions().mode();
+		let mode = std::fs::metadata(dest.join("data"))
+			.unwrap()
+			.permissions()
+			.mode();
 		assert_eq!(mode & 0o777, 0o700, "got {mode:o}");
 	}
 
@@ -990,14 +1030,24 @@ mod tests {
 		let capture = tmp.path().join("capture");
 		let dest = tmp.path().join("dest");
 		write(&capture, "setgid-dir/f", "x");
-		std::fs::set_permissions(capture.join("setgid-dir"), std::fs::Permissions::from_mode(0o2755))
-			.unwrap();
+		std::fs::set_permissions(
+			capture.join("setgid-dir"),
+			std::fs::Permissions::from_mode(0o2755),
+		)
+		.unwrap();
 		std::fs::create_dir_all(&dest).unwrap();
 
 		roll_back(&capture, &dest, &[]).await;
 
-		let mode = std::fs::metadata(dest.join("setgid-dir")).unwrap().permissions().mode();
-		assert_eq!(mode & 0o7777, 0o2755, "the setgid bit must come back, got {mode:o}");
+		let mode = std::fs::metadata(dest.join("setgid-dir"))
+			.unwrap()
+			.permissions()
+			.mode();
+		assert_eq!(
+			mode & 0o7777,
+			0o2755,
+			"the setgid bit must come back, got {mode:o}"
+		);
 	}
 
 	#[tokio::test]
@@ -1009,7 +1059,9 @@ mod tests {
 		write(&dest, "f", "sixteen bytes!!!");
 		filetime::set_file_mtime(dest.join("f"), filetime::FileTime::from_unix_time(1, 0)).unwrap();
 
-		let delta = compare(&capture, &dest, &[], Decide::Compare).await.unwrap();
+		let delta = compare(&capture, &dest, &[], Decide::Compare)
+			.await
+			.unwrap();
 		assert!(!delta.has_work(), "identical contents must not be copied");
 	}
 
@@ -1022,7 +1074,9 @@ mod tests {
 		write(&dest, "f", "SIXTEEN BYTES!!!");
 		filetime::set_file_mtime(dest.join("f"), filetime::FileTime::from_unix_time(1, 0)).unwrap();
 
-		let delta = compare(&capture, &dest, &[], Decide::Compare).await.unwrap();
+		let delta = compare(&capture, &dest, &[], Decide::Compare)
+			.await
+			.unwrap();
 		assert_eq!(delta.copy, vec![PathBuf::from("f")]);
 	}
 
@@ -1039,7 +1093,9 @@ mod tests {
 		filetime::set_file_mtime(capture.join("f"), when).unwrap();
 		filetime::set_file_mtime(dest.join("f"), when).unwrap();
 
-		let delta = compare(&capture, &dest, &[], Decide::Compare).await.unwrap();
+		let delta = compare(&capture, &dest, &[], Decide::Compare)
+			.await
+			.unwrap();
 		assert!(!delta.has_work());
 	}
 
@@ -1092,9 +1148,18 @@ mod tests {
 
 		roll_back(&capture, &dest, &[]).await;
 
-		assert_eq!(std::fs::read_to_string(dest.join("base/1/2345")).unwrap(), "the captured page");
-		assert_eq!(std::fs::read_to_string(dest.join("global/pg_control")).unwrap(), "control");
-		assert!(!dest.join("base/1/9999").exists(), "post-freeze relation must go");
+		assert_eq!(
+			std::fs::read_to_string(dest.join("base/1/2345")).unwrap(),
+			"the captured page"
+		);
+		assert_eq!(
+			std::fs::read_to_string(dest.join("global/pg_control")).unwrap(),
+			"control"
+		);
+		assert!(
+			!dest.join("base/1/9999").exists(),
+			"post-freeze relation must go"
+		);
 	}
 
 	#[tokio::test]
@@ -1111,9 +1176,14 @@ mod tests {
 
 		// The second pass has nothing left to do, which is what makes a failed
 		// restore resumable rather than restartable.
-		let delta = compare(&capture, &dest, &[], Decide::Compare).await.unwrap();
+		let delta = compare(&capture, &dest, &[], Decide::Compare)
+			.await
+			.unwrap();
 		assert!(!delta.has_work());
-		assert_eq!(std::fs::read_to_string(dest.join("base/1/2345")).unwrap(), "the captured page");
+		assert_eq!(
+			std::fs::read_to_string(dest.join("base/1/2345")).unwrap(),
+			"the captured page"
+		);
 		assert!(!dest.join("stray").exists());
 	}
 
@@ -1131,7 +1201,10 @@ mod tests {
 
 		let link = dest.join("pg_tblspc/16400");
 		assert!(link.symlink_metadata().unwrap().is_symlink());
-		assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("/mnt/fast/tblspc"));
+		assert_eq!(
+			std::fs::read_link(&link).unwrap(),
+			Path::new("/mnt/fast/tblspc")
+		);
 	}
 
 	#[cfg(unix)]
@@ -1151,7 +1224,9 @@ mod tests {
 		std::fs::write(outside.join("important"), "data outside the tree").unwrap();
 		std::os::unix::fs::symlink(&outside, dest.join("pg_wal")).unwrap();
 
-		let delta = compare(&capture, &dest, &[], Decide::Compare).await.unwrap();
+		let delta = compare(&capture, &dest, &[], Decide::Compare)
+			.await
+			.unwrap();
 		assert_eq!(
 			removed(&delta),
 			vec![Path::new("pg_wal")],
@@ -1185,7 +1260,10 @@ mod tests {
 		roll_back(&capture, &dest, &[]).await;
 
 		assert!(dest.join("pg_notify").is_dir());
-		assert_eq!(std::fs::read_to_string(dest.join("pg_notify/0000")).unwrap(), "captured");
+		assert_eq!(
+			std::fs::read_to_string(dest.join("pg_notify/0000")).unwrap(),
+			"captured"
+		);
 	}
 
 	#[tokio::test]

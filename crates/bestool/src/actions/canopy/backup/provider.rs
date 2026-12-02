@@ -55,7 +55,7 @@ impl CanopyCredentialProvider {
 							.build(),
 					)
 					.await
-					.map_err(|err| format!("{err}"))
+					.map_err(|err| bes_errors::one_line(&err).to_string())
 			})
 		});
 		Self::with_refresher(refresh)
@@ -84,7 +84,9 @@ impl CredentialProvider for CanopyCredentialProvider {
 		Box::pin(async move {
 			let mut cached = self.cached.lock().await;
 			if needs_refresh(&cached, Timestamp::now()) {
-				let fresh = (self.refresh)().await.map_err(|err| -> BoxError { err.into() })?;
+				let fresh = (self.refresh)()
+					.await
+					.map_err(|err| -> BoxError { err.into() })?;
 				*cached = Some(fresh);
 			}
 			let creds = cached.as_ref().expect("cache populated above");

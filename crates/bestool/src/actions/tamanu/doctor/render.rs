@@ -26,7 +26,11 @@ pub fn render_plain<W: Write>(
 		.filter(|o| order::keep_in_replay(&o.check.status, show_all))
 		.map(|o| (o, o.row_id()))
 		.collect();
-	let width = displayed.iter().map(|(_, name)| name.len()).max().unwrap_or(0);
+	let width = displayed
+		.iter()
+		.map(|(_, name)| name.len())
+		.max()
+		.unwrap_or(0);
 	for (outcome, name) in &displayed {
 		write_check_line(out, outcome, name, width, use_colours)?;
 	}
@@ -214,7 +218,8 @@ mod tests {
 	fn render_plain_lists_results_in_severity_order() {
 		let raw = vec![fail("z-fail"), pass("a-pass"), warn("m-warn")];
 		let sorted = filter_and_sort(&raw, true);
-		let overall = OverallResult::from_checks(&sorted.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
+		let overall =
+			OverallResult::from_checks(&sorted.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
 		let mut buf = Vec::new();
 		render_plain(&mut buf, &sorted, true, overall, &SweepSource::Local, false).unwrap();
 		let out = String::from_utf8(buf).unwrap();
@@ -231,9 +236,18 @@ mod tests {
 	fn render_plain_default_shows_just_result_line_when_clean() {
 		let raw = vec![pass("a"), pass("b"), skip("c")];
 		let sorted = filter_and_sort(&raw, true);
-		let overall = OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
+		let overall =
+			OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
 		let mut buf = Vec::new();
-		render_plain(&mut buf, &sorted, false, overall, &SweepSource::Local, false).unwrap();
+		render_plain(
+			&mut buf,
+			&sorted,
+			false,
+			overall,
+			&SweepSource::Local,
+			false,
+		)
+		.unwrap();
 		let out = String::from_utf8(buf).unwrap();
 		assert!(!out.contains("PASS"));
 		assert!(!out.contains("SKIP"));
@@ -247,9 +261,18 @@ mod tests {
 	fn render_plain_default_keeps_warn_broken_fail() {
 		let raw = vec![pass("a"), warn("b"), broken("c"), fail("d"), skip("e")];
 		let sorted = filter_and_sort(&raw, true);
-		let overall = OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
+		let overall =
+			OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
 		let mut buf = Vec::new();
-		render_plain(&mut buf, &sorted, false, overall, &SweepSource::Local, false).unwrap();
+		render_plain(
+			&mut buf,
+			&sorted,
+			false,
+			overall,
+			&SweepSource::Local,
+			false,
+		)
+		.unwrap();
 		let out = String::from_utf8(buf).unwrap();
 		assert!(out.contains("WARN"));
 		assert!(out.contains("BRKN"));
@@ -268,7 +291,8 @@ mod tests {
 	fn render_plain_no_server_id_header() {
 		let raw = vec![pass("a")];
 		let sorted = filter_and_sort(&raw, true);
-		let overall = OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
+		let overall =
+			OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
 		let mut buf = Vec::new();
 		render_plain(&mut buf, &sorted, true, overall, &SweepSource::Local, false).unwrap();
 		let out = String::from_utf8(buf).unwrap();
@@ -280,9 +304,18 @@ mod tests {
 	fn render_plain_includes_source_note_for_daemon_streamed() {
 		let raw = vec![pass("a")];
 		let sorted = filter_and_sort(&raw, true);
-		let overall = OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
+		let overall =
+			OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
 		let mut buf = Vec::new();
-		render_plain(&mut buf, &sorted, false, overall, &SweepSource::DaemonStreamed, false).unwrap();
+		render_plain(
+			&mut buf,
+			&sorted,
+			false,
+			overall,
+			&SweepSource::DaemonStreamed,
+			false,
+		)
+		.unwrap();
 		let out = String::from_utf8(buf).unwrap();
 		assert!(out.contains("alertd daemon"));
 	}
@@ -291,9 +324,18 @@ mod tests {
 	fn render_plain_labels_local_sweeps_as_local() {
 		let raw = vec![pass("a")];
 		let sorted = filter_and_sort(&raw, true);
-		let overall = OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
+		let overall =
+			OverallResult::from_checks(&raw.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
 		let mut buf = Vec::new();
-		render_plain(&mut buf, &sorted, false, overall, &SweepSource::Local, false).unwrap();
+		render_plain(
+			&mut buf,
+			&sorted,
+			false,
+			overall,
+			&SweepSource::Local,
+			false,
+		)
+		.unwrap();
 		let out = String::from_utf8(buf).unwrap();
 		assert!(out.contains("computed locally"));
 	}
@@ -322,7 +364,9 @@ mod tests {
 	#[test]
 	fn result_line_always_lists_every_count() {
 		let results = vec![broken("a"), skip("b"), pass("c")];
-		let overall = OverallResult::from_checks(&results.iter().map(|o| o.check.clone()).collect::<Vec<_>>());
+		let overall = OverallResult::from_checks(
+			&results.iter().map(|o| o.check.clone()).collect::<Vec<_>>(),
+		);
 		let mut buf = Vec::new();
 		write_result_line(&mut buf, &results, overall, false).unwrap();
 		let out = String::from_utf8(buf).unwrap();
