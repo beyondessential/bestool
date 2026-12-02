@@ -2745,7 +2745,6 @@ mod tests {
 			},
 		);
 		let report = AppError::without_source("reaching canopy: timed out".into());
-		let line = report.location().line();
 		state
 			.record_failure(
 				&target("app.example.com"),
@@ -2759,9 +2758,10 @@ mod tests {
 		let orders = state.orders.read().await;
 		assert!(orders["app.example.com"].pending());
 		assert!(orders["app.example.com"].refusal.is_none());
+		// The order's reason travels to canopy, so it carries no source position.
 		assert_eq!(
 			orders["app.example.com"].reason(),
-			Some(format!("reaching canopy: timed out (at {}:{line})", file!()).as_str())
+			Some("reaching canopy: timed out")
 		);
 	}
 

@@ -320,16 +320,13 @@ mod tests {
 		}
 
 		let err = install().unwrap_err();
-		let line = err.location().line();
 		let failure = UpdateFailure::new("2.2.5".into(), &err);
 		let body = status_body(Some(&failure));
 		assert_eq!(body["failed_version"], "2.2.5");
+		// The reason is served over the status endpoint, so it carries no source position.
 		assert_eq!(
 			body["failed_reason"],
-			format!(
-				"installing 2.2.5 (at {}:{line}): signature did not verify",
-				file!()
-			)
+			"installing 2.2.5: signature did not verify"
 		);
 	}
 
