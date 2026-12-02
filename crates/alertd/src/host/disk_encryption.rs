@@ -201,22 +201,23 @@ mod linux {
 
 	#[cfg(target_os = "linux")]
 	fn encryption_of(mount: &Mount, sys: &Path, crypttab: &str) -> Result<Encryption, String> {
-		Ok(match crypt_beneath(sys, &block_name(sys, mount)?)? {
+		Ok(match crypt_beneath_all(sys, block_names(sys, mount)?)? {
 			Some(volume) => Encryption::Luks(unlock_of(crypttab, &volume)),
 			None => Encryption::None,
 		})
 	}
 
-	/// The block device a mount's filesystem is on, as sysfs names it. BTRFS
+	/// The block devices a mount's filesystem is on, as sysfs names them. BTRFS
 	/// gives its mounts an anonymous device number, and a source such as
 	/// `/dev/root` has no device node, so the number is tried and then the
-	/// source.
+	/// source. A BTRFS mount names one member as its source, so the rest are
+	/// read from the filesystem's own list.
 	#[cfg(any(target_os = "linux", all(test, unix)))]
-	pub(super) fn block_name(sys: &Path, mount: &Mount) -> Result<String, String> {
+	pub(super) fn block_names(sys: &Path, mount: &Mount) -> Result<Vec<String>, String> {
 		if let Ok(target) = fs::read_link(sys.join("dev/block").join(&mount.device))
 			&& let Some(name) = target.file_name()
 		{
-			return Ok(name.to_string_lossy().into_owned());
+			return Ok(vec![name.to_string_lossy().into_owned()]);
 		}
 		let source = &mount.source;
 		if !source.starts_with("/dev/") {
@@ -224,39 +225,74 @@ mod linux {
 		}
 		let device =
 			fs::canonicalize(source).map_err(|err| format!("could not resolve {source}: {err}"))?;
-		device
+		let name = device
 			.file_name()
 			.map(|name| name.to_string_lossy().into_owned())
-			.ok_or_else(|| format!("{source} resolves to {}", device.display()))
+			.ok_or_else(|| format!("{source} resolves to {}", device.display()))?;
+		if mount.fs_type == "btrfs"
+			&& let Some(members) = btrfs_members(sys, &name)
+		{
+			return Ok(members);
+		}
+		Ok(vec![name])
 	}
 
-	/// The name of the dm-crypt volume at or beneath block device `name`,
-	/// following the devices each device-mapper device is built on, so a
-	/// filesystem on LVM on LUKS is found encrypted too.
+	/// Every member device of the BTRFS filesystem `name` belongs to.
+	#[cfg(any(target_os = "linux", all(test, unix)))]
+	fn btrfs_members(sys: &Path, name: &str) -> Option<Vec<String>> {
+		fs::read_dir(sys.join("fs/btrfs"))
+			.ok()?
+			.flatten()
+			.filter_map(|filesystem| entry_names(&filesystem.path().join("devices")).ok())
+			.find(|members| members.iter().any(|m| m == name))
+	}
+
+	fn entry_names(dir: &Path) -> io::Result<Vec<String>> {
+		let mut names = fs::read_dir(dir)?
+			.map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()))
+			.collect::<io::Result<Vec<_>>>()?;
+		names.sort();
+		Ok(names)
+	}
+
+	/// The name of a LUKS volume beneath `names` when every one of them sits on
+	/// one, and `None` when any does not: a filesystem spanning an encrypted
+	/// and a plain device keeps data in the clear.
+	pub(super) fn crypt_beneath_all(
+		sys: &Path,
+		names: impl IntoIterator<Item = String>,
+	) -> Result<Option<String>, String> {
+		let mut first = None;
+		for name in names {
+			match crypt_beneath(sys, &name)? {
+				Some(volume) => first.get_or_insert(volume),
+				None => return Ok(None),
+			};
+		}
+		Ok(first)
+	}
+
+	/// The name of the LUKS volume at or beneath block device `name`, following
+	/// the devices each device-mapper device is built on, so a filesystem on
+	/// LVM on LUKS is found encrypted too.
 	pub(super) fn crypt_beneath(sys: &Path, name: &str) -> Result<Option<String>, String> {
 		let block = sys.join("class/block").join(name);
 		if !block.exists() {
 			return Err(format!("block device {name} not found in sysfs"));
 		}
-		if fs::read_to_string(block.join("dm/uuid")).is_ok_and(|uuid| uuid.starts_with("CRYPT-")) {
+		if fs::read_to_string(block.join("dm/uuid"))
+			.is_ok_and(|uuid| uuid.starts_with("CRYPT-LUKS"))
+		{
 			let volume = fs::read_to_string(block.join("dm/name"))
 				.map(|n| n.trim().to_string())
 				.unwrap_or_else(|_| name.to_string());
 			return Ok(Some(volume));
 		}
-		let lower = match fs::read_dir(block.join("slaves")) {
-			Ok(entries) => entries,
-			Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-			Err(err) => return Err(format!("could not list the devices beneath {name}: {err}")),
-		};
-		for entry in lower {
-			let entry =
-				entry.map_err(|err| format!("could not list the devices beneath {name}: {err}"))?;
-			if let Some(volume) = crypt_beneath(sys, &entry.file_name().to_string_lossy())? {
-				return Ok(Some(volume));
-			}
+		match entry_names(&block.join("slaves")) {
+			Ok(lower) => crypt_beneath_all(sys, lower),
+			Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+			Err(err) => Err(format!("could not list the devices beneath {name}: {err}")),
 		}
-		Ok(None)
 	}
 
 	pub(super) fn unlock_of(crypttab: &str, volume: &str) -> Unlock {
@@ -390,7 +426,7 @@ mod tests {
 	use std::{fs, path::Path};
 
 	#[cfg(unix)]
-	use super::linux::block_name;
+	use super::linux::block_names;
 	use super::linux::{crypt_beneath, holding, unlock_of};
 	use super::windows::{drive_of, reading_for};
 	use super::*;
@@ -472,6 +508,26 @@ mod tests {
 	}
 
 	#[test]
+	fn a_plain_device_beside_an_encrypted_one_is_not_encrypted() {
+		let tmp = tempfile::tempdir().unwrap();
+		let sys = tmp.path();
+		block(sys, "sda1", None, &[]);
+		block(sys, "sdb1", None, &[]);
+		block(sys, "dm-0", Some("CRYPT-LUKS2-abc-a"), &["sda1"]);
+		block(sys, "dm-1", Some("CRYPT-LUKS2-def-b"), &["sdb1"]);
+		block(sys, "dm-2", Some("LVM-mixed"), &["dm-0", "sdb1"]);
+		block(sys, "dm-3", Some("LVM-both"), &["dm-0", "dm-1"]);
+		block(sys, "dm-4", Some("CRYPT-PLAIN-swap"), &["sdb1"]);
+
+		assert_eq!(crypt_beneath(sys, "dm-2").unwrap(), None);
+		assert_eq!(
+			crypt_beneath(sys, "dm-3").unwrap().as_deref(),
+			Some("dm-0-volume")
+		);
+		assert_eq!(crypt_beneath(sys, "dm-4").unwrap(), None);
+	}
+
+	#[test]
 	fn unlock_is_read_from_crypttab() {
 		let tab = "# <name> <device> <keyfile> <options>\n\
 			root /dev/disk/by-partlabel/root none force,luks,discard,tpm2-device=auto\n\
@@ -529,9 +585,28 @@ mod tests {
 			30 1 0:26 / /srv rw - btrfs /dev/null rw\n\
 			31 1 0:27 / /tmp rw - tmpfs tmpfs rw\n",
 		);
-		assert_eq!(block_name(sys, &mounts[0]).as_deref(), Ok("nvme0n1p1"));
-		assert_eq!(block_name(sys, &mounts[1]).as_deref(), Ok("null"));
-		assert!(block_name(sys, &mounts[2]).is_err());
+		assert_eq!(
+			block_names(sys, &mounts[0]),
+			Ok(vec!["nvme0n1p1".to_string()])
+		);
+		assert_eq!(block_names(sys, &mounts[1]), Ok(vec!["null".to_string()]));
+		assert!(block_names(sys, &mounts[2]).is_err());
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn every_member_of_a_btrfs_filesystem_is_named() {
+		let tmp = tempfile::tempdir().unwrap();
+		let sys = tmp.path();
+		let devices = sys.join("fs/btrfs/0000-fsid/devices");
+		fs::create_dir_all(devices.join("null")).unwrap();
+		fs::create_dir_all(devices.join("sdb1")).unwrap();
+		fs::create_dir_all(sys.join("fs/btrfs/features")).unwrap();
+		let mounts = mountinfo::parse("30 1 0:26 / /srv rw - btrfs /dev/null rw\n");
+		assert_eq!(
+			block_names(sys, &mounts[0]),
+			Ok(vec!["null".to_string(), "sdb1".to_string()])
+		);
 	}
 
 	#[cfg(any(target_os = "linux", windows))]

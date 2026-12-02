@@ -61,7 +61,7 @@ When no mount holds any of the paths, the check reports broken.
 The `disk_encryption` check grades whether the storage beneath the filesystems holding the same paths as [disk space](#disk-space) is encrypted at rest.
 Each filesystem is one instance, keyed as [a filesystem mounted more than once](#filesystems-mounted-more-than-once) is.
 
-On Linux, a filesystem counts as encrypted when a LUKS volume lies anywhere in the stack of devices beneath it.
+On Linux, a filesystem counts as encrypted when every device beneath it sits on a LUKS volume, whatever is stacked between them; one spanning an encrypted and a plain device does not.
 Its instance carries how that volume is unlocked at boot, as `unlock`: `tpm` or `keyfile` where the machine's crypttab names one, else `unknown`.
 On Windows, a drive counts as encrypted when BitLocker protection is on; a drive whose protection is suspended, or a machine without BitLocker, counts as not encrypted.
 
