@@ -144,6 +144,7 @@ version = "1.1.15"
 dependencies = [
  "age",
  "age-core",
+ "bes-errors",
  "clap",
  "clap-markdown",
  "dialoguer",
@@ -152,9 +153,10 @@ dependencies = [
  "indicatif",
  "itertools 0.15.0",
  "jiff",
- "miette",
  "pinentry",
  "rand 0.10.4",
+ "snafu",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
@@ -195,6 +197,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "819e7219dbd41043ac279b19830f2efc897156490d7fd6ea916720117ee66311"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "annotate-snippets"
+version = "0.12.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0258346f92c78dbc5b336b9a5b27c64447aa10643bc64e651db2edb145361564"
+dependencies = [
+ "anstyle",
+ "memchr",
+ "unicode-width 0.2.2",
 ]
 
 [[package]]
@@ -777,6 +790,7 @@ name = "bestool-kopia"
 version = "0.5.6"
 dependencies = [
  "base64 0.23.1",
+ "bes-errors",
  "bytes",
  "clap",
  "dialoguer",
@@ -790,14 +804,13 @@ dependencies = [
  "hyper-timeout",
  "hyper-util",
  "jiff",
- "miette",
  "quick-xml 0.41.0",
  "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "snafu",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "whoami",
@@ -809,11 +822,12 @@ dependencies = [
 name = "bestool-postgres"
 version = "1.2.5"
 dependencies = [
+ "annotate-snippets",
+ "bes-errors",
  "bytes",
  "fraction 0.17.0",
  "hex",
  "jiff",
- "miette",
  "mobc",
  "mobc-postgres",
  "percent-encoding",
@@ -821,8 +835,8 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "serde_json",
+ "snafu",
  "temp-env",
- "thiserror 2.0.21",
  "tokio",
  "tokio-postgres",
  "tokio-postgres-rustls",
@@ -3772,7 +3786,7 @@ dependencies = [
 name = "improv-wifi"
 version = "0.1.3"
 dependencies = [
- "thiserror 2.0.21",
+ "snafu",
  "tokio",
  "tracing",
  "uuid",
@@ -6389,9 +6403,8 @@ dependencies = [
  "bitvec",
  "embedded-graphics",
  "itertools 0.15.0",
- "miette",
  "rppal",
- "thiserror 2.0.21",
+ "snafu",
  "tracing",
 ]
 
