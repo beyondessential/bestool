@@ -7,7 +7,7 @@ The trigger is `bail!` in expression position warning as future-incompatible (`s
 
 Almost all of it is the eyre-style dynamic report, used the way anyhow is used:
 
-- `miette::Result` / `Report` as the return type in every crate except improv-wifi, including the public APIs of the library crates (canopy, kopia, tamanu, systemd, postgres, psql, algae-cli).
+- `miette::Result` / `Report` as the return type in every crate except improv-wifi, including the public APIs of the library crates (canopy, kopia, tamanu, postgres, psql, algae-cli).
 - `.into_diagnostic()` (around 650 sites), `.wrap_err` / `.wrap_err_with` / `.context` (around 590), `miette!` (around 300), `bail!` (around 210).
 - `downcast_ref` on reports in a few places (broken-pipe detection in psql audit, pg error formatting).
 - `err.chain()` joined with `": "` to get a one-line cause chain (`trim_error` in canopy backup, `describe_error` in self-update, `why` in alertd certificates).
@@ -34,7 +34,7 @@ miette itself has had no release since 7.6.0 (April 2025) and no code change sin
 
 snafu replaces both miette and thiserror, so the workspace ends with one error crate and one derive style.
 
-- **Library crates get typed errors**: alertd, algae-cli, canopy, kopia, postgres, psql, rpi-st7789v2-driver, systemd, tamanu, and improv-wifi (whose thiserror types convert).
+- **Library crates get typed errors**: alertd, algae-cli, canopy, kopia, postgres, psql, rpi-st7789v2-driver, tamanu, and improv-wifi (whose thiserror types convert).
   Every public function returns the crate's own error types, never `Whatever` or a boxed dyn error.
 - **Application code uses a whatever-style type**: bestool, the binaries of algae-cli and psql, and the command entry points those two crates export for bestool to run (algae-cli's `cli` module, psql's REPL and audit CLI entry points), whose callers only ever report the error.
   Everything those entry points call is typed.
@@ -122,10 +122,6 @@ Within a crate, one commit per module (or per small group of related modules).
 - [ ] `bes-errors` tests: chain joining, de-duplication of messages that embed their source, location appended for the application type.
 - [ ] Delete psql's orphaned `src/error.rs`, `src/pool.rs` and `src/pool/` (`manager.rs`, `parse.rs`, `tls.rs`).
 
-### systemd
-
-- [ ] `src/lib.rs`: error enum replacing the ~40 miette sites; manifest swaps `miette` for `snafu`.
-
 ### postgres
 
 - [ ] `src/pool/url.rs`, `src/pool.rs`: error enums; the rustls / `tokio_postgres::Error` downcasts in `pool.rs` stay as `source()` downcasts.
@@ -165,6 +161,7 @@ Within a crate, one commit per module (or per small group of related modules).
 - [ ] `src/config/{container,loader,structure}.rs`: error enums.
 - [ ] `src/secret_key.rs`, `src/seedling.rs`, `src/seedling/oi.rs`: error enums.
 - [ ] `src/server_info.rs`, `src/pm2.rs`, `src/roots.rs`, `src/services.rs`, `src/lib.rs`: error enums.
+- [ ] `src/systemd.rs` (the systemd manager client, ~40 miette sites): error enum.
 
 ### alertd
 
