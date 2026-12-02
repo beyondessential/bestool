@@ -1,0 +1,15 @@
+[package]
+name = "bes-errors"
+version = "0.1.0"
+edition = "2024"
+authors = ["Félix Saparelli <felix@passcod.name>", "BES Developers <contact@bes.au>"]
+license = "GPL-3.0-or-later"
+description = "BES tooling: application error type and error-chain rendering"
+repository = "https://github.com/beyondessential/bestool/tree/main/crates/errors"
+exclude.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+snafu = { workspace = true }
