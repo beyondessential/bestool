@@ -9,21 +9,51 @@
 
 use std::{
 	collections::{BTreeSet, HashSet},
-	io::Write as _,
+	io::{self, Write as _},
 	path::{Path, PathBuf},
 };
 
+use bes_errors::one_line;
 use jiff::{Span, Timestamp, civil::Date, tz::TimeZone};
-use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
+use snafu::{ResultExt as _, Snafu};
 use thread_priority::{ThreadBuilderExt as _, ThreadPriority};
 use tracing::{debug, info, warn};
 
 use super::{
-	lock::Lock,
+	lock::{self, Lock},
 	paths::{self, AuditFile},
-	read::{FramedItem, open},
+	read::{self, FramedItem, open},
 	record::{Record, frame},
 };
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("{} stopped being readable at byte {at}: {error}", path.display()))]
+	StoppedReadable {
+		path: PathBuf,
+		at: u64,
+		error: String,
+	},
+	#[snafu(display("clearing {}", path.display()))]
+	ClearTemp { path: PathBuf, source: io::Error },
+	#[snafu(display("creating {}", path.display()))]
+	CreateDayFile { path: PathBuf, source: io::Error },
+	#[snafu(display("compressing {}", path.display()))]
+	Compress { path: PathBuf, source: io::Error },
+	#[snafu(display("synchronising {}", path.display()))]
+	SyncDayFile { path: PathBuf, source: io::Error },
+	#[snafu(display("renaming {} into place", path.display()))]
+	RenameDayFile { path: PathBuf, source: io::Error },
+	#[snafu(transparent)]
+	Lock { source: lock::Error },
+	#[snafu(transparent)]
+	Paths { source: paths::Error },
+	#[snafu(transparent)]
+	Read { source: read::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// How long segments are left uncompacted after the day they cover, so the last
 /// fortnight of the log can always be read with ordinary text tools.
@@ -85,7 +115,7 @@ pub fn run(dir: &Path) -> Result<CompactionReport> {
 	// cannot be done does not stop the rest: giving up here would leave folding
 	// and the retention deletion undone for as long as the import kept failing.
 	if let Err(err) = super::legacy::import(dir, &lock) {
-		warn!(?err, "could not import the legacy audit store");
+		warn!(err = %one_line(&err), "could not import the legacy audit store");
 	}
 
 	let today = Timestamp::now().to_zoned(TimeZone::UTC).date();
@@ -101,7 +131,7 @@ pub fn run(dir: &Path) -> Result<CompactionReport> {
 		match fold(dir, date) {
 			Ok(0) => debug!(%date, "nothing folded for this day, trying the next"),
 			Ok(consumed) => report.folded.push((date, consumed)),
-			Err(err) => warn!(?err, %date, "could not fold audit segments"),
+			Err(err) => warn!(err = %one_line(&err), %date, "could not fold audit segments"),
 		}
 	}
 
@@ -245,10 +275,7 @@ fn fold(dir: &Path, date: Date) -> Result<usize> {
 				// What was read is not known to be all the file holds, and
 				// folding would delete the original, so the day is left alone.
 				FramedItem::Failed { at, error } => {
-					return Err(miette!(
-						"{} stopped being readable at byte {at}: {error}",
-						path.display()
-					));
+					return StoppedReadableSnafu { path, at, error }.fail();
 				}
 			}
 		}
@@ -279,29 +306,24 @@ fn fold(dir: &Path, date: Date) -> Result<usize> {
 		// narrowed a symlink left at it would otherwise have compaction
 		// overwrite whatever it points at.
 		if temp.exists() {
-			std::fs::remove_file(&temp)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("clearing {}", temp.display()))?;
+			std::fs::remove_file(&temp).context(ClearTempSnafu { path: &temp })?;
 		}
 		let file = paths::private()
 			.create_new(true)
 			.write(true)
 			.open(&temp)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("creating {}", temp.display()))?;
-		let mut encoder = zstd::Encoder::new(file, LEVEL).into_diagnostic()?;
+			.context(CreateDayFileSnafu { path: &temp })?;
+		let mut encoder = zstd::Encoder::new(file, LEVEL).context(CompressSnafu { path: &temp })?;
 		for (_, json) in &records {
-			encoder.write_all(&frame(json)).into_diagnostic()?;
+			encoder
+				.write_all(&frame(json))
+				.context(CompressSnafu { path: &temp })?;
 		}
-		let file = encoder.finish().into_diagnostic()?;
-		file.sync_all()
-			.into_diagnostic()
-			.wrap_err_with(|| format!("synchronising {}", temp.display()))?;
+		let file = encoder.finish().context(CompressSnafu { path: &temp })?;
+		file.sync_all().context(SyncDayFileSnafu { path: &temp })?;
 	}
 
-	std::fs::rename(&temp, &final_path)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("renaming {} into place", temp.display()))?;
+	std::fs::rename(&temp, &final_path).context(RenameDayFileSnafu { path: &temp })?;
 
 	// Each segment's lock is released only as that segment goes, and not before
 	// the day file naming it is in place: deleting a file that is still open is
@@ -393,7 +415,7 @@ pub fn spawn(dir: PathBuf) {
 			match run(&dir) {
 				Ok(report) if report.did_nothing() => debug!("audit compaction folded nothing"),
 				Ok(report) => debug!(?report, "audit compaction done"),
-				Err(err) => warn!(?err, "audit compaction failed"),
+				Err(err) => warn!(err = %one_line(&err), "audit compaction failed"),
 			}
 		});
 

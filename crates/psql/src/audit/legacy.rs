@@ -9,14 +9,14 @@
 
 use std::{
 	collections::{HashMap, HashSet},
-	io::{BufWriter, Write as _},
+	io::{self, BufWriter, IntoInnerError, Write as _},
 	path::{Path, PathBuf},
 };
 
 use jiff::Timestamp;
-use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
 use redb::{Database, ReadableDatabase as _, ReadableTable as _, TableDefinition};
 use serde::Deserialize;
+use snafu::{ResultExt as _, Snafu};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -29,6 +29,44 @@ use super::{
 	tailscale::TailscalePeer,
 	writer::date_of,
 };
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("writing {}", path.display()))]
+	WriteSegment { path: PathBuf, source: io::Error },
+	#[snafu(display("clearing {}", path.display()))]
+	ClearPart { path: PathBuf, source: io::Error },
+	#[snafu(display("opening {}", path.display()))]
+	OpenSegment { path: PathBuf, source: io::Error },
+	#[snafu(display("synchronising {}", path.display()))]
+	SyncSegment { path: PathBuf, source: io::Error },
+	#[snafu(display("moving {} into place", path.display()))]
+	MoveIntoPlace { path: PathBuf, source: io::Error },
+	#[snafu(display("opening legacy audit store {}", path.display()))]
+	OpenStore {
+		path: PathBuf,
+		source: redb::DatabaseError,
+	},
+	#[snafu(display("starting a read of legacy audit store {}", path.display()))]
+	BeginRead {
+		path: PathBuf,
+		source: redb::TransactionError,
+	},
+	#[snafu(display("reading records from legacy audit store {}", path.display()))]
+	ReadRecords {
+		path: PathBuf,
+		source: redb::StorageError,
+	},
+	#[snafu(display("serialising an imported audit record"))]
+	SerialiseRecord { source: serde_json::Error },
+	#[snafu(display("writing an imported audit record"))]
+	WriteRecord { source: io::Error },
+	#[snafu(transparent)]
+	Paths { source: paths::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// The table the old store kept its records in, keyed by microsecond timestamp.
 const HISTORY_TABLE: TableDefinition<'_, u64, &str> = TableDefinition::new("history");
@@ -143,10 +181,7 @@ impl Open {
 
 		while self.writing.len() >= OPEN_AT_ONCE {
 			let (_, path, mut writer) = self.writing.remove(0);
-			writer
-				.flush()
-				.into_diagnostic()
-				.wrap_err_with(|| format!("writing {}", path.display()))?;
+			writer.flush().context(WriteSegmentSnafu { path })?;
 		}
 
 		let final_path = dir.join(paths::segment_name(date, instance));
@@ -159,17 +194,14 @@ impl Open {
 		// that did not finish, and goes first.
 		let file = if first {
 			if path.exists() {
-				std::fs::remove_file(&path)
-					.into_diagnostic()
-					.wrap_err_with(|| format!("clearing {}", path.display()))?;
+				std::fs::remove_file(&path).context(ClearPartSnafu { path: &path })?;
 			}
 			self.started.push((key, final_path));
 			paths::private().create_new(true).write(true).open(&path)
 		} else {
 			paths::private().append(true).open(&path)
 		}
-		.into_diagnostic()
-		.wrap_err_with(|| format!("opening {}", path.display()))?;
+		.context(OpenSegmentSnafu { path: &path })?;
 
 		self.writing.push((key, path, BufWriter::new(file)));
 		let (_, _, writer) = self.writing.last_mut().expect("just pushed");
@@ -179,15 +211,13 @@ impl Open {
 	/// Get everything buffered onto disk and move it into place.
 	fn adopt(mut self) -> Result<()> {
 		for (_, path, mut writer) in std::mem::take(&mut self.writing) {
-			writer
-				.flush()
-				.into_diagnostic()
-				.wrap_err_with(|| format!("writing {}", path.display()))?;
+			writer.flush().context(WriteSegmentSnafu { path: &path })?;
 			writer
 				.into_inner()
-				.map_err(|err| miette!("flushing an imported audit segment: {err}"))?
+				.map_err(IntoInnerError::into_error)
+				.context(WriteSegmentSnafu { path: &path })?
 				.sync_all()
-				.into_diagnostic()?;
+				.context(SyncSegmentSnafu { path: &path })?;
 		}
 
 		for (_, final_path) in &self.started {
@@ -197,9 +227,7 @@ impl Open {
 			if let Ok(file) = std::fs::File::open(&part) {
 				file.sync_all().ok();
 			}
-			std::fs::rename(&part, final_path)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("moving {} into place", part.display()))?;
+			std::fs::rename(&part, final_path).context(MoveIntoPlaceSnafu { path: &part })?;
 		}
 
 		Ok(())
@@ -257,7 +285,7 @@ pub fn import(dir: &Path, _lock: &Lock) -> Result<usize> {
 		match import_file(dir, path, anonymous, &mut sessions, &mut open, &mut taken) {
 			Ok(count) => imported += count,
 			Err(err) => {
-				warn!(?err, ?path, "could not import a legacy audit file");
+				warn!(err = %bes_errors::one_line(&err), ?path, "could not import a legacy audit file");
 				open.abandon();
 				return Ok(0);
 			}
@@ -305,18 +333,16 @@ fn import_file(
 	open: &mut Open,
 	taken: &mut HashSet<u64>,
 ) -> Result<usize> {
-	let db = Database::open(path)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("opening legacy audit store {}", path.display()))?;
-	let read = db.begin_read().into_diagnostic()?;
+	let db = Database::open(path).context(OpenStoreSnafu { path })?;
+	let read = db.begin_read().context(BeginReadSnafu { path })?;
 	let Ok(table) = read.open_table(HISTORY_TABLE) else {
 		debug!(?path, "legacy audit file holds no records");
 		return Ok(0);
 	};
 
 	let mut imported = 0;
-	for row in table.iter().into_diagnostic()? {
-		let (key, value) = row.into_diagnostic()?;
+	for row in table.iter().context(ReadRecordsSnafu { path })? {
+		let (key, value) = row.context(ReadRecordsSnafu { path })?;
 		if !taken.insert(key.value()) {
 			// Already taken across from an earlier file: main and its copies
 			// hold the same records, and a statement ran once.
@@ -422,8 +448,8 @@ fn append(
 	};
 	session.next_seq += 1;
 
-	let json = record.to_json().into_diagnostic()?;
-	file.write_all(&frame(&json)).into_diagnostic()?;
+	let json = record.to_json().context(SerialiseRecordSnafu)?;
+	file.write_all(&frame(&json)).context(WriteRecordSnafu)?;
 	session.prev = hash(&json);
 	Ok(())
 }
