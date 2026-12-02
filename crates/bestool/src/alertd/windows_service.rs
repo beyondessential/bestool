@@ -585,7 +585,7 @@ pub fn uninstall_service() -> Result<()> {
 		.map_err(|e| {
 			let error_msg = e.to_string();
 			if error_msg.contains("not found") || error_msg.contains("ERROR_SERVICE_DOES_NOT_EXIST") {
-				AppError::without_source(format!("Service 'bestool-alertd' not found.\n\nThe service doesn't appear to be installed. No action needed."))
+				AppError::without_source("Service 'bestool-alertd' not found.\n\nThe service doesn't appear to be installed. No action needed.".into())
 			} else if error_msg.contains("Access is denied") || error_msg.contains("ERROR_ACCESS_DENIED") {
 				AppError::without_source(format!("Failed to open service: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", error_msg))
 			} else {
@@ -625,7 +625,7 @@ pub fn uninstall_service() -> Result<()> {
 		.map_err(|e| {
 			let error_msg = e.to_string();
 			if error_msg.contains("marked for deletion") || error_msg.contains("ERROR_SERVICE_MARKED_FOR_DELETE") {
-				AppError::without_source(format!("Service is already marked for deletion. It will be removed after the next restart."))
+				AppError::without_source("Service is already marked for deletion. It will be removed after the next restart.".into())
 			} else {
 				AppError::without_source(format!("Failed to delete service: {}\n\nTroubleshoot:\n  - Ensure no processes are using this service\n  - The service may need to be restarted first\n  - Check Windows Event Viewer for more details\n  - You may need to restart Windows and try again", error_msg))
 			}
@@ -662,9 +662,9 @@ pub fn configure_recovery() -> Result<()> {
 			let error_msg = e.to_string();
 			if error_msg.contains("not found") || error_msg.contains("ERROR_SERVICE_DOES_NOT_EXIST")
 			{
-				AppError::without_source(format!(
-					"Service 'bestool-alertd' not found.\n\nInstall the service first with: bestool-alertd install"
-				))
+				AppError::without_source(
+					"Service 'bestool-alertd' not found.\n\nInstall the service first with: bestool-alertd install".into()
+				)
 			} else if error_msg.contains("Access is denied")
 				|| error_msg.contains("ERROR_ACCESS_DENIED")
 			{
@@ -708,7 +708,7 @@ pub fn is_recovery_configured() -> Result<bool> {
 			let error_msg = e.to_string();
 			if error_msg.contains("not found") || error_msg.contains("ERROR_SERVICE_DOES_NOT_EXIST")
 			{
-				AppError::without_source(format!("Service 'bestool-alertd' not found."))
+				AppError::without_source("Service 'bestool-alertd' not found.".into())
 			} else {
 				AppError::without_source(format!("Failed to open service: {}", error_msg))
 			}
