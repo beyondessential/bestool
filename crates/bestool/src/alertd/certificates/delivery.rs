@@ -95,7 +95,11 @@ pub async fn handle_certificate(
 		peer::caller_permitted(certificates.permitted(), ends.remote, ends.local).await
 	{
 		warn!(peer = %ends.remote, err = %one_line(&err), "refused a certificate request");
-		return (StatusCode::FORBIDDEN, one_line(&err).to_string()).into_response();
+		return (
+			StatusCode::FORBIDDEN,
+			one_line(&err).without_locations().to_string(),
+		)
+			.into_response();
 	}
 
 	// A request naming no name names nothing this is responsible for, so it

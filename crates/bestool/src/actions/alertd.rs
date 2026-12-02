@@ -356,7 +356,7 @@ fn backup_runner() -> crate::alertd::BackupRunner {
 					let event = match run.await {
 						Ok(Ok(())) => json!({"event": "done", "success": true}),
 						Ok(Err(err)) => {
-							json!({"event": "error", "success": false, "message": one_line(&err).to_string()})
+							json!({"event": "error", "success": false, "message": one_line(&err).without_locations().to_string()})
 						}
 						Err(join) => json!({
 							"event": "error", "success": false,

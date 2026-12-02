@@ -268,7 +268,10 @@ async fn on_demand_update(ctx: TaskContext, failed: SharedFailure) -> TaskEndpoi
 			Err(err) => {
 				return TaskEndpointResponse::Error {
 					status: 502,
-					message: format!("could not check latest version: {}", one_line(&err)),
+					message: format!(
+						"could not check latest version: {}",
+						one_line(&err).without_locations()
+					),
 				};
 			}
 		}
