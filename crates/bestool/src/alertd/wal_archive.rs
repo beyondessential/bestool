@@ -6,3 +6,4 @@
 
 mod cluster;
 mod conf;
+mod settings;

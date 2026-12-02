@@ -6,11 +6,20 @@
 //! valid and re-fetches when they aren't, so a kopia run outlives any single
 //! issuance.
 
-use std::{future::Future, pin::Pin, sync::Arc};
+use std::{
+	future::Future,
+	pin::Pin,
+	sync::{
+		Arc,
+		atomic::{AtomicU64, Ordering},
+	},
+};
 
 use bestool_canopy::{
 	CanopyClient, CanopyTransport,
-	schema::{BackupCredentialsArgs, BackupPurpose, CredentialProcessOutput},
+	schema::{
+		BackupCredentialsArgs, BackupPurpose, CredentialProcessOutput, WalArchiveCredentialsArgs,
+	},
 };
 use jiff::{Timestamp, ToSpan};
 use tokio::sync::Mutex;
@@ -34,6 +43,8 @@ type Refresher = Arc<
 pub struct CanopyCredentialProvider {
 	refresh: Refresher,
 	cached: Mutex<Option<CredentialProcessOutput>>,
+	/// How many times credentials have been fetched.
+	refreshes: AtomicU64,
 }
 
 impl CanopyCredentialProvider {
@@ -66,11 +77,43 @@ impl CanopyCredentialProvider {
 		Self::with_refresher(refresh)
 	}
 
+	/// Build a provider that fetches credentials to archive the WAL of the
+	/// cluster whose base backups are of `backup_type`, which Canopy must name to
+	/// archive.
+	// spec: WARC
+	pub fn for_wal_archive<T: CanopyTransport + 'static>(
+		client: Arc<CanopyClient<T>>,
+		backup_type: String,
+	) -> Self {
+		let refresh: Refresher = Arc::new(move || {
+			let client = client.clone();
+			let backup_type = backup_type.clone();
+			Box::pin(async move {
+				client
+					.wal_archive_credentials(
+						&WalArchiveCredentialsArgs::builder()
+							.type_(backup_type)
+							.build(),
+					)
+					.await
+					.map_err(|err| bes_errors::one_line(&err).to_string())
+			})
+		});
+		Self::with_refresher(refresh)
+	}
+
 	fn with_refresher(refresh: Refresher) -> Self {
 		Self {
 			refresh,
 			cached: Mutex::new(None),
+			refreshes: AtomicU64::new(0),
 		}
+	}
+
+	/// How many times credentials have been fetched so far, which changes each
+	/// time they are refreshed.
+	pub fn refreshes(&self) -> u64 {
+		self.refreshes.load(Ordering::Relaxed)
 	}
 }
 
@@ -93,6 +136,7 @@ impl CredentialProvider for CanopyCredentialProvider {
 					.await
 					.map_err(|err| -> BoxError { err.into() })?;
 				*cached = Some(fresh);
+				self.refreshes.fetch_add(1, Ordering::Relaxed);
 			}
 			let creds = cached.as_ref().expect("cache populated above");
 			Ok(Credentials {
@@ -140,6 +184,17 @@ mod tests {
 		// Still valid: second call serves the cache, no re-fetch.
 		provider.credentials().await.unwrap();
 		assert_eq!(calls.load(Ordering::SeqCst), 1);
+	}
+
+	#[tokio::test]
+	async fn counts_each_fetch() {
+		let provider = CanopyCredentialProvider::with_refresher(Arc::new(|| {
+			Box::pin(async { Ok(creds_expiring("2026-01-01T00:00:00Z")) })
+		}));
+		assert_eq!(provider.refreshes(), 0);
+		provider.credentials().await.unwrap();
+		provider.credentials().await.unwrap();
+		assert_eq!(provider.refreshes(), 2, "expired creds are fetched again");
 	}
 
 	#[test]

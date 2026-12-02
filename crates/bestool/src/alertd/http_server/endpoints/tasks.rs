@@ -44,14 +44,14 @@ pub async fn handle_task_endpoint(
 			.into_response();
 	};
 
+	if mounted.post_only && method != Method::POST {
+		return (
+			StatusCode::METHOD_NOT_ALLOWED,
+			format!("/tasks/{task}/{endpoint} changes state, so it takes a POST"),
+		)
+			.into_response();
+	}
 	if mounted.guarded {
-		if method != Method::POST {
-			return (
-				StatusCode::METHOD_NOT_ALLOWED,
-				format!("/tasks/{task}/{endpoint} changes state, so it takes a POST"),
-			)
-				.into_response();
-		}
 		// The superuser only. `--permit-cert-user` names the user the front end
 		// runs as so it can fetch a certificate during a handshake; that is not
 		// a licence to publish DNS records or spend orders.
@@ -129,6 +129,7 @@ mod tests {
 		for endpoint in [
 			TaskEndpoint::open("status", Arc::new(answer)),
 			TaskEndpoint::guarded("mutate", Arc::new(answer)),
+			TaskEndpoint::posted("post", Arc::new(answer)),
 		] {
 			endpoints.insert(("t".to_string(), endpoint.name.to_string()), endpoint);
 		}
@@ -175,6 +176,21 @@ mod tests {
 			.await
 			.unwrap();
 		assert_eq!(response.status(), 405);
+	}
+
+	/// An endpoint that takes a POST from anyone refuses a GET, and answers any
+	/// caller's POST: the postgres user's archive command is not the superuser.
+	#[tokio::test]
+	async fn a_posted_endpoint_takes_a_post_from_any_caller_and_refuses_a_get() {
+		let base = serve().await;
+		let response = reqwest::get(format!("{base}/tasks/t/post")).await.unwrap();
+		assert_eq!(response.status(), 405);
+		let response = reqwest::Client::new()
+			.post(format!("{base}/tasks/t/post"))
+			.send()
+			.await
+			.unwrap();
+		assert_eq!(response.status(), 200);
 	}
 
 	/// And a POST from anyone but the superuser is refused, so an unprivileged

@@ -82,6 +82,14 @@ pub struct TaskEndpoint {
 	/// which needs no CORS permission to take effect. POST closes the second and
 	/// identifying the caller closes the first.
 	pub guarded: bool,
+	/// Whether the endpoint answers only to a POST, whoever the caller is.
+	///
+	/// For an endpoint that any local user may reach but that changes state,
+	/// such as one the postgres user's archive command calls: the method keeps
+	/// a page loaded in a browser on the host from triggering it, and what the
+	/// endpoint does is limited by what it checks of the request, not by who
+	/// asks. Always true of a [`guarded`](Self::guarded) endpoint.
+	pub post_only: bool,
 }
 
 impl TaskEndpoint {
@@ -91,6 +99,17 @@ impl TaskEndpoint {
 			name,
 			handler,
 			guarded: false,
+			post_only: false,
+		}
+	}
+
+	/// An endpoint any local caller may POST to. See [`TaskEndpoint::post_only`].
+	pub fn posted(name: &'static str, handler: TaskEndpointHandler) -> Self {
+		Self {
+			name,
+			handler,
+			guarded: false,
+			post_only: true,
 		}
 	}
 
@@ -100,6 +119,7 @@ impl TaskEndpoint {
 			name,
 			handler,
 			guarded: true,
+			post_only: true,
 		}
 	}
 }
