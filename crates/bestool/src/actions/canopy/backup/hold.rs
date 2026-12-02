@@ -16,9 +16,10 @@
 
 use std::path::{Path, PathBuf};
 
+use bes_errors::Result;
 use jiff::Timestamp;
-use miette::{Context as _, IntoDiagnostic as _, Result, bail};
 use serde::{Deserialize, Serialize};
+use snafu::{ResultExt as _, whatever};
 use tracing::{debug, warn};
 
 /// A capture retained on the device, as stored on disk.
@@ -215,17 +216,13 @@ pub async fn save(record: &HoldRecord) -> Result<()> {
 	let dir = records_dir();
 	tokio::fs::create_dir_all(&dir)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", dir.display()))?;
+		.with_whatever_context(|_| format!("creating {}", dir.display()))?;
 
 	let path = record_path(&record.id);
-	let json = serde_json::to_vec_pretty(record)
-		.into_diagnostic()
-		.wrap_err("serialising the hold record")?;
+	let json = serde_json::to_vec_pretty(record).whatever_context("serialising the hold record")?;
 	tokio::fs::write(&path, &json)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("writing {}", path.display()))?;
+		.with_whatever_context(|_| format!("writing {}", path.display()))?;
 	debug!(id = %record.id, path = %path.display(), "wrote hold record");
 	Ok(())
 }
@@ -235,9 +232,8 @@ pub async fn load(id: &str) -> Result<HoldRecord> {
 	let path = record_path(id);
 	let json = tokio::fs::read(&path)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("no hold {id:?} on this device ({})", path.display()))?;
-	parse(&json).wrap_err_with(|| format!("reading {}", path.display()))
+		.with_whatever_context(|_| format!("no hold {id:?} on this device ({})", path.display()))?;
+	parse(&json).with_whatever_context(|_| format!("reading {}", path.display()))
 }
 
 /// Every hold record on the device, oldest capture first. A record that can't be
@@ -249,25 +245,31 @@ pub async fn list() -> Result<Vec<HoldRecord>> {
 		Ok(entries) => entries,
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
 		Err(err) => {
-			return Err(err)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("reading {}", dir.display()));
+			return Err(err).with_whatever_context(|_| format!("reading {}", dir.display()));
 		}
 	};
 
 	let mut records = Vec::new();
-	while let Some(entry) = entries.next_entry().await.into_diagnostic()? {
+	while let Some(entry) = entries
+		.next_entry()
+		.await
+		.with_whatever_context(|_| format!("reading {}", dir.display()))?
+	{
 		let path = entry.path();
 		if path.extension().is_none_or(|ext| ext != "json") {
 			continue;
 		}
 		match tokio::fs::read(&path)
 			.await
-			.into_diagnostic()
+			.whatever_context("reading the hold record")
 			.and_then(|j| parse(&j))
 		{
 			Ok(record) => records.push(record),
-			Err(err) => warn!("skipping unreadable hold record {}: {err}", path.display()),
+			Err(err) => warn!(
+				"skipping unreadable hold record {}: {}",
+				path.display(),
+				bes_errors::one_line(&err)
+			),
 		}
 	}
 	records.sort_by_key(|record| record.taken_at.unwrap_or(record.held_at));
@@ -275,9 +277,7 @@ pub async fn list() -> Result<Vec<HoldRecord>> {
 }
 
 fn parse(json: &[u8]) -> Result<HoldRecord> {
-	serde_json::from_slice(json)
-		.into_diagnostic()
-		.wrap_err("parsing the hold record")
+	serde_json::from_slice(json).whatever_context("parsing the hold record")
 }
 
 /// Remove a hold's record, leaving its capture alone.
@@ -286,9 +286,7 @@ pub async fn remove_record(id: &str) -> Result<()> {
 	match tokio::fs::remove_file(&path).await {
 		Ok(()) => Ok(()),
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-		Err(err) => Err(err)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("removing {}", path.display())),
+		Err(err) => Err(err).with_whatever_context(|_| format!("removing {}", path.display())),
 	}
 }
 
@@ -395,7 +393,7 @@ async fn vss_present(_shadow_id: &str, junction: &Path) -> bool {
 /// the shell puts it where both can see it.
 pub async fn reattach(capture: &HeldCapture) -> Result<()> {
 	if !capture.exposes_separately() {
-		bail!(
+		whatever!(
 			"reattaching a {} capture is not supported; nothing exposes it separately",
 			capture.backend()
 		);
@@ -422,7 +420,7 @@ pub async fn reattach(capture: &HeldCapture) -> Result<()> {
 			shadow_id,
 			junction,
 		} => reattach_vss(shadow_id, junction).await,
-		other => bail!(
+		other => whatever!(
 			"reattaching a {} capture is not supported; nothing exposes it separately",
 			other.backend()
 		),
@@ -473,7 +471,7 @@ async fn reattach_vss(shadow_id: &str, junction: &Path) -> Result<()> {
 /// Only the host that made the shadow can rebuild the junction to it.
 #[cfg(not(windows))]
 async fn reattach_vss(_shadow_id: &str, _junction: &Path) -> Result<()> {
-	bail!("a shadow copy can only be reattached on the Windows host that holds it")
+	whatever!("a shadow copy can only be reattached on the Windows host that holds it")
 }
 
 #[cfg(windows)]
@@ -483,7 +481,7 @@ async fn release_vss(shadow_id: &str, junction: &Path) -> Result<()> {
 
 #[cfg(not(windows))]
 async fn release_vss(shadow_id: &str, _junction: &Path) -> Result<()> {
-	miette::bail!("hold {shadow_id} holds a Windows shadow copy, which only Windows can release")
+	whatever!("hold {shadow_id} holds a Windows shadow copy, which only Windows can release")
 }
 
 #[cfg(test)]

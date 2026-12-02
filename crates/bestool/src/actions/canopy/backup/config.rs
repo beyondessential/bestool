@@ -10,8 +10,9 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use miette::{Context as _, IntoDiagnostic as _, Result, bail};
+use bes_errors::Result;
 use serde::Deserialize;
+use snafu::{ResultExt as _, whatever};
 use tracing::warn;
 
 use super::method::{Method, PostgresqlConfig, SimpleConfig, TamanuSecretKeyConfig};
@@ -106,19 +107,19 @@ impl RawDef {
 			(Some(simple), None, None) => Method::Simple(simple),
 			(None, Some(postgresql), None) => Method::Postgresql(postgresql),
 			(None, None, Some(secret_key)) => Method::TamanuSecretKey(secret_key),
-			(None, None, None) => bail!(
+			(None, None, None) => whatever!(
 				"backup def '{}' has no method table; add exactly one of [simple], [postgresql] \
 				 or [tamanu_secret_key]",
 				self.r#type
 			),
-			_ => bail!(
+			_ => whatever!(
 				"backup def '{}' has more than one method table; exactly one of [simple], \
 				 [postgresql] or [tamanu_secret_key] is allowed",
 				self.r#type
 			),
 		};
 		if self.after.as_deref() == Some(self.r#type.as_str()) {
-			bail!(
+			whatever!(
 				"backup def '{}' declares itself as its own `after`",
 				self.r#type
 			);
@@ -138,9 +139,7 @@ impl RawDef {
 
 /// Parse a single def from TOML text.
 pub fn parse_def(text: &str) -> Result<BackupDef> {
-	let raw: RawDef = toml::from_str(text)
-		.into_diagnostic()
-		.wrap_err("parsing backup definition TOML")?;
+	let raw: RawDef = toml::from_str(text).whatever_context("parsing backup definition TOML")?;
 	raw.into_def()
 }
 
@@ -176,8 +175,7 @@ pub async fn load_dir(dir: &Path) -> Result<Vec<BackupDef>> {
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
 		Err(err) => {
 			return Err(err)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("reading backups dir {}", dir.display()));
+				.with_whatever_context(|_| format!("reading backups dir {}", dir.display()));
 		}
 	};
 
@@ -185,8 +183,7 @@ pub async fn load_dir(dir: &Path) -> Result<Vec<BackupDef>> {
 	while let Some(entry) = entries
 		.next_entry()
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("listing backups dir {}", dir.display()))?
+		.with_whatever_context(|_| format!("listing backups dir {}", dir.display()))?
 	{
 		let path = entry.path();
 		if path.extension().and_then(|e| e.to_str()) != Some("toml") {
@@ -194,9 +191,8 @@ pub async fn load_dir(dir: &Path) -> Result<Vec<BackupDef>> {
 		}
 		let text = tokio::fs::read_to_string(&path)
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("reading backup def {}", path.display()))?;
-		let def = parse_def(&text).wrap_err_with(|| format!("in {}", path.display()))?;
+			.with_whatever_context(|_| format!("reading backup def {}", path.display()))?;
+		let def = parse_def(&text).with_whatever_context(|_| format!("in {}", path.display()))?;
 		defs.push(def);
 	}
 	defs.sort_by(|a, b| a.r#type.cmp(&b.r#type));

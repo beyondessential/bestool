@@ -91,7 +91,7 @@ impl ProgressReporter {
 			loop {
 				let args = build_args(run_id, &backup_type, purpose, &traffic, cell.as_deref());
 				if let Err(err) = client.backup_progress(&args).await {
-					debug!(%err, "posting backup progress to canopy failed (ignored)");
+					debug!(err = %bes_errors::one_line(&err), "posting backup progress to canopy failed (ignored)");
 				}
 				tokio::time::sleep(SAMPLE_INTERVAL).await;
 			}

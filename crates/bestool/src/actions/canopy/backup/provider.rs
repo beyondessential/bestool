@@ -55,7 +55,7 @@ impl CanopyCredentialProvider {
 							.build(),
 					)
 					.await
-					.map_err(|err| format!("{err}"))
+					.map_err(|err| bes_errors::one_line(&err).to_string())
 			})
 		});
 		Self::with_refresher(refresh)

@@ -12,9 +12,10 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use bes_errors::Result;
 use jiff::Timestamp;
-use miette::{Context as _, Result, bail};
 use serde::Deserialize;
+use snafu::{ResultExt as _, whatever};
 use tracing::{debug, info};
 
 mod holders;
@@ -306,7 +307,7 @@ impl Method {
 			// leak if it ever is reached.
 			Teardown::Simple(cleanup) => {
 				super::simple::teardown(cleanup).await?;
-				bail!(
+				whatever!(
 					"the simple method captures a live view of {}, not a point in time, \
 					 so it cannot be held as a rollback point",
 					source.display()
@@ -316,7 +317,7 @@ impl Method {
 			Teardown::SecretKey { view, staged } => {
 				super::simple::teardown(view).await?;
 				tokio::fs::remove_dir_all(&staged).await.ok();
-				bail!("the tamanu_secret_key method cannot be held as a rollback point")
+				whatever!("the tamanu_secret_key method cannot be held as a rollback point")
 			}
 			Teardown::Btrfs(mounts) => super::postgresql::btrfs::hold(mounts, id, &source).await,
 			Teardown::Lvm(snapshot) => super::postgresql::lvm::hold(snapshot, id, &source).await,
@@ -397,7 +398,7 @@ impl Method {
 						report(&target, record, &summary);
 						Ok(())
 					}
-					Err(err) => Err(err).wrap_err_with(|| {
+					Err(err) => Err(err).with_whatever_context(|_| {
 						format!(
 							"{} is part-way through a restore from hold {} and is not usable; \
 							 the hold is untouched, so run the same command again to finish it",
@@ -557,7 +558,7 @@ pub fn ensure_not_clobbering_in_place(target: &Path, clobber: bool) -> Result<()
 	if clobber {
 		return Ok(());
 	}
-	bail!(
+	whatever!(
 		"restoring in place writes over {} with no copy of it kept, so a failure \
 		 partway leaves the data neither as it was nor as it was captured; \
 		 confirm with --clobber-existing-data-yes-i-am-sure, or interactively",
@@ -570,7 +571,7 @@ pub fn ensure_not_clobbering(target: &Path, clobber: bool) -> Result<()> {
 	if clobber || !dir_has_entries(target) {
 		return Ok(());
 	}
-	bail!(
+	whatever!(
 		"{} already contains data; refusing to overwrite without confirmation \
 		 (pass --clobber-existing-data-yes-i-am-sure, or confirm interactively)",
 		target.display()
@@ -587,31 +588,30 @@ pub fn dir_has_entries(path: &Path) -> bool {
 /// Move `staging` into place at `target`, keeping any existing `target` as
 /// `<target>.old`. Both must be on the same filesystem (atomic rename).
 pub(super) async fn replace_dir(staging: &Path, target: &Path) -> Result<()> {
-	use miette::{Context as _, IntoDiagnostic as _};
-
 	if target.exists() {
 		let backup = with_extension_suffix(target, "old");
 		if backup.exists() {
 			tokio::fs::remove_dir_all(&backup)
 				.await
-				.into_diagnostic()
-				.wrap_err_with(|| format!("removing stale {}", backup.display()))?;
+				.with_whatever_context(|_| format!("removing stale {}", backup.display()))?;
 		}
-		rename_when_free(target, &backup).await.wrap_err_with(|| {
-			format!(
-				"moving {} aside to {}{}",
-				target.display(),
-				backup.display(),
-				holders::describe_holders(target)
-			)
-		})?;
+		rename_when_free(target, &backup)
+			.await
+			.with_whatever_context(|_| {
+				format!(
+					"moving {} aside to {}{}",
+					target.display(),
+					backup.display(),
+					holders::describe_holders(target)
+				)
+			})?;
 	}
 	if let Some(parent) = target.parent() {
 		tokio::fs::create_dir_all(parent).await.ok();
 	}
 	rename_when_free(staging, target)
 		.await
-		.wrap_err_with(|| format!("moving restored data into {}", target.display()))
+		.with_whatever_context(|_| format!("moving restored data into {}", target.display()))
 }
 
 /// How long to keep retrying a rename that fails because the tree is still busy.
@@ -629,8 +629,6 @@ const BUSY_RETRY_FOR: Duration = Duration::from_secs(10);
 /// being renamed. A cross-device move never clears on its own, so it fails at
 /// once with the fix (relocate staging); any other error returns immediately.
 async fn rename_when_free(from: &Path, to: &Path) -> Result<()> {
-	use miette::IntoDiagnostic as _;
-
 	let deadline = Instant::now() + BUSY_RETRY_FOR;
 	let mut backoff = Duration::from_millis(100);
 	loop {
@@ -638,8 +636,9 @@ async fn rename_when_free(from: &Path, to: &Path) -> Result<()> {
 			Ok(()) => return Ok(()),
 			Err(err) if is_busy(&err) && Instant::now() + backoff < deadline => {
 				debug!(
-					"{} is busy ({err}); retrying in {backoff:?}",
-					from.display()
+					"{} is busy ({}); retrying in {backoff:?}",
+					from.display(),
+					bes_errors::one_line(&err)
 				);
 				tokio::time::sleep(backoff).await;
 				backoff = (backoff * 2).min(Duration::from_secs(1));
@@ -648,7 +647,7 @@ async fn rename_when_free(from: &Path, to: &Path) -> Result<()> {
 			// are on different filesystems. Fail with the fix rather than let the
 			// caller's retry loop spin on an unclearable error forever.
 			Err(err) if is_cross_device(&err) => {
-				bail!(
+				whatever!(
 					"cannot move {} to {}: they are on different filesystems, so the \
 					 swap can't be an atomic rename. Set `staging_dir` in the backup \
 					 def to a path on the same filesystem as {}, then retry.",
@@ -657,7 +656,9 @@ async fn rename_when_free(from: &Path, to: &Path) -> Result<()> {
 					to.display(),
 				);
 			}
-			Err(err) => return Err(err).into_diagnostic(),
+			Err(err) => {
+				return Err(err).with_whatever_context(|_| format!("renaming {}", from.display()));
+			}
 		}
 	}
 }
