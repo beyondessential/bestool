@@ -37,7 +37,7 @@ snafu replaces both miette and thiserror, so the workspace ends with one error c
 - **Library crates get typed errors**: alertd, algae-cli, canopy, kopia, postgres, psql, rpi-st7789v2-driver, systemd, tamanu, and improv-wifi (whose thiserror types convert).
   Every public function returns the crate's own error types, never `Whatever` or a boxed dyn error.
 - **Application code uses a whatever-style type**: bestool, the binaries of algae-cli and psql, and the command entry points those two crates export for bestool to run (algae-cli's `cli` module, psql's REPL and audit CLI entry points), whose callers only ever report the error.
-  Everything those entry points call is typed. (Proposed line; the rest of this bullet list is decided.)
+  Everything those entry points call is typed.
   `.whatever_context("...")` takes the place of both `into_diagnostic()` and `wrap_err`, so every bare `?` on a foreign error that relies on `into_diagnostic()` today gets a message naming what was being attempted.
 - The existing thiserror types become snafu types; thiserror leaves the workspace.
 
@@ -57,7 +57,7 @@ snafu's `bail!` equivalent (`whatever!`) stopped tripping the semicolon lint in 
 The rust-lang renderer rustc and cargo use, with plain and styled renderers so one code path serves log lines and the terminal.
 ariadne (built for compiler front-ends), codespan-reporting (a file-database model heavier than one query string) and a hand-rolled caret (multi-line queries and wide characters ours to get right) were considered.
 
-## Shape of the typed errors (proposed)
+## Shape of the typed errors (decided)
 
 - **One error enum per module**, variants named for the operation that failed (`ReadConfig { path }`, `ConnectDatabase { url }`), built with context selectors at the failing call.
   This is snafu's own idiom, and it is what turns each of today's `wrap_err("...")` strings into a variant with its data as fields rather than formatted into text.
@@ -67,16 +67,17 @@ ariadne (built for compiler front-ends), codespan-reporting (a file-database mod
   Release builds strip symbols, so backtraces carry nothing in production; a location is a compiled-in file and line that survives stripping.
 - **The application error type is bestool's own whatever-style struct** (`#[snafu(whatever)]`) with an implicit `location` too.
   snafu's derive fills implicit fields for custom whatever types through `#[track_caller]`, so application errors carry locations where snafu's stock `Whatever` does not.
-  It lives in the shared crate below, so bestool, algae-cli's and psql's binaries use the same type.
+  It lives in `bes-errors` (below), so bestool, algae-cli's and psql's binaries use the same type.
 
-## Rendering at the edges (proposed)
+## Rendering at the edges (decided)
 
 - `main` in bestool, algae-cli and the psql binaries uses `#[snafu::report]`, which prints the error and its cause chain (with snafu's de-duplication of messages that already embed their source's text).
 - One-line rendering for log lines, status fields and canopy reports walks the `source()` chain through `snafu::CleanedErrorText` and joins with `": "`, appending locations where present.
   That one helper replaces `LogError`, `trim_error`, `describe_error` and `why`.
   Errors are logged one-line from bestool, psql, alertd and canopy, which share no common dependency today.
 
-A small new workspace crate holds both the application whatever type and the one-line chain helper, depended on by every crate that logs errors or has application code (proposed; published like the others, since published crates depend on it).
+A small new workspace crate, `bes-errors` at `crates/errors`, holds both the application whatever type and the one-line chain helper, depended on by every crate that logs errors or has application code.
+The name is not bestool-specific so other BES Rust projects can take it up; it is published like the others, since published crates depend on it (the name is free on crates.io).
 
 ## SQL error rendering in psql
 
@@ -98,11 +99,6 @@ Intermediate commits do not have to build: the tree only has to be green at the 
 Small commits are also what keeps this bisectable: `git bisect skip` steps over a commit that does not build, and the culprit lands on one small change, where a single workspace-wide rewrite would leave bisect pointing at everything at once.
 
 Each commit stays reviewable on its own: one kind of rewrite or one hand-written change, with the subject naming which.
-Typed errors are hand-written throughout, so most commits are one module's error enum and its call sites. The pieces outside that each get their own commit: `PgDatabaseError` rendering with annotate-snippets, the one-line chain helper and its callers, the application whatever types, the rpi driver's `miette` feature, algae-cli's doc examples, and deleting the orphaned psql files.
+Typed errors are hand-written throughout, so most commits are one module's error enum and its call sites. The pieces outside that each get their own commit: `PgDatabaseError` rendering with annotate-snippets, the `bes-errors` crate, the one-line chain helper and its callers, the application whatever type, the rpi driver's `miette` feature, algae-cli's doc examples, and deleting the orphaned psql files.
 
 At the end: no `semicolon_in_expressions_from_non_local_macros` warnings anywhere, clippy and fmt clean, and a Windows GNU `cargo check` (alertd and bestool have Windows-only modules that use miette).
-
-## Open questions
-
-- Confirm the proposed shape of the typed errors: per-module enums, public and `#[non_exhaustive]`, implicit locations on every variant.
-- Confirm the application side: one shared whatever-style type with an implicit location, in a new small crate alongside the chain helper, and the line drawn at algae-cli's and psql's command entry points.
