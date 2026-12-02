@@ -850,8 +850,12 @@ async fn tailscale_whois(addr: &str) -> Result<Option<String>, Error> {
 			.run()
 	})
 	.await
-	.context(JoinToolSnafu { tool: "tailscale whois" })?
-	.context(RunToolSnafu { tool: "tailscale whois" })?;
+	.context(JoinToolSnafu {
+		tool: "tailscale whois",
+	})?
+	.context(RunToolSnafu {
+		tool: "tailscale whois",
+	})?;
 
 	if !output.status.success() {
 		return Ok(None);
