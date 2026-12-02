@@ -99,6 +99,11 @@ pub async fn run_with_shutdown(
 		.unwrap_or_else(|| bestool_alertd::canopy::DEFAULT_CANOPY_URL.to_owned())
 		.parse()
 		.whatever_context("canopy api_url is not a URL")?;
+	// Reload channel: the SIGHUP/SIGUSR1 handler (and the `/reload` HTTP control)
+	// bump it; tasks watch it to refresh without a restart.
+	let (reload_tx, reload_rx) = tokio::sync::watch::channel(0u64);
+	let reload_tx = Arc::new(reload_tx);
+
 	let tailscale_url = bestool_alertd::canopy::tailnet_for(&base_url);
 	let canopy_client = match connect_to(
 		base_url,
@@ -129,6 +134,17 @@ pub async fn run_with_shutdown(
 					}
 				}
 			});
+			// A reload re-probes the tailnet, so a host on mTLS goes back to it
+			// without waiting for the transport's own retry.
+			let refresh = client.clone();
+			let mut reload = reload_rx.clone();
+			tokio::spawn(async move {
+				while reload.changed().await.is_ok() {
+					if let Err(err) = refresh.transport().refresh().await {
+						error!("failed to refresh canopy transport: {}", one_line(&err));
+					}
+				}
+			});
 			Some(client)
 		}
 		Ok(None) => {
@@ -142,11 +158,6 @@ pub async fn run_with_shutdown(
 			None
 		}
 	};
-
-	// Reload channel: the SIGHUP/SIGUSR1 handler (and the `/reload` HTTP control)
-	// bump it; tasks watch it to refresh without a restart.
-	let (reload_tx, reload_rx) = tokio::sync::watch::channel(0u64);
-	let reload_tx = Arc::new(reload_tx);
 
 	let (event_tx, mut event_rx) = mpsc::channel(100);
 
