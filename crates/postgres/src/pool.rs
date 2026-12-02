@@ -1,5 +1,6 @@
 use std::{error::Error as StdError, time::Duration};
 
+use annotate_snippets::normalize_untrusted_str;
 use mobc::{Connection, Pool};
 use snafu::{ResultExt as _, Snafu};
 use tokio_postgres::config::SslMode;
@@ -303,10 +304,13 @@ async fn check_pool(pool: &PgPool) -> Result<(), Error> {
 		Ok(conn) => conn,
 		Err(mobc::Error::Inner(source)) => {
 			return Err(match source.as_db_error() {
+				// These three are the server's own text and go straight into this variant's
+				// display, which reaches a terminal through psql's connect failure, so they
+				// are normalised here as the query error's fields are.
 				Some(db_err) => Error::ServerRefused {
-					code: db_err.code().code().to_owned(),
-					routine: db_err.routine().unwrap_or("{unknown}").to_owned(),
-					file: db_err.file().unwrap_or("unknown.c").to_owned(),
+					code: normalize_untrusted_str(db_err.code().code()),
+					routine: normalize_untrusted_str(db_err.routine().unwrap_or("{unknown}")),
+					file: normalize_untrusted_str(db_err.file().unwrap_or("unknown.c")),
 					line: db_err.line().unwrap_or(0),
 					source: Box::new(source),
 				},
