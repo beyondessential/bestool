@@ -1,4 +1,4 @@
-use miette::Result;
+use super::{Result, VariableNotSetSnafu};
 
 /// Interpolate variables in the SQL string.
 /// Replaces ${name} with the value of variable `name`.
@@ -47,7 +47,7 @@ pub fn interpolate_variables(
 					if let Some(value) = vars.get(var_name) {
 						result.push_str(value);
 					} else {
-						miette::bail!("Variable '{}' is not set", var_name);
+						return VariableNotSetSnafu { name: var_name }.fail();
 					}
 					i += 1; // skip closing }
 				}
@@ -89,7 +89,10 @@ mod tests {
 		let vars = std::collections::BTreeMap::new();
 		let sql = "SELECT * WHERE name = ${name}";
 		let result = interpolate_variables(sql, &vars);
-		assert!(result.is_err());
+		assert!(matches!(
+			result,
+			Err(super::super::Error::VariableNotSet { name }) if name == "name"
+		));
 	}
 
 	#[test]
