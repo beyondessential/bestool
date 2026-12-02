@@ -186,11 +186,11 @@ Within a crate, one commit per module (or per small group of related modules).
 
 ### psql
 
-- [ ] `src/audit/`: error enums for `compact.rs`, `legacy.rs`, `lock.rs`, `paths.rs`, `read.rs`, `tailscale.rs`, `verify.rs`, `writer.rs`, `audit.rs`; `tools.rs`'s `OutputClosed` becomes a variant and `is_broken_pipe` matches on it.
-- [ ] `src/query.rs`, `src/query/vars.rs`, `src/query/display.rs` and `src/query/display/*`: error enums.
-- [ ] `src/parser/metacommands.rs`, `src/parser/query_modifiers.rs`, `src/column_extractor.rs`, `src/ots.rs`, `src/schema_cache.rs`, `src/signals.rs`, `src/snippets.rs`: error enums.
-- [ ] `src/repl.rs`, `src/repl/result.rs`, `src/repl/execute.rs`: REPL internals typed, the REPL entry point and `audit/cli.rs`'s `run_audit_cli` return the application type; `execute.rs` prints through bestool-postgres's new formatter.
-- [ ] `src/lib.rs`, `src/main.rs`, `src/bin/audit.rs`: `#[snafu::report]` on the binaries; the `cli` feature drops `miette/fancy`.
+- [x] `src/audit/`: error enums for `compact.rs`, `legacy.rs`, `lock.rs`, `paths.rs`, `read.rs`, `tailscale.rs`, `verify.rs`, `writer.rs`, `audit.rs`; `tools.rs`'s `OutputClosed` becomes a variant and `is_broken_pipe` matches on it.
+- [x] `src/query.rs`, `src/query/vars.rs`, `src/query/display.rs` and `src/query/display/*`: error enums.
+- [x] `src/parser/metacommands.rs`, `src/parser/query_modifiers.rs`, `src/column_extractor.rs`, `src/ots.rs`, `src/schema_cache.rs`, `src/signals.rs`, `src/snippets.rs`: error enums.
+- [x] `src/repl.rs`, `src/repl/result.rs`, `src/repl/execute.rs`: REPL internals typed, the REPL entry point and `audit/cli.rs`'s `run_audit_cli` return the application type; `execute.rs` prints through bestool-postgres's new formatter.
+- [x] `src/lib.rs`, `src/main.rs`, `src/bin/audit.rs`: `#[snafu::report]` on the binaries; the `cli` feature drops `miette/fancy`.
 
 ### bestool
 
