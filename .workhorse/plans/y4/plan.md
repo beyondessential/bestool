@@ -181,8 +181,8 @@ Within a crate, one commit per module (or per small group of related modules).
 
 ### alertd
 
-- [ ] `src/checks/reporting_schema.rs`, `src/checks/external_users.rs`, `src/checks/fhir_jobs.rs`, `src/checks/legacy_config.rs`: error enums (the check result keeps its error text through the one-line helper).
-- [ ] `src/sweep.rs`, `src/sweep_cache.rs`, `src/host/btrfs.rs`: error enums; drop `dep:miette` from the feature list and the dependency.
+- [x] `src/checks/reporting_schema.rs`, `src/checks/external_users.rs`, `src/checks/fhir_jobs.rs`, `src/checks/legacy_config.rs`: error enums (the check result keeps its error text through the one-line helper).
+- [x] `src/sweep.rs`, `src/sweep_cache.rs`, `src/host/btrfs.rs`: error enums; drop `dep:miette` from the feature list and the dependency.
 
 ### psql
 
@@ -209,7 +209,7 @@ Within a crate, one commit per module (or per small group of related modules).
 - [ ] `src/actions/file.rs`, `src/actions/file/**`, `src/actions/alertd.rs`, `src/actions/audit_psql.rs`, `src/actions/caddy.rs`, `src/actions/caddy/upgrade.rs`, `src/actions/ssh.rs`, `src/actions/docs.rs`, `src/actions/self_update.rs`, `src/actions.rs`.
 - [ ] `src/args.rs`, `src/download.rs`, `src/find_postgres.rs`, `src/interactive.rs`.
 - [ ] Places that log a report with `{err:?}` or `{err}` use the one-line helper instead.
-- [ ] bestool's `leon` dependency takes `default-features = false` (leon's defaults pull in miette).
+- [x] bestool's `leon` dependency takes `default-features = false` (leon's defaults pull in miette).
 - [ ] `seedling::Reach::Unreachable` now holds a typed `OiError`: the restart, stop, logs and start commands keep it as the source (`whatever_context`) rather than formatting it into a message.
 
 ### Finish
