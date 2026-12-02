@@ -80,7 +80,10 @@ pub async fn quiesce_other_versions(keep_major: &str) {
 /// the restored files (Windows: the EDB service account, e.g.
 /// `NT AUTHORITY\NetworkService`). `None` when there's nothing extra to grant —
 /// off Windows, or when the service runs as LocalSystem (already `SYSTEM`).
-pub async fn service_account(target: &ResolvedCluster, config: &PostgresqlConfig) -> Option<String> {
+pub async fn service_account(
+	target: &ResolvedCluster,
+	config: &PostgresqlConfig,
+) -> Option<String> {
 	#[cfg(windows)]
 	{
 		win::query_account(&service_name(target, config)).await
@@ -151,7 +154,9 @@ mod win {
 		tokio::task::spawn_blocking(move || {
 			let manager =
 				ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
-			let service = manager.open_service(&name, ServiceAccess::QUERY_CONFIG).ok()?;
+			let service = manager
+				.open_service(&name, ServiceAccess::QUERY_CONFIG)
+				.ok()?;
 			let account = service.query_config().ok()?.account_name?;
 			let account = account.to_string_lossy().into_owned();
 			if account.eq_ignore_ascii_case("localsystem") {
@@ -288,11 +293,17 @@ mod tests {
 
 	#[test]
 	fn defaults_to_the_edb_service_name() {
-		assert_eq!(service_name(&cluster("18"), &config(None)), "postgresql-x64-18");
+		assert_eq!(
+			service_name(&cluster("18"), &config(None)),
+			"postgresql-x64-18"
+		);
 	}
 
 	#[test]
 	fn the_override_wins() {
-		assert_eq!(service_name(&cluster("18"), &config(Some("pg-custom"))), "pg-custom");
+		assert_eq!(
+			service_name(&cluster("18"), &config(Some("pg-custom"))),
+			"pg-custom"
+		);
 	}
 }

@@ -261,7 +261,11 @@ pub async fn list() -> Result<Vec<HoldRecord>> {
 		if path.extension().is_none_or(|ext| ext != "json") {
 			continue;
 		}
-		match tokio::fs::read(&path).await.into_diagnostic().and_then(|j| parse(&j)) {
+		match tokio::fs::read(&path)
+			.await
+			.into_diagnostic()
+			.and_then(|j| parse(&j))
+		{
 			Ok(record) => records.push(record),
 			Err(err) => warn!("skipping unreadable hold record {}: {err}", path.display()),
 		}
@@ -346,7 +350,10 @@ pub async fn capture_state(record: &HoldRecord) -> CaptureState {
 				CaptureState::Detached
 			}
 		}
-		HeldCapture::Vss { shadow_id, junction } => {
+		HeldCapture::Vss {
+			shadow_id,
+			junction,
+		} => {
 			if !vss_present(shadow_id, junction).await {
 				CaptureState::Gone
 			} else if tokio::fs::read_dir(&record.source).await.is_ok() {
@@ -367,7 +374,6 @@ pub async fn capture_state(record: &HoldRecord) -> CaptureState {
 		}
 	}
 }
-
 
 #[cfg(windows)]
 async fn vss_present(shadow_id: &str, _junction: &Path) -> bool {
@@ -412,7 +418,10 @@ pub async fn reattach(capture: &HeldCapture) -> Result<()> {
 		HeldCapture::Lvm { vg, lv, mount } => {
 			super::postgresql::lvm::reattach_held(vg, lv, mount).await
 		}
-		HeldCapture::Vss { shadow_id, junction } => reattach_vss(shadow_id, junction).await,
+		HeldCapture::Vss {
+			shadow_id,
+			junction,
+		} => reattach_vss(shadow_id, junction).await,
 		other => bail!(
 			"reattaching a {} capture is not supported; nothing exposes it separately",
 			other.backend()
@@ -435,12 +444,24 @@ pub async fn release(capture: &HeldCapture) -> Result<()> {
 			fsdev,
 			..
 		} => {
-			super::postgresql::btrfs::release_held(toplevel_mount, snapshot_path, mount, fsdev.as_deref())
-				.await
+			super::postgresql::btrfs::release_held(
+				toplevel_mount,
+				snapshot_path,
+				mount,
+				fsdev.as_deref(),
+			)
+			.await
 		}
-		HeldCapture::Lvm { vg, lv, mount } => super::postgresql::lvm::release_held(vg, lv, mount).await,
-		HeldCapture::Vss { shadow_id, junction } => release_vss(shadow_id, junction).await,
-		HeldCapture::BaseBackup { root } => super::postgresql::basebackup::teardown(root.clone()).await,
+		HeldCapture::Lvm { vg, lv, mount } => {
+			super::postgresql::lvm::release_held(vg, lv, mount).await
+		}
+		HeldCapture::Vss {
+			shadow_id,
+			junction,
+		} => release_vss(shadow_id, junction).await,
+		HeldCapture::BaseBackup { root } => {
+			super::postgresql::basebackup::teardown(root.clone()).await
+		}
 	}
 }
 

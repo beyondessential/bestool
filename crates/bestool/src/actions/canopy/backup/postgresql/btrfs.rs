@@ -142,7 +142,10 @@ pub async fn prepare(
 	// Ask now, while the snapshot is demonstrably the subvolume's state: this is
 	// the generation a later restore diffs the live subvolume against, and the
 	// identity of the subvolume it has to diff.
-	mounts.generation = match (generation_of(&snapshot_path).await, subvolume_uuid(&base_mount).await) {
+	mounts.generation = match (
+		generation_of(&snapshot_path).await,
+		subvolume_uuid(&base_mount).await,
+	) {
 		(Some(generation), Some(uuid)) => Some((generation, uuid)),
 		// Without both there is nothing a restore could safely act on.
 		_ => None,
@@ -243,9 +246,9 @@ pub async fn hold(
 	if let Err(err) = tokio::fs::rename(&from, &held_snapshot).await {
 		sys::umount(&held_toplevel).await;
 		sys::rmdir(&held_toplevel).await;
-		return Err(err)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("renaming {} to {}", from.display(), held_snapshot.display()));
+		return Err(err).into_diagnostic().wrap_err_with(|| {
+			format!("renaming {} to {}", from.display(), held_snapshot.display())
+		});
 	}
 
 	info!(hold = %id, snapshot = %held_snapshot.display(), "held btrfs snapshot");
@@ -263,13 +266,14 @@ pub async fn hold(
 		mount: held_mount.clone(),
 		fsdev: Some(mounts.fsdev.clone()),
 	};
-	let mark = mounts
-		.generation
-		.clone()
-		.map(|(generation, uuid)| DivergenceMark::BtrfsGeneration {
-			generation,
-			subvolume: Some(uuid),
-		});
+	let mark =
+		mounts
+			.generation
+			.clone()
+			.map(|(generation, uuid)| DivergenceMark::BtrfsGeneration {
+				generation,
+				subvolume: Some(uuid),
+			});
 
 	sys::mkdir(&held_mount).await?;
 	if let Some(parent) = held_mount.parent() {
@@ -304,7 +308,12 @@ async fn generation_of(subvol: &Path) -> Option<u64> {
 	const UNREACHABLE_GENERATION: &str = "9223372036854775807";
 	let out = sys::capture(
 		"btrfs",
-		&["subvolume", "find-new", sys::path(subvol), UNREACHABLE_GENERATION],
+		&[
+			"subvolume",
+			"find-new",
+			sys::path(subvol),
+			UNREACHABLE_GENERATION,
+		],
 	)
 	.await
 	.inspect_err(|err| warn!("could not read the snapshot's generation: {err}"))
@@ -459,9 +468,12 @@ async fn reap_stale(fsdev: &str, kopia_mount: &Path) {
 
 	let reap_mount = PathBuf::from(format!("{TOPLEVEL_MOUNT_PREFIX}.reap-{}", sys::run_token()));
 	if sys::mkdir(&reap_mount).await.is_ok()
-		&& sys::run_ok("mount", &["-o", "subvolid=5", fsdev, sys::path(&reap_mount)])
-			.await
-			.is_ok()
+		&& sys::run_ok(
+			"mount",
+			&["-o", "subvolid=5", fsdev, sys::path(&reap_mount)],
+		)
+		.await
+		.is_ok()
 	{
 		if let Ok(subs) = sys::glob_prefix(sys::path(&reap_mount), SNAPSHOT_INFIX) {
 			for sub in subs {
@@ -637,7 +649,8 @@ mod e2e {
 	#[tokio::test]
 	#[ignore = "needs root and a loopback btrfs filesystem"]
 	async fn a_hold_whose_subvolume_is_gone_refuses() {
-		let dir = std::env::temp_dir().join(format!("bestool-hold-e2e-gone-{}", std::process::id()));
+		let dir =
+			std::env::temp_dir().join(format!("bestool-hold-e2e-gone-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
 		let image = dir.join("fs.img");
 

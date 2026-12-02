@@ -61,11 +61,17 @@ fn ignore_globs() -> Vec<String> {
 }
 
 /// Snapshot metadata carried as kopia tags (drives observability + restore).
-fn metadata_tags(resolved: &resolve::ResolvedCluster, strategy: Strategy) -> BTreeMap<String, String> {
+fn metadata_tags(
+	resolved: &resolve::ResolvedCluster,
+	strategy: Strategy,
+) -> BTreeMap<String, String> {
 	BTreeMap::from([
 		("pg-version".to_owned(), resolved.version.clone()),
 		("pg-cluster".to_owned(), resolved.cluster.clone()),
-		("pg-strategy".to_owned(), format!("{strategy:?}").to_lowercase()),
+		(
+			"pg-strategy".to_owned(),
+			format!("{strategy:?}").to_lowercase(),
+		),
 	])
 }
 
@@ -337,11 +343,19 @@ async fn repoint_symlink_if_present(link: &Path, dest: &Path) {
 	let staged = link.with_extension("bestool-current");
 	let _ = tokio::fs::remove_file(&staged).await;
 	if let Err(err) = tokio::fs::symlink(dest, &staged).await {
-		warn!("could not stage symlink {} -> {}: {err}", staged.display(), dest.display());
+		warn!(
+			"could not stage symlink {} -> {}: {err}",
+			staged.display(),
+			dest.display()
+		);
 		return;
 	}
 	if let Err(err) = tokio::fs::rename(&staged, link).await {
-		warn!("could not repoint {} -> {}: {err}", link.display(), dest.display());
+		warn!(
+			"could not repoint {} -> {}: {err}",
+			link.display(),
+			dest.display()
+		);
 		let _ = tokio::fs::remove_file(&staged).await;
 	} else {
 		info!("repointed {} -> {}", link.display(), dest.display());
@@ -375,7 +389,11 @@ async fn fix_ownership(dest: &Path, account: Option<&str>) -> Result<()> {
 	// Grant the server's own account full control (object + container inherit).
 	if let Some(account) = account {
 		let grant = format!("{account}:(OI)(CI)F");
-		run_status("icacls", &[dir.as_ref(), "/grant", grant.as_str(), "/T", "/C", "/Q"]).await?;
+		run_status(
+			"icacls",
+			&[dir.as_ref(), "/grant", grant.as_str(), "/T", "/C", "/Q"],
+		)
+		.await?;
 	}
 	Ok(())
 }
@@ -575,7 +593,12 @@ mod tests {
 
 		repoint_symlink_if_present(&real, &dest).await;
 		assert!(real.is_dir());
-		assert!(!std::fs::symlink_metadata(&real).unwrap().file_type().is_symlink());
+		assert!(
+			!std::fs::symlink_metadata(&real)
+				.unwrap()
+				.file_type()
+				.is_symlink()
+		);
 	}
 
 	#[test]
@@ -601,7 +624,11 @@ mod tests {
 		}
 	}
 
-	fn pg_config(connection_url: Option<&str>, socket: Option<&str>, port: Option<u16>) -> PostgresqlConfig {
+	fn pg_config(
+		connection_url: Option<&str>,
+		socket: Option<&str>,
+		port: Option<u16>,
+	) -> PostgresqlConfig {
 		PostgresqlConfig {
 			cluster: "main".into(),
 			data_dir: None,
@@ -618,7 +645,10 @@ mod tests {
 	#[test]
 	fn apply_connection_prefers_the_url() {
 		let mut cmd = tokio::process::Command::new("psql");
-		apply_connection(&mut cmd, &pg_config(Some("postgresql://u:p@h/db"), Some("/run/pg"), Some(5433)));
+		apply_connection(
+			&mut cmd,
+			&pg_config(Some("postgresql://u:p@h/db"), Some("/run/pg"), Some(5433)),
+		);
 		let args: Vec<_> = cmd
 			.as_std()
 			.get_args()
@@ -994,7 +1024,9 @@ mod in_place_tests {
 		let parked = live.join("PG_VERSION.bestool-restoring");
 		std::fs::write(&parked, "16").unwrap();
 
-		sync_version_file(&capture, &version_file, &parked).await.unwrap();
+		sync_version_file(&capture, &version_file, &parked)
+			.await
+			.unwrap();
 
 		assert_eq!(std::fs::read_to_string(&version_file).unwrap(), "16");
 		assert!(!parked.exists());

@@ -93,9 +93,7 @@ struct Candidate {
 /// The staging root under a base directory: `<base>/bestool/backup-source/<type>`,
 /// matching the layout of the default location.
 fn staging_root_under(base: &Path, backup_type: &str) -> PathBuf {
-	base.join("bestool")
-		.join("backup-source")
-		.join(backup_type)
+	base.join("bestool").join("backup-source").join(backup_type)
 }
 
 /// Choose where to stage the base backup.
@@ -220,7 +218,10 @@ mod tests {
 	#[test]
 	fn required_free_uses_the_larger_of_a_fifth_or_a_gib() {
 		// Small DB: the 1 GiB floor dominates the 20% fraction.
-		assert_eq!(required_free(100 * 1024 * 1024), 100 * 1024 * 1024 + HEADROOM_FLOOR);
+		assert_eq!(
+			required_free(100 * 1024 * 1024),
+			100 * 1024 * 1024 + HEADROOM_FLOOR
+		);
 		// Large DB: 20% exceeds the floor.
 		let ten_gib = 10 * 1024 * 1024 * 1024;
 		assert_eq!(required_free(ten_gib), ten_gib + ten_gib / 5);
@@ -291,6 +292,4 @@ mod tests {
 		let root = choose_staging_root("pg", Some(Path::new("/mnt/backups")), None).unwrap();
 		assert_eq!(root, PathBuf::from("/mnt/backups/bestool/backup-source/pg"));
 	}
-
-
 }

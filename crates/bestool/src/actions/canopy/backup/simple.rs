@@ -175,7 +175,10 @@ async fn copy_to_kopia(source: &Path, dest: &Path) -> Result<()> {
 		.into_diagnostic()
 		.wrap_err("spawning cp for the simple backup copy")?;
 	if !status.success() {
-		bail!("copying simple backup source {} failed ({status})", source.display());
+		bail!(
+			"copying simple backup source {} failed ({status})",
+			source.display()
+		);
 	}
 
 	// -P: never follow symlinks while recursing. The copied tree can contain a

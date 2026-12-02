@@ -118,7 +118,10 @@ impl RawDef {
 			),
 		};
 		if self.after.as_deref() == Some(self.r#type.as_str()) {
-			bail!("backup def '{}' declares itself as its own `after`", self.r#type);
+			bail!(
+				"backup def '{}' declares itself as its own `after`",
+				self.r#type
+			);
 		}
 		Ok(BackupDef {
 			r#type: self.r#type,
@@ -434,7 +437,12 @@ mod tests {
 		let followers = followers_of(&dir, "tamanu-postgres").await.unwrap();
 		let types: Vec<&str> = followers.iter().map(|d| d.r#type.as_str()).collect();
 		assert_eq!(types, vec!["assets", "tamanu-secrets"]);
-		assert!(followers_of(&dir, "tamanu-secrets").await.unwrap().is_empty());
+		assert!(
+			followers_of(&dir, "tamanu-secrets")
+				.await
+				.unwrap()
+				.is_empty()
+		);
 
 		tokio::fs::remove_dir_all(&dir).await.ok();
 	}
@@ -478,7 +486,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn load_dir_missing_is_empty() {
-		let dir = std::env::temp_dir().join(format!("bestool-backups-missing-{}", std::process::id()));
+		let dir =
+			std::env::temp_dir().join(format!("bestool-backups-missing-{}", std::process::id()));
 		let defs = load_dir(&dir).await.unwrap();
 		assert!(defs.is_empty());
 	}
@@ -500,7 +509,9 @@ mod tests {
 		.await
 		.unwrap();
 		// A non-toml file is ignored.
-		tokio::fs::write(dir.join("README.md"), "ignore me").await.unwrap();
+		tokio::fs::write(dir.join("README.md"), "ignore me")
+			.await
+			.unwrap();
 
 		let defs = load_dir(&dir).await.unwrap();
 		assert_eq!(defs.len(), 2);

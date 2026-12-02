@@ -58,7 +58,10 @@ fn resolve_in(config: &PostgresqlConfig, base: &Path) -> Result<ResolvedCluster>
 	// An explicit data dir wins; derive version/cluster from it (or the config).
 	if let Some(data_dir) = &config.data_dir {
 		if !is_data_dir(data_dir) {
-			bail!("{} is not a postgres data dir (no PG_VERSION)", data_dir.display());
+			bail!(
+				"{} is not a postgres data dir (no PG_VERSION)",
+				data_dir.display()
+			);
 		}
 		let version = config
 			.version
@@ -92,16 +95,13 @@ fn resolve_in(config: &PostgresqlConfig, base: &Path) -> Result<ResolvedCluster>
 
 	// Otherwise scan <base>/<version>/<cluster> for the one matching cluster.
 	let mut matches: Vec<(String, PathBuf)> = Vec::new();
-	let entries = std::fs::read_dir(base)
-		.map_err(|e| miette::miette!("reading {}: {e}", base.display()))?;
+	let entries =
+		std::fs::read_dir(base).map_err(|e| miette::miette!("reading {}: {e}", base.display()))?;
 	for entry in entries.flatten() {
 		let version_dir = entry.path();
 		let candidate = version_dir.join(cluster_subdir(config));
 		if is_data_dir(&candidate) {
-			matches.push((
-				dir_name(Some(&version_dir)).unwrap_or_default(),
-				candidate,
-			));
+			matches.push((dir_name(Some(&version_dir)).unwrap_or_default(), candidate));
 		}
 	}
 	matches.sort();
@@ -257,7 +257,11 @@ fn plan_restore_in(staging: &Path, config: &PostgresqlConfig, base: &Path) -> Re
 /// Resolve the restore target pinned to `major` (the snapshot's own version). An
 /// explicit `data_dir` override still wins; otherwise the path is
 /// `<base>/<major>/<cluster-subdir>`.
-fn resolve_target_for_version(config: &PostgresqlConfig, major: &str, base: &Path) -> ResolvedCluster {
+fn resolve_target_for_version(
+	config: &PostgresqlConfig,
+	major: &str,
+	base: &Path,
+) -> ResolvedCluster {
 	if let Some(data_dir) = &config.data_dir {
 		return ResolvedCluster {
 			version: major.to_owned(),
@@ -600,7 +604,10 @@ mod tests {
 		// the installs it's about to replace; it isn't an installed version.
 		std::fs::create_dir_all(tmp.path().join(".bestool-restore.2152").join("bin")).unwrap();
 		std::fs::create_dir_all(tmp.path().join("18.old").join("bin")).unwrap();
-		assert_eq!(versions_under(tmp.path()), vec!["16".to_owned(), "18".to_owned()]);
+		assert_eq!(
+			versions_under(tmp.path()),
+			vec!["16".to_owned(), "18".to_owned()]
+		);
 	}
 
 	#[test]

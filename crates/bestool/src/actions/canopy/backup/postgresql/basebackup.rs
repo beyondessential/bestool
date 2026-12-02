@@ -150,7 +150,11 @@ pub async fn hold(
 	root: PathBuf,
 	id: &str,
 	source: &Path,
-) -> Result<(PathBuf, HeldCapture, Option<super::super::hold::DivergenceMark>)> {
+) -> Result<(
+	PathBuf,
+	HeldCapture,
+	Option<super::super::hold::DivergenceMark>,
+)> {
 	let rel = source
 		.strip_prefix(&root)
 		.map_err(|_| {
@@ -318,7 +322,10 @@ mod tests {
 	#[test]
 	fn parents_to_widen_stops_at_the_filesystem_root() {
 		assert_eq!(parents_to_widen(Path::new("/")), Vec::<&Path>::new());
-		assert_eq!(parents_to_widen(Path::new("/staging")), vec![Path::new("/")]);
+		assert_eq!(
+			parents_to_widen(Path::new("/staging")),
+			vec![Path::new("/")]
+		);
 	}
 
 	#[cfg(unix)]

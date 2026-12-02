@@ -141,7 +141,9 @@ pub async fn changed_since(
 		let letter = drive_letter(&volume)?;
 		let handle = Volume::from_drive_letter(letter)
 			.inspect_err(|err| {
-				warn!("{letter} has no readable change journal, so the restore compared the trees: {err}")
+				warn!(
+					"{letter} has no readable change journal, so the restore compared the trees: {err}"
+				)
 			})
 			.ok()?;
 

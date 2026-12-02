@@ -36,9 +36,10 @@ use bestool_canopy::{
 };
 use bestool_kopia::{
 	CacheLimits, CacheProfile, RunAs, S3Connection, S3KopiaEnv, args_policy_set_ignores,
-	args_repository_connect_s3, args_snapshot_create,
-	build_kopia_command_with_s3, cache_root, find_kopia_binary, mark_cache_used, sweep_caches,
+	args_repository_connect_s3, args_snapshot_create, build_kopia_command_with_s3, cache_root,
+	find_kopia_binary, mark_cache_used,
 	proxy::{self, RunningProxy, S3ProxyConfig},
+	sweep_caches,
 };
 use clap::Parser;
 use miette::{Context as _, IntoDiagnostic as _, Result, bail, miette};
@@ -111,11 +112,7 @@ pub async fn run(args: BackupArgs, _ctx: Context) -> Result<()> {
 	// transfer, no reporting — so it runs here. It still takes the per-type lock,
 	// so it can't capture alongside a run the daemon is already driving.
 	if args.no_upload {
-		return capture_only(
-			&args.backup_type,
-			args.backups_dir.as_deref(),
-		)
-		.await;
+		return capture_only(&args.backup_type, args.backups_dir.as_deref()).await;
 	}
 
 	if args.no_daemon {
@@ -146,7 +143,9 @@ pub(super) enum DaemonError {
 /// Reports whether there was a run to tell — a type with nothing in flight is a
 /// plain "no", not a failure, since the operator's next move depends on which it
 /// is.
-pub(super) async fn request_daemon_hold(backup_type: &str) -> std::result::Result<bool, DaemonError> {
+pub(super) async fn request_daemon_hold(
+	backup_type: &str,
+) -> std::result::Result<bool, DaemonError> {
 	let response = crate::http::daemon_get(
 		&crate::http::client(),
 		&format!("/tasks/backup/hold?type={backup_type}"),
@@ -164,7 +163,10 @@ pub(super) async fn request_daemon_hold(backup_type: &str) -> std::result::Resul
 		.json()
 		.await
 		.map_err(|err| DaemonError::Failed(err.to_string()))?;
-	Ok(body.get("held").and_then(serde_json::Value::as_bool).unwrap_or(false))
+	Ok(body
+		.get("held")
+		.and_then(serde_json::Value::as_bool)
+		.unwrap_or(false))
 }
 
 /// Ask the running daemon to run the backup (starting a run or attaching to one
@@ -255,7 +257,11 @@ fn render_daemon_event(
 	let field = |key| event.get(key).and_then(serde_json::Value::as_str);
 	match field("event") {
 		Some("started") => {
-			info!(backup_type, run_id = field("runId"), "daemon started the backup");
+			info!(
+				backup_type,
+				run_id = field("runId"),
+				"daemon started the backup"
+			);
 			None
 		}
 		Some("attached") => {
@@ -272,7 +278,10 @@ fn render_daemon_event(
 			None
 		}
 		Some("follower") => {
-			info!(follower_type = field("type"), "continuing into follower backup");
+			info!(
+				follower_type = field("type"),
+				"continuing into follower backup"
+			);
 			None
 		}
 		Some("heartbeat") => None,
@@ -410,7 +419,8 @@ pub(super) async fn connect_repo(
 	let cache_root =
 		cache_root().ok_or_else(|| miette!("could not determine where kopia keeps its cache"))?;
 	let cache_dir = cache.cache_dir(&cache_root, &target.bucket, &target.prefix);
-	let mut connect = build_kopia_command_with_s3(kopia, s3env, run_as).map_err(|e| miette!("{e}"))?;
+	let mut connect =
+		build_kopia_command_with_s3(kopia, s3env, run_as).map_err(|e| miette!("{e}"))?;
 	args_repository_connect_s3(
 		&mut connect,
 		&S3Connection {
@@ -481,7 +491,12 @@ pub async fn run_backup(
 	while let Some(current) = queue.pop_front() {
 		if !lead_type {
 			info!(backup_type = %current, "continuing into follower backup");
-			emit(&progress, BackupEvent::Follower { backup_type: current.clone() });
+			emit(
+				&progress,
+				BackupEvent::Follower {
+					backup_type: current.clone(),
+				},
+			);
 		}
 		lead_type = false;
 
@@ -540,16 +555,22 @@ async fn run_one(
 	let dir = backups_dir
 		.map(|d| d.to_path_buf())
 		.unwrap_or_else(config::backups_dir);
-	let def = config::find_def(&dir, backup_type)
-		.await?
-		.ok_or_else(|| miette!("no backup def for type '{backup_type}' in {}", dir.display()))?;
+	let def = config::find_def(&dir, backup_type).await?.ok_or_else(|| {
+		miette!(
+			"no backup def for type '{backup_type}' in {}",
+			dir.display()
+		)
+	})?;
 
 	// Cross-process guard: a run holds an exclusive lock for its type for its
 	// whole duration, so a re-emitted "back up now" or a manual run racing the
 	// daemon doesn't start a second concurrent kopia. Held until the function
 	// returns (the OS releases it if we crash).
 	let Some(_lock) = try_acquire_lock(&lock_path(backup_type)).await? else {
-		info!(backup_type, "a backup of this type is already running; skipping");
+		info!(
+			backup_type,
+			"a backup of this type is already running; skipping"
+		);
 		return Ok(RunEnd::Idle);
 	};
 	// A capture that can't be held is refused before anything is captured, so the
@@ -562,10 +583,23 @@ async fn run_one(
 		);
 	}
 	info!(backup_type, method = def.method.name(), %run_id, "starting backup");
-	emit(progress, BackupEvent::Started { run_id: run_id.clone() });
+	emit(
+		progress,
+		BackupEvent::Started {
+			run_id: run_id.clone(),
+		},
+	);
 
-	let result =
-		backup_after_start(&def, backup_type, &run_id, registration_dir, progress, hold, shared).await;
+	let result = backup_after_start(
+		&def,
+		backup_type,
+		&run_id,
+		registration_dir,
+		progress,
+		hold,
+		shared,
+	)
+	.await;
 	if let Err(err) = &result {
 		error!(backup_type, %run_id, "backup failed: {}", trim_error(err));
 	}
@@ -585,9 +619,9 @@ async fn backup_after_start(
 	hold: &Arc<AtomicBool>,
 	shared: &mut Option<SharedCapture>,
 ) -> Result<RunEnd> {
-	let reg = load_registration(registration_dir)
-		.await?
-		.ok_or_else(|| miette!("not registered with canopy; run `bestool canopy register` first"))?;
+	let reg = load_registration(registration_dir).await?.ok_or_else(|| {
+		miette!("not registered with canopy; run `bestool canopy register` first")
+	})?;
 	let server_id = reg
 		.server_id
 		.clone()
@@ -646,20 +680,19 @@ async fn backup_after_start(
 		Some(cell.clone()),
 	);
 
-	let outcome =
-		run_kopia_backup(
-			def,
-			&target,
-			&conn,
-			&server_id,
-			device_id.as_deref(),
-			run_id,
-			progress,
-			&cell,
-			hold,
-			shared,
-		)
-		.await;
+	let outcome = run_kopia_backup(
+		def,
+		&target,
+		&conn,
+		&server_id,
+		device_id.as_deref(),
+		run_id,
+		progress,
+		&cell,
+		hold,
+		shared,
+	)
+	.await;
 
 	// Stop sampling before the final report, so nothing posts after teardown.
 	reporter.stop().await;
@@ -739,7 +772,12 @@ async fn backup_after_start(
 				},
 			)
 		}
-		Err(err) => emit(progress, BackupEvent::Failed { error: trim_error(err) }),
+		Err(err) => emit(
+			progress,
+			BackupEvent::Failed {
+				error: trim_error(err),
+			},
+		),
 	}
 
 	outcome.map(|_| RunEnd::Completed)
@@ -776,7 +814,13 @@ async fn run_kopia_backup(
 		cell.set_taken_at(taken_at);
 	}
 	let source_path = prepared.path.clone();
-	let tags = assemble_tags(&def.tags, &prepared.extra_tags, device_id, run_id, &def.r#type);
+	let tags = assemble_tags(
+		&def.tags,
+		&prepared.extra_tags,
+		device_id,
+		run_id,
+		&def.r#type,
+	);
 
 	emit(progress, BackupEvent::Phase("snapshot"));
 	info!(
@@ -803,7 +847,9 @@ async fn run_kopia_backup(
 	// any point up to now, from an operator who decided mid-transfer that they
 	// want a local rollback point.
 	let cleanup = if hold.load(Ordering::Relaxed) {
-		hold_capture(def, prepared, result.is_ok()).await.map(|_| ())
+		hold_capture(def, prepared, result.is_ok())
+			.await
+			.map(|_| ())
 	} else if let Some(volume) = prepared.volume.clone()
 		&& shared.is_none()
 	{
@@ -849,7 +895,11 @@ async fn release_shared(kept: Option<SharedCapture>) {
 
 /// Retain this run's capture and record it, so it outlives the process as a
 /// local rollback point.
-async fn hold_capture(def: &BackupDef, prepared: method::Prepared, uploaded: bool) -> Result<hold::HoldRecord> {
+async fn hold_capture(
+	def: &BackupDef,
+	prepared: method::Prepared,
+	uploaded: bool,
+) -> Result<hold::HoldRecord> {
 	let taken_at = prepared.taken_at;
 	let held_at = jiff::Timestamp::now();
 	// A capture with no freeze instant (a streamed base backup represents an
@@ -890,14 +940,20 @@ pub(crate) async fn capture_only(backup_type: &str, backups_dir: Option<&Path>) 
 	let dir = backups_dir
 		.map(|d| d.to_path_buf())
 		.unwrap_or_else(config::backups_dir);
-	let def = config::find_def(&dir, backup_type)
-		.await?
-		.ok_or_else(|| miette!("no backup def for type '{backup_type}' in {}", dir.display()))?;
+	let def = config::find_def(&dir, backup_type).await?.ok_or_else(|| {
+		miette!(
+			"no backup def for type '{backup_type}' in {}",
+			dir.display()
+		)
+	})?;
 
 	// The same per-type lock an uploading run takes, so a capture-only run can't
 	// start alongside one the daemon is already driving.
 	let Some(_lock) = try_acquire_lock(&lock_path(backup_type)).await? else {
-		info!(backup_type, "a backup of this type is already running; skipping");
+		info!(
+			backup_type,
+			"a backup of this type is already running; skipping"
+		);
 		return Ok(());
 	};
 	if !def.method.supports_hold() {
@@ -907,7 +963,11 @@ pub(crate) async fn capture_only(backup_type: &str, backups_dir: Option<&Path>) 
 		);
 	}
 
-	info!(backup_type, method = def.method.name(), "capturing without uploading");
+	info!(
+		backup_type,
+		method = def.method.name(),
+		"capturing without uploading"
+	);
 	run_hooks(&def.pre, true).await?;
 	let held = match def.method.prepare(backup_type, None).await {
 		Ok(prepared) => hold_capture(&def, prepared, false).await.map(|_| ()),
@@ -933,7 +993,8 @@ async fn snapshot(
 	progress: &Option<BackupProgress>,
 	cell: &Arc<progress::ProgressCell>,
 ) -> Result<SnapshotResult> {
-	let kopia = find_kopia_binary(None).ok_or_else(|| miette!("could not find the kopia binary"))?;
+	let kopia =
+		find_kopia_binary(None).ok_or_else(|| miette!("could not find the kopia binary"))?;
 
 	// A transient kopia config so the bucket/password never persist on the device.
 	let config_dir = transient_config_dir()?;
@@ -972,14 +1033,14 @@ async fn snapshot(
 	.await?;
 
 	if !ignore.is_empty() {
-		let mut policy =
-			build_kopia_command_with_s3(&kopia, &s3env, RunAs::KopiaUser).map_err(|e| miette!("{e}"))?;
+		let mut policy = build_kopia_command_with_s3(&kopia, &s3env, RunAs::KopiaUser)
+			.map_err(|e| miette!("{e}"))?;
 		args_policy_set_ignores(&mut policy, source_path, ignore);
 		run_kopia(policy, "policy set").await?;
 	}
 
-	let mut create =
-		build_kopia_command_with_s3(&kopia, &s3env, RunAs::KopiaUser).map_err(|e| miette!("{e}"))?;
+	let mut create = build_kopia_command_with_s3(&kopia, &s3env, RunAs::KopiaUser)
+		.map_err(|e| miette!("{e}"))?;
 	// Force kopia's progress output (it stays silent on a non-TTY otherwise) and
 	// stream it: the parsed counters feed the Canopy progress reporter, and the
 	// raw lines the local CLI display, on every run.
@@ -1075,7 +1136,13 @@ async fn run_kopia_streaming(
 			}
 			for &byte in &buf[..n] {
 				if byte == b'\r' || byte == b'\n' {
-					flush_progress_segment(&mut segment, &mut captured, &progress, &cell, &mut last_log);
+					flush_progress_segment(
+						&mut segment,
+						&mut captured,
+						&progress,
+						&cell,
+						&mut last_log,
+					);
 				} else {
 					segment.push(byte);
 				}
@@ -1371,7 +1438,10 @@ mod tests {
 			dualstack_host("ap-southeast-2"),
 			"s3.dualstack.ap-southeast-2.amazonaws.com"
 		);
-		assert_eq!(plain_host("ap-southeast-2"), "s3.ap-southeast-2.amazonaws.com");
+		assert_eq!(
+			plain_host("ap-southeast-2"),
+			"s3.ap-southeast-2.amazonaws.com"
+		);
 	}
 
 	#[test]
@@ -1384,7 +1454,8 @@ mod tests {
 
 		// A kopia progress update is forwarded and updates the cell…
 		let mut seg =
-			b" * 8 hashing, 8 hashed (800 MB), 0 cached (0 B), uploaded 800 MB, estimating...".to_vec();
+			b" * 8 hashing, 8 hashed (800 MB), 0 cached (0 B), uploaded 800 MB, estimating..."
+				.to_vec();
 		flush_progress_segment(&mut seg, &mut captured, &progress, &cell, &mut last_log);
 		// …an ordinary stderr line (e.g. maintenance) is not.
 		let mut seg = b"Finished full maintenance.".to_vec();
@@ -1422,7 +1493,10 @@ mod tests {
 
 		assert_eq!(tags.get("app").map(String::as_str), Some("tamanu"));
 		assert_eq!(tags.get("pg-version").map(String::as_str), Some("16"));
-		assert_eq!(tags.get("canopy-device").map(String::as_str), Some("device-uuid"));
+		assert_eq!(
+			tags.get("canopy-device").map(String::as_str),
+			Some("device-uuid")
+		);
 		assert_eq!(tags.get("canopy-run").map(String::as_str), Some("run-uuid"));
 		assert_eq!(
 			tags.get("canopy-type").map(String::as_str),
@@ -1482,9 +1556,7 @@ mod tests {
 		assert_eq!(last_two, vec!["run".to_owned(), "bestool".to_owned()]);
 
 		// Falls back to the default ProgramData when the env var is unset.
-		assert!(
-			windows_lock_dir(None).starts_with(std::path::Path::new(r"C:\ProgramData"))
-		);
+		assert!(windows_lock_dir(None).starts_with(std::path::Path::new(r"C:\ProgramData")));
 	}
 
 	#[tokio::test]

@@ -19,7 +19,7 @@ use bestool_canopy::{
 	CanopyClient,
 	schema::{BackupPurpose, ProgressArgs},
 };
-use bestool_kopia::{proxy::TrafficHandle, progress::KopiaProgress};
+use bestool_kopia::{progress::KopiaProgress, proxy::TrafficHandle};
 use jiff::Timestamp;
 use tokio::task::JoinHandle;
 use tracing::debug;
@@ -179,7 +179,13 @@ mod tests {
 		);
 		cell.set_taken_at("2026-07-28T04:12:00Z".parse().unwrap());
 
-		let args = build_args(run_id(), "tamanu-postgres", BackupPurpose::Backup, &handle, Some(&cell));
+		let args = build_args(
+			run_id(),
+			"tamanu-postgres",
+			BackupPurpose::Backup,
+			&handle,
+			Some(&cell),
+		);
 
 		assert_eq!(args.bytes_hashed, Some(1_200_000_000));
 		assert_eq!(args.bytes_uploaded, Some(1_100_000_000));
@@ -204,7 +210,13 @@ mod tests {
 		let handle = TrafficHandle::for_test(0, 0, 500_000_000, 480_000_000);
 
 		// No cell: a restore reports proxy tallies only.
-		let args = build_args(run_id(), "tamanu-postgres", BackupPurpose::Restore, &handle, None);
+		let args = build_args(
+			run_id(),
+			"tamanu-postgres",
+			BackupPurpose::Restore,
+			&handle,
+			None,
+		);
 
 		assert_eq!(args.purpose, Some(BackupPurpose::Restore));
 		assert_eq!(args.s3_received_raw_bytes, Some(500_000_000));

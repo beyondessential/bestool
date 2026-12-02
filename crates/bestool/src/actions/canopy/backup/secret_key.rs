@@ -240,7 +240,11 @@ mod tests {
 		{
 			use std::os::unix::fs::PermissionsExt as _;
 			let mode = std::fs::metadata(&entry).unwrap().permissions().mode();
-			assert_eq!(mode & 0o777, 0o600, "a staged key is readable by root alone");
+			assert_eq!(
+				mode & 0o777,
+				0o600,
+				"a staged key is readable by root alone"
+			);
 		}
 
 		// The host's key moves on after the capture: a restore puts the captured
@@ -253,7 +257,9 @@ mod tests {
 			.expect("restore the captured key");
 
 		assert_eq!(
-			read_podman_secret(&name).await.expect("read the restored secret"),
+			read_podman_secret(&name)
+				.await
+				.expect("read the restored secret"),
 			b"captured-key"
 		);
 		assert_eq!(
@@ -291,7 +297,9 @@ mod tests {
 		assert!(refused.is_err(), "a live key is displaced only on request");
 
 		assert_eq!(
-			read_podman_secret(&name).await.expect("read the live secret"),
+			read_podman_secret(&name)
+				.await
+				.expect("read the live secret"),
 			b"live-key",
 			"the refused restore left the live key alone"
 		);

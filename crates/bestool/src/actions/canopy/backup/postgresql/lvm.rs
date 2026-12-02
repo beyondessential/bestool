@@ -107,11 +107,7 @@ pub async fn prepare(
 	snapshot.lv = snapshot_lv.clone();
 
 	// Thin snapshots carry the activation-skip flag; -K overrides it.
-	sys::run_ok(
-		"lvchange",
-		&["-ay", "-K", &format!("{vg}/{snapshot_lv}")],
-	)
-	.await?;
+	sys::run_ok("lvchange", &["-ay", "-K", &format!("{vg}/{snapshot_lv}")]).await?;
 
 	sys::mkdir(&kopia_mount).await?;
 	if let Some(parent) = kopia_mount.parent() {
@@ -156,7 +152,13 @@ pub async fn teardown(snapshot: Snapshot) -> Result<()> {
 fn held_snapshot_name(id: &str) -> String {
 	let sanitised: String = id
 		.chars()
-		.map(|c| if c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | '.' | '-') { c } else { '-' })
+		.map(|c| {
+			if c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | '.' | '-') {
+				c
+			} else {
+				'-'
+			}
+		})
 		.collect();
 	format!("{HELD_INFIX}{sanitised}")
 }
@@ -170,7 +172,11 @@ pub async fn hold(
 	snapshot: Snapshot,
 	id: &str,
 	source: &Path,
-) -> Result<(PathBuf, HeldCapture, Option<super::super::hold::DivergenceMark>)> {
+) -> Result<(
+	PathBuf,
+	HeldCapture,
+	Option<super::super::hold::DivergenceMark>,
+)> {
 	let rel = source
 		.strip_prefix(&snapshot.kopia_mount)
 		.map_err(|_| {
@@ -193,12 +199,9 @@ pub async fn hold(
 	sys::umount(&snapshot.kopia_mount).await;
 	sys::rmdir(&snapshot.kopia_mount).await;
 
-	sys::run_ok(
-		"lvrename",
-		&[&snapshot.vg, &snapshot.lv, &held_lv],
-	)
-	.await
-	.wrap_err_with(|| format!("renaming {}/{} to {held_lv}", snapshot.vg, snapshot.lv))?;
+	sys::run_ok("lvrename", &[&snapshot.vg, &snapshot.lv, &held_lv])
+		.await
+		.wrap_err_with(|| format!("renaming {}/{} to {held_lv}", snapshot.vg, snapshot.lv))?;
 	info!(hold = %id, vg = %snapshot.vg, lv = %held_lv, "held thin-LVM snapshot");
 
 	let capture = HeldCapture::Lvm {
@@ -323,7 +326,11 @@ async fn reap_stale(vg: &str, kopia_mount: &std::path::Path) {
 	let Ok(list) = sys::capture("lvs", &["--noheadings", "-o", "lv_name", vg]).await else {
 		return;
 	};
-	for name in list.lines().map(str::trim).filter(|n| n.starts_with(SNAPSHOT_INFIX)) {
+	for name in list
+		.lines()
+		.map(str::trim)
+		.filter(|n| n.starts_with(SNAPSHOT_INFIX))
+	{
 		let target = format!("{vg}/{name}");
 		let _ = sys::run_ok("lvchange", &["-an", &target]).await;
 		let _ = sys::run_ok("lvremove", &["-f", &target]).await;

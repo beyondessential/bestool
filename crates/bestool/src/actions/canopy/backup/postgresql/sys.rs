@@ -150,7 +150,12 @@ pub(super) fn glob_prefix(dir: impl AsRef<Path>, prefix: &str) -> Result<Vec<Pat
 
 /// The `X-mount.idmap` mapping postgres's uid/gid to kopia's, so the kopia user
 /// can read the postgres-owned files in a read-only snapshot mount.
-pub(super) fn idmap(postgres_uid: u32, kopia_uid: u32, postgres_gid: u32, kopia_gid: u32) -> String {
+pub(super) fn idmap(
+	postgres_uid: u32,
+	kopia_uid: u32,
+	postgres_gid: u32,
+	kopia_gid: u32,
+) -> String {
 	format!("u:{postgres_uid}:{kopia_uid}:1 g:{postgres_gid}:{kopia_gid}:1")
 }
 
@@ -199,6 +204,8 @@ mod tests {
 
 	#[test]
 	fn relative_data_path_rejects_outside() {
-		assert!(relative_data_path(Path::new("/srv/pg"), Path::new("/var/lib/postgresql")).is_err());
+		assert!(
+			relative_data_path(Path::new("/srv/pg"), Path::new("/var/lib/postgresql")).is_err()
+		);
 	}
 }

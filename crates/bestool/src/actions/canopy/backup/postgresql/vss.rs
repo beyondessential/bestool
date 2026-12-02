@@ -99,7 +99,9 @@ pub async fn prepare(
 	backup_type: &str,
 	need: Option<u64>,
 ) -> Result<(PathBuf, Timestamp, Shadow)> {
-	let root = backup_root(&resolved.data_dir).to_string_lossy().into_owned();
+	let root = backup_root(&resolved.data_dir)
+		.to_string_lossy()
+		.into_owned();
 	let volume = volume_of(&root)?.to_owned();
 	let rel = relative_to_volume(&root, &volume).to_owned();
 	let expose_target = expose_target_dir(&volume, backup_type);
@@ -484,8 +486,14 @@ mod tests {
 		// root of that device either.
 		let device = r"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy42";
 		assert_eq!(browsable_device(device), format!("{device}\\"));
-		assert_eq!(browsable_device(&format!("{device}\\")), format!("{device}\\"));
-		assert_eq!(browsable_device(&format!("{device}/")), format!("{device}\\"));
+		assert_eq!(
+			browsable_device(&format!("{device}\\")),
+			format!("{device}\\")
+		);
+		assert_eq!(
+			browsable_device(&format!("{device}/")),
+			format!("{device}\\")
+		);
 	}
 
 	#[test]
@@ -561,7 +569,8 @@ mod tests {
 			// journal position is only read by a later in-place restore.
 			journal: None,
 		};
-		let capture = volume_capture(&shadow, taken_at).expect("the shadow is a whole-volume capture");
+		let capture =
+			volume_capture(&shadow, taken_at).expect("the shadow is a whole-volume capture");
 		assert!(
 			capture.volume.eq_ignore_ascii_case(&drive),
 			"capture covers {} not {drive}",
@@ -575,8 +584,13 @@ mod tests {
 		let frozen = capture
 			.contains(&follower)
 			.expect("the follower's source is on the captured volume");
-		println!("follower live at {} reads from {}", follower.display(), frozen.display());
-		let content = std::fs::read(frozen.join("blob.txt")).expect("read the follower's data as frozen");
+		println!(
+			"follower live at {} reads from {}",
+			follower.display(),
+			frozen.display()
+		);
+		let content =
+			std::fs::read(frozen.join("blob.txt")).expect("read the follower's data as frozen");
 		assert_eq!(
 			content, b"at-freeze",
 			"the capture served live bytes, so leader and follower describe different moments"
@@ -647,7 +661,8 @@ mod tests {
 			// journal position is only read by a later in-place restore.
 			journal: None,
 		};
-		let capture = volume_capture(&shadow, taken_at).expect("the shadow is a whole-volume capture");
+		let capture =
+			volume_capture(&shadow, taken_at).expect("the shadow is a whole-volume capture");
 
 		// The key is replaced after the freeze. A follower reading through the
 		// capture would see the old one.
@@ -680,7 +695,8 @@ mod tests {
 			"the secret-key method freezes nothing, so it offers no capture to share"
 		);
 
-		rt.block_on(method.cleanup(prepared)).expect("release the staged copy");
+		rt.block_on(method.cleanup(prepared))
+			.expect("release the staged copy");
 		drop(guard);
 		let _ = std::fs::remove_dir_all(&dir);
 	}
@@ -716,13 +732,21 @@ mod tests {
 		std::fs::write(dir.join("marker.txt"), b"vss-wmi-ok").expect("write marker");
 
 		let created = create_client_accessible(&drive).expect("create shadow via WMI");
-		let mount = PathBuf::from(format!("{drive}\\bestool-vsswmi-mount-{}", std::process::id()));
+		let mount = PathBuf::from(format!(
+			"{drive}\\bestool-vsswmi-mount-{}",
+			std::process::id()
+		));
 		mount_shadow(&created.device, &mount).expect("mount shadow via junction");
 		let guard = Guard {
 			id: created.id.clone(),
 			junction: mount.clone(),
 		};
-		println!("shadow {} at {} mounted at {}", created.id, created.device, mount.display());
+		println!(
+			"shadow {} at {} mounted at {}",
+			created.id,
+			created.device,
+			mount.display()
+		);
 
 		// Read the marker back through the junction (not the raw device path).
 		let via = mount.join(&leaf).join("marker.txt");
@@ -776,7 +800,13 @@ mod tests {
 			assert!(status.success(), "kopia {args:?} failed ({status})");
 		};
 
-		run(&["repository", "create", "filesystem", "--path", &repo.to_string_lossy()]);
+		run(&[
+			"repository",
+			"create",
+			"filesystem",
+			"--path",
+			&repo.to_string_lossy(),
+		]);
 		run(&["snapshot", "create", source]);
 		println!("kopia snapshotted {source} ok");
 
