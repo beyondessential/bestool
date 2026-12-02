@@ -489,7 +489,7 @@ impl DoctorTaskInner {
 					let _ = forwarder.await;
 					let _ = out_tx.send(json!({
 						"event": "error",
-						"message": one_line(&err).to_string(),
+						"message": one_line(&err).without_locations().to_string(),
 					}));
 				}
 			}

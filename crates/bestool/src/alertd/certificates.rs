@@ -765,7 +765,7 @@ impl CertificateState {
 		let order = orders.entry(target.name.clone()).or_default();
 		order.application_type = Some(target.application_type.clone());
 		order.asked_at = Some(now);
-		order.last_error = Some(one_line(&report).to_string());
+		order.last_error = Some(one_line(&report).without_locations().to_string());
 		// A failure that is not an answer about the DNS name leaves what canopy
 		// last said standing.
 		//
@@ -1402,7 +1402,7 @@ impl BackgroundTask for CanopyNames {
 				}
 				Err(err) => {
 					warn!(err = %one_line(&err), "certificate collection pass failed");
-					let why = one_line(&err).to_string();
+					let why = one_line(&err).without_locations().to_string();
 					*self.state.last_error.write().await = Some(why);
 				}
 			}
@@ -1544,7 +1544,7 @@ fn wrap(
 				Ok(value) => TaskEndpointResponse::Json(value),
 				Err(err) => TaskEndpointResponse::Error {
 					status: 400,
-					message: one_line(&err).to_string(),
+					message: one_line(&err).without_locations().to_string(),
 				},
 			}
 		})

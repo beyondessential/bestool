@@ -46,11 +46,12 @@ struct UpdateFailure {
 
 impl UpdateFailure {
 	/// The reason is the error and its causes on one line, so it survives being
-	/// shown in a single status line or CLI error.
+	/// shown in a single status line or CLI error. It leaves out where each error was
+	/// raised, since it is read by an operator and served over the status endpoint.
 	fn new(version: String, err: &AppError) -> Self {
 		Self {
 			version,
-			reason: one_line(err).to_string(),
+			reason: one_line(err).without_locations().to_string(),
 		}
 	}
 }

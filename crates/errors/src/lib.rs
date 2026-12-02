@@ -41,20 +41,44 @@ pub type Result<T, E = AppError> = std::result::Result<T, E>;
 ///
 /// Each link in the chain is separated by `": "`. A link whose message already ends with its
 /// cause's message is trimmed, so `Display` impls that embed their source are not repeated, and a
-/// link left empty by that is skipped. An [`AppError`] link is followed by where it was raised.
+/// link left empty by that is skipped. An [`AppError`] link is followed by where it was raised;
+/// use [`OneLine::without_locations`] for text that leaves this machine.
 pub fn one_line<'a>(err: &'a (dyn StdError + 'static)) -> OneLine<'a> {
-	OneLine(err)
+	OneLine {
+		err,
+		locations: true,
+	}
 }
 
 /// See [`one_line`].
-pub struct OneLine<'a>(&'a (dyn StdError + 'static));
+pub struct OneLine<'a> {
+	err: &'a (dyn StdError + 'static),
+	locations: bool,
+}
+
+impl<'a> OneLine<'a> {
+	/// Leaves out where each [`AppError`] was raised.
+	///
+	/// For text that leaves this machine or is read by someone who cannot act on a source
+	/// position: a report field sent to canopy, a status payload, a message shown to an operator.
+	/// Log lines keep the locations.
+	pub fn without_locations(self) -> Self {
+		Self {
+			locations: false,
+			..self
+		}
+	}
+}
 
 impl Display for OneLine<'_> {
 	fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-		let links = std::iter::successors(Some(self.0), |&err| err.source());
+		let links = std::iter::successors(Some(self.err), |&err| err.source());
 		let mut first = true;
-		for (link, (_, text, _)) in links.zip(CleanedErrorText::new(self.0)) {
-			let location = link.downcast_ref::<AppError>().map(AppError::location);
+		for (link, (_, text, _)) in links.zip(CleanedErrorText::new(self.err)) {
+			let location = self
+				.locations
+				.then(|| link.downcast_ref::<AppError>().map(AppError::location))
+				.flatten();
 			if text.is_empty() && location.is_none() {
 				continue;
 			}
@@ -130,6 +154,19 @@ mod tests {
 		assert_eq!(
 			one_line(&err).to_string(),
 			format!("starting up (at {at}): no such file")
+		);
+	}
+
+	#[test]
+	fn without_locations_leaves_the_position_out() {
+		fn fails() -> Result<()> {
+			Err(io_error()).whatever_context("starting up")
+		}
+
+		let err = fails().unwrap_err();
+		assert_eq!(
+			one_line(&err).without_locations().to_string(),
+			"starting up: no such file"
 		);
 	}
 

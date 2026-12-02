@@ -1326,8 +1326,10 @@ pub(super) async fn load_registration(config: Option<&Path>) -> Result<Option<Re
 /// Cap a kopia error to a length that fits a log line and a canopy report field.
 const MAX_ERROR_LEN: usize = 1500;
 
+/// The text goes into the report canopy receives, so it leaves out where each error was raised:
+/// a source position in this binary means nothing to whoever reads the report.
 pub(super) fn trim_error(err: &(dyn std::error::Error + 'static)) -> String {
-	let msg = bes_errors::one_line(err).to_string();
+	let msg = bes_errors::one_line(err).without_locations().to_string();
 	let len = msg.chars().count();
 	if len <= MAX_ERROR_LEN {
 		return msg;
@@ -1406,12 +1408,9 @@ mod tests {
 		))
 		.whatever_context::<_, bes_errors::AppError>("spawning pg_basebackup")
 		.unwrap_err();
-		let line = err.location().line();
 		assert_eq!(
 			trim_error(&err),
-			format!(
-				"spawning pg_basebackup (at crates/bestool/src/actions/canopy/backup.rs:{line}): No such file or directory"
-			)
+			"spawning pg_basebackup: No such file or directory"
 		);
 	}
 

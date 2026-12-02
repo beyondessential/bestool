@@ -21,7 +21,10 @@ async fn reprint_status(addrs: &[std::net::SocketAddr], attempts: u32) {
 		match super::get_status(addrs, None).await {
 			Ok(()) => return,
 			Err(err) if attempt == attempts => {
-				println!("(daemon status not available yet: {})", one_line(&err));
+				println!(
+					"(daemon status not available yet: {})",
+					one_line(&err).without_locations()
+				);
 			}
 			// Not back yet — keep waiting.
 			Err(_) => {}
