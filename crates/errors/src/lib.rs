@@ -125,10 +125,11 @@ mod tests {
 		}
 
 		let err = fails().unwrap_err();
-		let line = err.location().line();
+		// The path separator is the compiling platform's, so take it from the location.
+		let at = format!("{}:{}", err.location().file(), err.location().line());
 		assert_eq!(
 			one_line(&err).to_string(),
-			format!("starting up (at crates/errors/src/lib.rs:{line}): no such file")
+			format!("starting up (at {at}): no such file")
 		);
 	}
 
