@@ -53,7 +53,6 @@ leon = { version = "3.0.1", default-features = false, optional = true }
 leon-macros = { version = "1.0.2", optional = true }
 lloggs = { workspace = true }
 merkle_hash = { version = "3.8.0", optional = true }
-miette = { workspace = true, features = ["fancy"] }
 mimalloc = "0.1.50"
 minisign-verify = { version = "0.2.5", optional = true }
 node-semver = { version = "2.2.0", optional = true }
@@ -75,7 +74,6 @@ snafu = { workspace = true }
 sysinfo = { workspace = true }
 target-tuples = { version = "0.16.1", optional = true }
 tempfile = "3.21.0"
-thiserror = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tokio-postgres = { version = "0.7.17", features = ["with-jiff-0_2", "with-uuid-1"], optional = true }
 tokio-stream = { version = "0.1.17", features = ["sync"], optional = true }
