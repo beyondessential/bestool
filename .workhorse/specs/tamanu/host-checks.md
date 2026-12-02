@@ -4,7 +4,7 @@ id: CHK-HST
 
 # Host checks
 
-Applies to the checks that grade the machine itself (`disk_free`, `disk_encryption`, `inodes`, `memory`, `load`, `btrfs`, `time_sync`, `distrusted_roots`, `tailscale_config` and `munin`), the inputs a consumer supplies to them, and how each grades what it reads.
+Applies to the checks that grade the machine itself (`disk_free`, `inodes`, `memory`, `load`, `btrfs`, `time_sync`, `distrusted_roots`, `tailscale_config` and `munin`), the inputs a consumer supplies to them, and how each grades what it reads.
 They follow the conventions in [CHK](healthchecks.md) and report for the machine, as described in [SUBJ](subjects.md).
 
 ## Consumers
@@ -39,7 +39,7 @@ One that could read none of them reports broken.
 
 ## Filesystems mounted more than once
 
-A filesystem mounted at several points, through bind mounts or mounts of its subvolumes, is one filesystem to the `disk_free`, `disk_encryption` and `btrfs` checks and to the machine's [filesystems fact](subjects.md#reported-facts).
+A filesystem mounted at several points, through bind mounts or mounts of its subvolumes, is one filesystem to the `disk_free` and `btrfs` checks and to the machine's [filesystems fact](subjects.md#reported-facts).
 Each reports it once, keyed by its shortest mount point, with ties broken by byte order.
 
 > [!NOTE]
@@ -55,30 +55,6 @@ Each path is graded on the filesystem holding it, as one instance keyed as [a fi
 Paths on the same filesystem make one instance, including paths reached through different mounts of it.
 
 When no mount holds any of the paths, the check reports broken.
-
-## Disk encryption
-
-The `disk_encryption` check grades whether the storage beneath the filesystems holding the same paths as [disk space](#disk-space) is encrypted at rest.
-Each filesystem is one instance, keyed as [a filesystem mounted more than once](#filesystems-mounted-more-than-once) is.
-
-On Linux, a filesystem counts as encrypted when every device beneath it sits on a LUKS volume, whatever is stacked between them; one spanning an encrypted and a plain device does not.
-Its instance carries how that volume is unlocked at boot, as `unlock`: `tpm`, `keyfile`, or `empty` for an empty passphrase, where the machine's crypttab names one, else `unknown`.
-The `unlock` is what the crypttab declares; the volume's key slots are not read, so a key left enrolled beside the declared one is not seen.
-On Windows, a drive counts as encrypted when BitLocker protection is on; a drive whose protection is suspended, or a machine without BitLocker, counts as not encrypted.
-
-An encrypted filesystem passes, with `encryption` in its detail naming `luks` or `bitlocker`.
-One that is not encrypted is a warning.
-
-On an EC2 instance the check skips, since its volumes are encrypted beneath the machine, where it cannot see them.
-
-> [!NOTE]
-> Tamanu's device records carry a storage encryption status for mobile devices only.
-> A mobile device has no connection to Canopy, so central is the one place it can report.
-> A server reads its own disks and reports them here, and its device record stays without a status.
-
-> [!NOTE]
-> A keyfile or empty-passphrase unlock still passes, though either leaves the disk readable to whoever holds it.
-> The BES Linux images ship with the empty passphrase, so the unlock is reported for Canopy policy to grade and this check leaves it ungraded.
 
 ## Inodes
 

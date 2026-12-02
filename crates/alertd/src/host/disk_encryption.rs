@@ -1,21 +1,37 @@
-//! Whether the filesystems holding the paths a consumer keeps its data under
-//! are encrypted at rest.
+//! How the storage beneath a filesystem is encrypted at rest, for the
+//! machine's filesystems fact.
 //!
-//! spec: CHK-HST#disk-encryption
+//! spec: SUBJ#reported-facts
 
-use std::path::PathBuf;
-
-use crate::check::{Check, CheckStatus, Instance};
-
-const NAME: &str = "disk_encryption";
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{crypttab, of_mount};
+#[cfg(windows)]
+pub(crate) use windows::{drives, of_mountpoint};
 
 /// How a filesystem's storage is encrypted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encryption {
-	/// dm-crypt (LUKS) somewhere beneath the filesystem.
+	/// A LUKS volume beneath every device the filesystem is on.
 	Luks(Unlock),
 	BitLocker,
 	None,
+}
+
+impl Encryption {
+	pub fn as_str(self) -> &'static str {
+		match self {
+			Self::Luks(_) => "luks",
+			Self::BitLocker => "bitlocker",
+			Self::None => "none",
+		}
+	}
+
+	pub fn unlock(self) -> Option<&'static str> {
+		match self {
+			Self::Luks(unlock) => Some(unlock.as_str()),
+			Self::BitLocker | Self::None => None,
+		}
+	}
 }
 
 /// How a LUKS volume is unlocked at boot, from its `/etc/crypttab` entry.
@@ -43,167 +59,26 @@ impl Unlock {
 	}
 }
 
-/// One filesystem holding at least one of the paths graded.
-#[derive(Debug, Clone)]
-pub struct Filesystem {
-	/// The mount point it is known by, which keys its instance.
-	pub mount: String,
-	pub reading: Result<Encryption, String>,
-}
-
-pub async fn run(paths: &[PathBuf]) -> Check {
-	match gather(paths).await {
-		Ok(filesystems) => grade(&filesystems),
-		Err(outcome) => outcome,
-	}
-}
-
-pub async fn gather(paths: &[PathBuf]) -> Result<Vec<Filesystem>, Check> {
-	#[cfg(any(target_os = "linux", windows))]
-	if crate::server_info::detect_virtualisation().await.as_deref() == Some("amazon") {
-		return Err(Check::skip(
-			NAME,
-			"encryption is the cloud provider's, not visible from the machine",
-			"on EC2 the volumes are encrypted beneath the machine, where it cannot be read",
-		));
-	}
-	#[cfg(target_os = "linux")]
-	{
-		linux::gather(paths).await
-	}
-	#[cfg(windows)]
-	{
-		windows::gather(paths).await
-	}
-	#[cfg(not(any(target_os = "linux", windows)))]
-	{
-		let _ = paths;
-		Err(Check::skip(
-			NAME,
-			"not supported on this platform",
-			"no disk encryption probe available outside Linux and Windows",
-		))
-	}
-}
-
-/// One instance per filesystem, passing when its storage is encrypted and
-/// warning when it is not. With no filesystem read at all, the check could not
-/// determine anything and is broken.
-pub fn grade(filesystems: &[Filesystem]) -> Check {
-	if filesystems.is_empty() {
-		return Check::broken(
-			NAME,
-			"no matching mount found",
-			"no mount holds any of the paths to check",
-		);
-	}
-	if let Some(errors) = filesystems
-		.iter()
-		.map(|fs| {
-			fs.reading
-				.as_ref()
-				.err()
-				.map(|err| format!("{}: {err}", fs.mount))
-		})
-		.collect::<Option<Vec<_>>>()
-	{
-		return Check::broken(
-			NAME,
-			"no filesystem's encryption could be read",
-			errors.join("; "),
-		);
-	}
-
-	let instances: Vec<Instance> = filesystems.iter().map(instance).collect();
-	let unencrypted = instances
-		.iter()
-		.filter(|i| !matches!(i.status, CheckStatus::Pass))
-		.count();
-	let summary = if unencrypted == 0 {
-		format!("{} filesystem(s) encrypted", instances.len())
-	} else {
-		format!(
-			"{unencrypted} of {} filesystem(s) not encrypted or unreadable",
-			instances.len()
-		)
-	};
-	Check::instanced(NAME, summary, instances)
-}
-
-fn instance(fs: &Filesystem) -> Instance {
-	let mount = fs.mount.as_str();
-	match fs.reading {
-		Ok(Encryption::Luks(unlock)) => Instance::pass(mount)
-			.with_detail("encryption", "luks")
-			.with_detail("unlock", unlock.as_str()),
-		Ok(Encryption::BitLocker) => Instance::pass(mount).with_detail("encryption", "bitlocker"),
-		Ok(Encryption::None) => {
-			Instance::warning(mount, "not encrypted").with_detail("encryption", "none")
-		}
-		Err(ref err) => Instance::warning(mount, err).with_detail("error", err.as_str()),
-	}
-	.with_detail("mountpoint", mount)
-}
-
 #[cfg(any(target_os = "linux", test))]
 mod linux {
-	use std::{
-		fs, io,
-		path::{Path, PathBuf},
-	};
+	use std::{fs, io, path::Path};
 
+	#[cfg(target_os = "linux")]
+	use super::Encryption;
 	use super::Unlock;
-	#[cfg(target_os = "linux")]
-	use super::{Encryption, Filesystem, NAME};
-	#[cfg(target_os = "linux")]
-	use crate::check::Check;
-	use crate::host::mountinfo::{self, Mount};
+	#[cfg(any(target_os = "linux", all(test, unix)))]
+	use crate::host::mountinfo::Mount;
 
+	/// The machine's crypttab, empty where it has none.
 	#[cfg(target_os = "linux")]
-	pub async fn gather(paths: &[PathBuf]) -> Result<Vec<Filesystem>, Check> {
+	pub(crate) fn crypttab() -> String {
+		fs::read_to_string("/etc/crypttab").unwrap_or_default()
+	}
+
+	/// How the filesystem `mount` shows is encrypted.
+	#[cfg(target_os = "linux")]
+	pub(crate) fn of_mount(mount: &Mount, crypttab: &str) -> Result<Encryption, String> {
 		let sys = Path::new("/sys");
-		let mounts = mountinfo::read().await.map_err(|err| {
-			Check::broken(
-				NAME,
-				"mount table unreadable",
-				format!("could not read /proc/self/mountinfo: {err}"),
-			)
-		})?;
-		let crypttab = fs::read_to_string("/etc/crypttab").unwrap_or_default();
-		Ok(holding(paths, &mounts)
-			.into_iter()
-			.map(|(key, mount)| Filesystem {
-				reading: encryption_of(&mount, sys, &crypttab),
-				mount: key,
-			})
-			.collect())
-	}
-
-	/// The filesystems holding `paths`, each once as the mount point it is
-	/// known by, with the mount that holds it.
-	pub(super) fn holding(paths: &[PathBuf], mounts: &[Mount]) -> Vec<(String, Mount)> {
-		let mut found: Vec<(String, Mount)> = Vec::new();
-		for path in paths {
-			let Some(mount) = mounts
-				.iter()
-				.filter(|m| path.starts_with(&m.mount_point))
-				.max_by_key(|m| m.mount_point.as_os_str().len())
-			else {
-				continue;
-			};
-			let key = mountinfo::known_as(mounts, &mount.device)
-				.unwrap_or(&mount.mount_point)
-				.to_string_lossy()
-				.into_owned();
-			if !found.iter().any(|(k, _)| *k == key) {
-				found.push((key, mount.clone()));
-			}
-		}
-		found
-	}
-
-	#[cfg(target_os = "linux")]
-	fn encryption_of(mount: &Mount, sys: &Path, crypttab: &str) -> Result<Encryption, String> {
 		Ok(match crypt_beneath_all(sys, block_names(sys, mount)?)? {
 			Some(volume) => Encryption::Luks(unlock_of(crypttab, &volume)),
 			None => Encryption::None,
@@ -342,14 +217,7 @@ mod linux {
 
 #[cfg(any(windows, test))]
 mod windows {
-	#[cfg(windows)]
-	use std::path::PathBuf;
-
 	use super::Encryption;
-	#[cfg(windows)]
-	use super::{Filesystem, NAME};
-	#[cfg(windows)]
-	use crate::check::Check;
 
 	#[cfg(windows)]
 	const NAMESPACE: &str = "root/cimv2/security/microsoftvolumeencryption";
@@ -389,23 +257,19 @@ mod windows {
 		}
 	}
 
+	/// What BitLocker reports for the machine's drives, for [`of_mountpoint`]
+	/// to read.
 	#[cfg(windows)]
-	pub async fn gather(paths: &[PathBuf]) -> Result<Vec<Filesystem>, Check> {
-		let stdout = probe(NAMESPACE)
-			.await
-			.map_err(|err| Check::broken(NAME, "BitLocker status unreadable", err))?;
-		let mut found: Vec<Filesystem> = Vec::new();
-		for path in paths {
-			let path = path.to_string_lossy();
-			let (mount, reading) = match drive_of(&path) {
-				Some(drive) => (format!("{drive}\\"), reading_for(&stdout, &drive)),
-				None => (path.into_owned(), Err("not on a drive letter".to_string())),
-			};
-			if !found.iter().any(|fs| fs.mount == mount) {
-				found.push(Filesystem { reading, mount });
-			}
-		}
-		Ok(found)
+	pub(crate) async fn drives() -> Result<String, String> {
+		probe(NAMESPACE).await
+	}
+
+	/// How the drive mounted at `mountpoint` is encrypted.
+	#[cfg(windows)]
+	pub(crate) fn of_mountpoint(drives: &str, mountpoint: &str) -> Result<Encryption, String> {
+		let drive =
+			drive_of(mountpoint).ok_or_else(|| format!("{mountpoint} is not on a drive letter"))?;
+		reading_for(drives, &drive)
 	}
 
 	/// The drive a path is on, as `C:`.
@@ -448,17 +312,11 @@ mod tests {
 
 	#[cfg(unix)]
 	use super::linux::block_names;
-	use super::linux::{crypt_beneath, holding, unlock_of};
+	use super::linux::{crypt_beneath, unlock_of};
 	use super::windows::{drive_of, reading_for};
 	use super::*;
+	#[cfg(unix)]
 	use crate::host::mountinfo;
-
-	fn fs(mount: &str, reading: Result<Encryption, String>) -> Filesystem {
-		Filesystem {
-			mount: mount.into(),
-			reading,
-		}
-	}
 
 	fn block(sys: &Path, name: &str, dm_uuid: Option<&str>, lower: &[&str]) {
 		let dir = sys.join("class/block").join(name);
@@ -477,34 +335,11 @@ mod tests {
 	}
 
 	#[test]
-	fn encrypted_filesystems_pass_and_the_rest_warn() {
-		let check = grade(&[
-			fs("/", Ok(Encryption::Luks(Unlock::Keyfile))),
-			fs("/srv", Ok(Encryption::None)),
-		]);
-		let instances = check.instances.as_ref().unwrap();
-		assert!(matches!(instances[0].status, CheckStatus::Pass));
-		assert_eq!(instances[0].detail["unlock"], "keyfile");
-		assert!(matches!(instances[1].status, CheckStatus::Warning(_)));
-		assert!(matches!(check.status, CheckStatus::Warning(_)));
-	}
-
-	#[test]
-	fn nothing_readable_is_broken() {
-		let check = grade(&[fs("/", Err("gone".into()))]);
-		assert!(matches!(check.status, CheckStatus::Broken(_)));
-		assert!(check.instances.is_none());
-	}
-
-	#[test]
-	fn one_unreadable_beside_a_readable_one_is_a_warning_instance() {
-		let check = grade(&[
-			fs("/", Ok(Encryption::BitLocker)),
-			fs("/srv", Err("gone".into())),
-		]);
-		let instances = check.instances.as_ref().unwrap();
-		assert!(matches!(instances[1].status, CheckStatus::Warning(_)));
-		assert_eq!(instances[1].detail["error"], "gone");
+	fn only_a_luks_reading_carries_an_unlock() {
+		let luks = Encryption::Luks(Unlock::Tpm);
+		assert_eq!((luks.as_str(), luks.unlock()), ("luks", Some("tpm")));
+		assert_eq!(Encryption::BitLocker.unlock(), None);
+		assert_eq!(Encryption::None.as_str(), "none");
 	}
 
 	#[test]
@@ -576,31 +411,6 @@ mod tests {
 		assert_eq!(unlock_of(keyfile, "root"), Unlock::Keyfile);
 	}
 
-	#[test]
-	fn paths_are_graded_once_per_filesystem_by_its_shortest_mount() {
-		let mounts = mountinfo::parse(
-			"29 1 0:26 / / rw - btrfs /dev/mapper/root rw\n\
-			30 29 0:26 /@postgres /var/lib/postgresql rw - btrfs /dev/mapper/root rw\n\
-			31 29 259:4 / /srv rw - ext4 /dev/nvme1n1p1 rw\n",
-		);
-		let found = holding(
-			&[
-				"/".into(),
-				"/var/lib/postgresql/16".into(),
-				"/srv/tamanu".into(),
-			],
-			&mounts,
-		);
-		let found: Vec<(&str, &str)> = found
-			.iter()
-			.map(|(key, mount)| (key.as_str(), mount.source.as_str()))
-			.collect();
-		assert_eq!(
-			found,
-			vec![("/", "/dev/mapper/root"), ("/srv", "/dev/nvme1n1p1")]
-		);
-	}
-
 	#[cfg(unix)]
 	#[test]
 	fn the_block_device_is_found_by_number_then_by_source() {
@@ -641,21 +451,26 @@ mod tests {
 		);
 	}
 
-	#[cfg(any(target_os = "linux", windows))]
+	#[cfg(target_os = "linux")]
 	#[tokio::test]
 	async fn this_machine_is_read() {
-		let found = match gather(&[crate::host::disk_free::system_root()]).await {
-			Ok(found) => found,
-			Err(check) if matches!(check.status, CheckStatus::Skip(_)) => return,
-			Err(check) => panic!("{:?}: {}", check.status, check.summary),
-		};
-		assert_eq!(found.len(), 1);
-		println!("{} {:?}", found[0].mount, found[0].reading);
-		match &found[0].reading {
+		let mounts = mountinfo::read().await.unwrap();
+		let root = mountinfo::at(&mounts, Path::new("/")).unwrap();
+		let reading = of_mount(root, &crypttab());
+		println!("/ {reading:?}");
+		match reading {
 			Ok(_) => {}
 			Err(err) if err.contains("not a block device") => {}
 			Err(err) => panic!("{err}"),
 		}
+	}
+
+	#[cfg(windows)]
+	#[tokio::test]
+	async fn this_machine_is_read() {
+		let reading = of_mountpoint(&drives().await.unwrap(), r"C:\");
+		println!(r"C:\ {reading:?}");
+		reading.unwrap();
 	}
 
 	#[cfg(windows)]

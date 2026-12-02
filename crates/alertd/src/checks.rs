@@ -110,12 +110,12 @@ pub struct MachineCx {
 
 /// What a machine check may know about the Tamanu installed on its subject.
 ///
-/// Three machine checks grade machine artefacts that Tamanu's installer put
-/// there: `disk_free` and `disk_encryption` consider the mount holding the
-/// install root alongside `/`, and `caddyfile_version` grades the machine's Caddyfile marker against
+/// Two machine checks grade machine artefacts that Tamanu's installer put
+/// there: `disk_free` considers the mount holding the install root alongside
+/// `/`, and `caddyfile_version` grades the machine's Caddyfile marker against
 /// the deployment's version. Which Tamanu is on the box is a fact about the
 /// machine, not a reading taken from the application, so it is carried here
-/// rather than any of them changing subject.
+/// rather than either check changing subject.
 ///
 /// Deliberately thin: a version and an install root. No configuration, no
 /// database, no application key — a machine check has no business with those.
@@ -607,7 +607,6 @@ pub fn all() -> Vec<CheckEntry> {
 		entry!("disk_free", machine::disk_free, machine),
 		entry!("inodes", machine::inodes, machine),
 		entry!("btrfs", machine::btrfs, machine),
-		entry!("disk_encryption", machine::disk_encryption, machine),
 		// Filesystem-level snapshots, and what they capture is not confined to any
 		// one application's database, so they are the machine's concern.
 		entry!("held_captures", held_captures::run, machine),
