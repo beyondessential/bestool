@@ -63,21 +63,18 @@ ariadne (built for compiler front-ends), codespan-reporting (a file-database mod
   This is snafu's own idiom, and it is what turns each of today's `wrap_err("...")` strings into a variant with its data as fields rather than formatted into text.
   A crate's public API re-exports the enums its public functions return.
 - **Public enums, `#[non_exhaustive]`**, so callers in bestool can match on them (replacing today's `downcast_ref` for broken pipes and pg errors), and adding a variant later is not a breaking change.
-- **Every library variant carries `#[snafu(implicit)] location: Location`.**
+- **Library variants carry no location.**
+  On stable Rust a `Location` field cannot be read back through `dyn Error` (snafu's `Report` only appends one under its nightly `unstable-provider-api` feature), so a library location would only ever show in `Debug` output.
+  The operation-named variant says where in the library it failed instead, and library display text stays free of source paths for consumers outside the workspace.
+- **The application error type is a whatever-style struct** (`#[snafu(whatever)]`) with an implicit `location`.
   Release builds strip symbols, so backtraces carry nothing in production; a location is a compiled-in file and line that survives stripping.
-- **The application error type is bestool's own whatever-style struct** (`#[snafu(whatever)]`) with an implicit `location` too.
   snafu's derive fills implicit fields for custom whatever types through `#[track_caller]`, so application errors carry locations where snafu's stock `Whatever` does not.
   It lives in `bes-errors` (below), so bestool, algae-cli's and psql's binaries use the same type.
-
-> [!WARNING]
-> On stable Rust a `Location` field cannot be read back through `dyn Error`: snafu's `Report` only appends locations under its nightly `unstable-provider-api` feature, and the workspace builds on stable.
-> So a library variant's location shows only in its `Debug` output or in its own display text, and the one-line helper can only read locations off `bes-errors`'s own type, which it can downcast to.
-> How library locations surface is an open question below.
 
 ## Rendering at the edges (decided)
 
 - `main` in bestool, algae-cli and the psql binaries uses `#[snafu::report]`, which prints the error and its cause chain (with snafu's de-duplication of messages that already embed their source's text).
-- One-line rendering for log lines, status fields and canopy reports walks the `source()` chain through `snafu::CleanedErrorText` and joins with `": "`, appending locations where present.
+- One-line rendering for log lines, status fields and canopy reports walks the `source()` chain through `snafu::CleanedErrorText` and joins with `": "`, appending the location of each link that is `bes-errors`'s application type (the one type it can downcast to).
   That one helper replaces `LogError`, `trim_error`, `describe_error` and `why`.
   Errors are logged one-line from bestool, psql, alertd and canopy, which share no common dependency today.
 
@@ -110,10 +107,6 @@ Each commit stays reviewable on its own: one kind of rewrite or one hand-written
 Typed errors are hand-written throughout, so most commits are one module's error enum and its call sites. The pieces outside that each get their own commit: `PgDatabaseError` rendering with annotate-snippets, the `bes-errors` crate, the one-line chain helper and its callers, the application whatever type, the rpi driver's `miette` feature, algae-cli's doc examples, and deleting the orphaned psql files.
 
 At the end: no `semicolon_in_expressions_from_non_local_macros` warnings anywhere, clippy and fmt clean, and a Windows GNU `cargo check` (alertd and bestool have Windows-only modules that use miette).
-
-## Open questions
-
-- How library locations surface, given the stable-Rust limit above: in each variant's display text (`reading config at src/config.rs:12: permission denied`, visible everywhere but long), or only on `bes-errors`'s application type, with library variants dropping the field and relying on operation-named variants to say where they failed.
 
 ## Checklist
 
