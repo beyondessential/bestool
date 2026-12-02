@@ -54,6 +54,11 @@ pub struct Source<'a> {
 	pub tags: &'a BTreeMap<String, String>,
 	/// Ignore rules to set on `path` before snapshotting.
 	pub ignore: &'a [String],
+	/// The account kopia runs as. [`RunAs::KopiaUser`] drops to the `kopia`
+	/// account where one exists, which suits a source that account can read;
+	/// [`RunAs::CurrentUser`] keeps the calling process's own account, for a
+	/// source only that account can read.
+	pub run_as: RunAs,
 }
 
 /// A backup run in flight, over the caller's own Canopy transport `T`: the repository's proxy serving, and progress being
@@ -161,7 +166,9 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 		// When kopia runs as the kopia user (not us), it writes and reads this config
 		// itself, so hand the dir to that user. Root-owned 0700 tempdir would deny it.
 		#[cfg(target_os = "linux")]
-		if let Some(user) = crate::kopia_run_as_user() {
+		if source.run_as == RunAs::KopiaUser
+			&& let Some(user) = crate::kopia_run_as_user()
+		{
 			let status = tokio::process::Command::new("chown")
 				.arg("-R")
 				.arg(format!("{user}:{user}"))
@@ -184,13 +191,13 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 			&self.target,
 			&self.proxy.endpoint(),
 			&self.identity.server_id,
-			RunAs::KopiaUser,
+			source.run_as,
 			CacheProfile::Push,
 		)
 		.await?;
 
 		if !source.ignore.is_empty() {
-			let mut policy = build_kopia_command_with_s3(&kopia, &s3env, RunAs::KopiaUser)
+			let mut policy = build_kopia_command_with_s3(&kopia, &s3env, source.run_as)
 				.whatever_context("building the kopia command")?;
 			args_policy_set_ignores(&mut policy, source.path, source.ignore);
 			run_kopia(policy, "policy set").await?;
@@ -202,7 +209,7 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 			&self.identity.run_id.to_string(),
 			&self.identity.backup_type,
 		);
-		let mut create = build_kopia_command_with_s3(&kopia, &s3env, RunAs::KopiaUser)
+		let mut create = build_kopia_command_with_s3(&kopia, &s3env, source.run_as)
 			.whatever_context("building the kopia command")?;
 		// Force kopia's progress output (it stays silent on a non-TTY otherwise) and
 		// stream it: the parsed counters feed the Canopy progress reporter, and the

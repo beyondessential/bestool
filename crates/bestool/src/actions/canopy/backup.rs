@@ -31,6 +31,7 @@ use std::{
 
 use bes_errors::Result;
 use bestool_canopy::{CanopyClient, DEFAULT_CANOPY_URL, ReqwestTransport, connect_to, registration::Registration};
+use bestool_kopia::RunAs;
 use bestool_kopia::canopy::{
 	BackupRun, ProgressLines, RunIdentity, SnapshotResult, Source, trim_error,
 };
@@ -601,6 +602,7 @@ async fn run_kopia_backup(
 				path: &source_path,
 				tags: &tags,
 				ignore: &prepared.ignore,
+				run_as: RunAs::KopiaUser,
 			},
 			Some(lines),
 		)
