@@ -1,6 +1,6 @@
 [package]
 name = "bestool"
-version = "2.7.1"
+version = "2.7.2"
 edition = "2024"
 default-run = "bestool"
 
@@ -20,12 +20,12 @@ workspace = true
 algae-cli = { version = "1.1.16", path = "../algae-cli", optional = true }
 axum = { version = "0.8.9", optional = true }
 bes-errors = { workspace = true }
-bestool-alertd = { version = "31.0.0", path = "../alertd", default-features = false, optional = true }
-bestool-canopy = { version = "0.8.0", path = "../canopy", optional = true }
+bestool-alertd = { version = "31.0.1", path = "../alertd", default-features = false, optional = true }
+bestool-canopy = { version = "0.8.1", path = "../canopy", optional = true }
 bestool-kopia = { version = "0.6.0", path = "../kopia", optional = true }
 bestool-postgres = { version = "2.0.0", path = "../postgres", optional = true }
 bestool-psql = { version = "1.7.26", path = "../psql", default-features = false, optional = true }
-bestool-tamanu = { version = "0.23.0", path = "../tamanu", default-features = false, optional = true }
+bestool-tamanu = { version = "0.23.1", path = "../tamanu", default-features = false, optional = true }
 binstalk-downloader = { version = "0.13.45", optional = true, features = ["hickory-dns"] }
 blake3 = { version = "1.8.5", optional = true }
 boxcar = "0.2.14"

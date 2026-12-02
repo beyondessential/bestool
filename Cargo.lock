@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "bestool"
-version = "2.7.1"
+version = "2.7.2"
 dependencies = [
  "algae-cli",
  "axum",
@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-alertd"
-version = "31.0.0"
+version = "31.0.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -721,7 +721,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-canopy"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "algae-cli",
  "async-trait",
@@ -868,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-tamanu"
-version = "0.23.0"
+version = "0.23.1"
 dependencies = [
  "bes-errors",
  "bestool-canopy",
