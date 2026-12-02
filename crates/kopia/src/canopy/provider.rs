@@ -9,22 +9,26 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use bestool_canopy::{
-	CanopyClient,
+	CanopyClient, CanopyTransport,
 	schema::{BackupCredentialsArgs, BackupPurpose, CredentialProcessOutput},
 };
-use bestool_kopia::proxy::{BoxError, CredentialProvider, Credentials};
-use futures::future::BoxFuture;
 use jiff::{Timestamp, ToSpan};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+use super::retry::RotationRetry;
+use crate::proxy::{BoxError, CredentialProvider, Credentials};
 
 /// Refresh creds this far ahead of their `Expiration`.
 const REFRESH_MARGIN_MINUTES: i64 = 2;
 
 /// Fetches a fresh set of creds from Canopy. Boxed so the provider is testable
 /// without a live `CanopyClient`.
-type Refresher =
-	Arc<dyn Fn() -> BoxFuture<'static, Result<CredentialProcessOutput, String>> + Send + Sync>;
+type Refresher = Arc<
+	dyn Fn() -> Pin<Box<dyn Future<Output = Result<CredentialProcessOutput, String>> + Send>>
+		+ Send
+		+ Sync,
+>;
 
 /// A [`CredentialProvider`] that draws backup credentials from Canopy.
 pub struct CanopyCredentialProvider {
@@ -35,25 +39,26 @@ pub struct CanopyCredentialProvider {
 impl CanopyCredentialProvider {
 	/// Build a provider that fetches `(backup_type, purpose)` credentials from
 	/// Canopy, tagged with `run_id` so Canopy can correlate every issuance,
-	/// snapshot, and report of one run.
-	pub fn new(
-		client: Arc<CanopyClient>,
+	/// snapshot, and report of one run. A refusal for a passphrase rotation in
+	/// progress is retried under `retry` before it fails the request.
+	pub fn new<T: CanopyTransport + 'static>(
+		client: Arc<CanopyClient<T>>,
 		backup_type: String,
 		purpose: BackupPurpose,
 		run_id: Uuid,
+		retry: RotationRetry,
 	) -> Self {
 		let refresh: Refresher = Arc::new(move || {
 			let client = client.clone();
 			let backup_type = backup_type.clone();
 			Box::pin(async move {
-				client
-					.backup_credentials(
-						&BackupCredentialsArgs::builder()
-							.type_(backup_type.clone())
-							.purpose(purpose)
-							.run_id(run_id)
-							.build(),
-					)
+				let args = BackupCredentialsArgs::builder()
+					.type_(backup_type)
+					.purpose(purpose)
+					.run_id(run_id)
+					.build();
+				retry
+					.run("backup credentials", || client.backup_credentials(&args))
 					.await
 					.map_err(|err| bes_errors::one_line(&err).to_string())
 			})

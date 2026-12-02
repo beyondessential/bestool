@@ -116,7 +116,7 @@ pub async fn prepare(config: &PostgresqlConfig, backup_type: &str) -> Result<Pre
 				warn!(
 					strategy = ?snapshot,
 					"snapshot backend unavailable ({}); falling back to pg_basebackup",
-					super::trim_error(&err)
+					bestool_kopia::canopy::trim_error(&err)
 				);
 				basebackup_prepared(&resolved, backup_type, config, need).await
 			}

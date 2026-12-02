@@ -758,6 +758,7 @@ version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "bes-errors",
+ "bestool-canopy",
  "bytes",
  "clap",
  "dialoguer",
@@ -780,6 +781,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
  "whoami",
  "winnow 1.0.5",
  "zstd 0.13.5",

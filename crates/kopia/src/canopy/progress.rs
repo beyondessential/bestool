@@ -16,14 +16,15 @@ use std::{
 };
 
 use bestool_canopy::{
-	CanopyClient,
+	CanopyClient, CanopyTransport,
 	schema::{BackupPurpose, ProgressArgs},
 };
-use bestool_kopia::{progress::KopiaProgress, proxy::TrafficHandle};
 use jiff::Timestamp;
 use tokio::task::JoinHandle;
 use tracing::debug;
 use uuid::Uuid;
+
+use crate::{progress::KopiaProgress, proxy::TrafficHandle};
 
 /// How often a run posts a progress sample while in flight. Comfortably above
 /// the rate Canopy accepts, and fixed so a misconfiguration can't post faster.
@@ -40,20 +41,20 @@ struct LatestKopia {
 /// A run's live progress, written by the run and read by its reporter task.
 /// Backup runs share one; a restore has none (it reports only proxy tallies).
 #[derive(Default)]
-pub(crate) struct ProgressCell {
+pub struct ProgressCell {
 	kopia: Mutex<Option<LatestKopia>>,
 	taken_at: Mutex<Option<Timestamp>>,
 }
 
 impl ProgressCell {
 	/// Record the latest kopia progress line and its parse.
-	pub(crate) fn set_kopia(&self, raw: String, parsed: KopiaProgress) {
+	pub fn set_kopia(&self, raw: String, parsed: KopiaProgress) {
 		*self.kopia.lock().unwrap() = Some(LatestKopia { raw, parsed });
 	}
 
 	/// Record the instant the run froze its data. Write-once: the first value
 	/// stands, matching Canopy's own rule.
-	pub(crate) fn set_taken_at(&self, at: Timestamp) {
+	pub fn set_taken_at(&self, at: Timestamp) {
 		let mut slot = self.taken_at.lock().unwrap();
 		if slot.is_none() {
 			*slot = Some(at);
@@ -61,7 +62,7 @@ impl ProgressCell {
 	}
 
 	/// The freeze instant, if the run has recorded one.
-	pub(crate) fn taken_at(&self) -> Option<Timestamp> {
+	pub fn taken_at(&self) -> Option<Timestamp> {
 		*self.taken_at.lock().unwrap()
 	}
 
@@ -71,7 +72,7 @@ impl ProgressCell {
 }
 
 /// A background task posting a run's progress to Canopy until stopped.
-pub(crate) struct ProgressReporter {
+pub struct ProgressReporter {
 	handle: JoinHandle<()>,
 }
 
@@ -79,8 +80,8 @@ impl ProgressReporter {
 	/// Start sampling and posting progress for a run. `cell` carries the engine
 	/// counters and freeze instant for a backup; a restore passes `None` and
 	/// reports proxy tallies only.
-	pub(crate) fn spawn(
-		client: Arc<CanopyClient>,
+	pub fn spawn<T: CanopyTransport + 'static>(
+		client: Arc<CanopyClient<T>>,
 		run_id: Uuid,
 		backup_type: String,
 		purpose: BackupPurpose,
@@ -102,7 +103,7 @@ impl ProgressReporter {
 	/// Stop sampling. The task is aborted rather than drained: a final sample is
 	/// redundant (the completion report backfills from the last one), and aborting
 	/// means a slow post can never delay the run's own completion.
-	pub(crate) async fn stop(self) {
+	pub async fn stop(self) {
 		self.handle.abort();
 		let _ = self.handle.await;
 	}
