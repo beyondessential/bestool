@@ -24,6 +24,7 @@ use crate::{
 			Adapter1Proxy, BluezObjectManagerProxy, GattManager1Proxy, LEAdvertisingManager1Proxy,
 		},
 	},
+	error::UnknownSnafu,
 	rpc::Reassembler,
 	service::{AuthorizeMode, ImprovWifiConfig, InnerState, State},
 };
@@ -74,7 +75,7 @@ pub(crate) async fn find_adapter(
 	}
 	if let Some(suffix) = want_suffix {
 		warn!(adapter = %&suffix[1..], "no matching BlueZ adapter found");
-		return Err(Error::Unknown);
+		return UnknownSnafu.fail();
 	}
 	found_first.ok_or_else(|| {
 		warn!("no BlueZ adapters found");

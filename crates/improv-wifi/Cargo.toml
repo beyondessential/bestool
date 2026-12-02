@@ -16,7 +16,7 @@ repository = "https://github.com/beyondessential/bestool"
 workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-thiserror = { workspace = true }
+snafu = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing = { workspace = true }
 uuid = "1.23.2"

@@ -120,7 +120,7 @@ where
 				Yielded::Error(parse_err) => {
 					warn!(?parse_err, "RPC parse error");
 					let mapped = match parse_err {
-						crate::rpc::ParseError::UnknownCommand(_) => Error::UnknownRPC,
+						crate::rpc::ParseError::UnknownCommand { .. } => Error::UnknownRPC,
 						_ => Error::InvalidRPC,
 					};
 					self.set_error(Some(mapped)).await;
