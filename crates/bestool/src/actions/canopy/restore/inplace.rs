@@ -12,7 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
-use miette::{Result, bail};
+use bes_errors::Result;
+use snafu::{ResultExt as _, whatever};
 use tracing::info;
 
 use super::{basis, room, sync};
@@ -276,19 +277,21 @@ impl Interlock {
 
 	/// Release the tree: the restore finished and it is the captured state.
 	pub async fn release(self) -> Result<()> {
-		tokio::fs::remove_file(&self.marker).await.map_err(|err| {
-			miette::miette!(
-				"the restore finished but {} could not be removed, and while it is \
-				 there the cluster is refused a start: {err}",
-				self.marker.display()
-			)
-		})
+		tokio::fs::remove_file(&self.marker)
+			.await
+			.with_whatever_context(|_| {
+				format!(
+					"the restore finished but {} could not be removed, and while it is \
+					 there the cluster is refused a start",
+					self.marker.display()
+				)
+			})
 	}
 
 	/// Refuse to go on while a tree is mid-restore.
 	pub async fn ensure_clear(live: &Path) -> Result<()> {
 		if Self::held_by(live).await {
-			bail!(
+			whatever!(
 				"{} is part-way through an in-place restore, so it is neither the state \
 				 it was in nor the state that was captured; finish the restore (run it \
 				 again — the hold is untouched) before starting anything against it",
@@ -322,7 +325,10 @@ async fn read_regular_file(path: PathBuf) -> std::io::Result<String> {
 
 /// Open `path` without traversing a symlink or reparse point at the final
 /// component, on either platform.
-fn open_no_follow(path: &Path, options: &mut std::fs::OpenOptions) -> std::io::Result<std::fs::File> {
+fn open_no_follow(
+	path: &Path,
+	options: &mut std::fs::OpenOptions,
+) -> std::io::Result<std::fs::File> {
 	#[cfg(unix)]
 	{
 		use std::os::unix::fs::OpenOptionsExt as _;
@@ -352,7 +358,7 @@ fn open_no_follow(path: &Path, options: &mut std::fs::OpenOptions) -> std::io::R
 /// back in between.
 async fn write_marker(marker: &Path, note: String) -> Result<()> {
 	let marker = marker.to_path_buf();
-	tokio::task::spawn_blocking(move || {
+	tokio::task::spawn_blocking(move || -> Result<()> {
 		use std::io::Write as _;
 
 		match marker.symlink_metadata() {
@@ -364,8 +370,8 @@ async fn write_marker(marker: &Path, note: String) -> Result<()> {
 					// `RemoveDirectoryW`, which is what this works out.
 					super::sync::remove_entry(&marker, false)
 				};
-				removed.map_err(|err| {
-					miette::miette!("clearing {} to mark it mid-restore: {err}", marker.display())
+				removed.with_whatever_context(|_| {
+					format!("clearing {} to mark it mid-restore", marker.display())
 				})?;
 			}
 			_ => {}
@@ -375,15 +381,13 @@ async fn write_marker(marker: &Path, note: String) -> Result<()> {
 		// between the check above and here.
 		let mut options = std::fs::OpenOptions::new();
 		options.write(true).create(true).truncate(true);
-		let mut file = open_no_follow(&marker, &mut options).map_err(|err| {
-			miette::miette!("marking {} as mid-restore: {err}", marker.display())
-		})?;
-		file.write_all(note.as_bytes()).map_err(|err| {
-			miette::miette!("marking {} as mid-restore: {err}", marker.display())
-		})
+		let mut file = open_no_follow(&marker, &mut options)
+			.with_whatever_context(|_| format!("marking {} as mid-restore", marker.display()))?;
+		file.write_all(note.as_bytes())
+			.with_whatever_context(|_| format!("marking {} as mid-restore", marker.display()))
 	})
 	.await
-	.map_err(|err| miette::miette!("joining the marker write: {err}"))?
+	.whatever_context("joining the marker write")?
 }
 
 /// The hold id a marker names, if it names one.
@@ -456,7 +460,10 @@ mod tests {
 			"as it was at the freeze"
 		);
 		assert!(!live.join("base/1/9999").exists());
-		assert!(!summary.from_filesystem, "no basis was recorded for this capture");
+		assert!(
+			!summary.from_filesystem,
+			"no basis was recorded for this capture"
+		);
 	}
 
 	#[tokio::test]
@@ -538,7 +545,10 @@ mod tests {
 		let interlock = Interlock::engage(&live, &record).await.unwrap();
 		std::fs::write(live.join("base/1/2345"), "as at the freeze").unwrap();
 		drop(interlock);
-		assert!(Interlock::held_by(&live).await, "the tree is still marked mid-restore");
+		assert!(
+			Interlock::held_by(&live).await,
+			"the tree is still marked mid-restore"
+		);
 
 		let interlock = Interlock::engage(&live, &record).await.unwrap();
 		run(Job {
@@ -627,7 +637,10 @@ mod tests {
 
 		let interlock = Interlock::engage(&live, &record).await.unwrap();
 		assert!(Interlock::held_by(&live).await);
-		let err = Interlock::ensure_clear(&live).await.unwrap_err().to_string();
+		let err = Interlock::ensure_clear(&live)
+			.await
+			.unwrap_err()
+			.to_string();
 		assert!(err.contains("part-way through"), "got: {err}");
 
 		interlock.release().await.unwrap();
@@ -641,7 +654,10 @@ mod tests {
 		std::fs::create_dir_all(&live).unwrap();
 		let record = record(&live);
 
-		assert!(!Interlock::resumes(&live, &record).await, "no marker, no resume");
+		assert!(
+			!Interlock::resumes(&live, &record).await,
+			"no marker, no resume"
+		);
 		let _interlock = Interlock::engage(&live, &record).await.unwrap();
 		assert!(Interlock::resumes(&live, &record).await);
 	}
@@ -676,8 +692,12 @@ mod tests {
 		std::fs::create_dir_all(&live).unwrap();
 		let record = record(&live);
 		// Anyone with write access to the data directory can leave a file here.
-		std::fs::write(Interlock::marker_in(&live), "planted by someone else
-").unwrap();
+		std::fs::write(
+			Interlock::marker_in(&live),
+			"planted by someone else
+",
+		)
+		.unwrap();
 
 		assert!(Interlock::held_by(&live).await);
 		assert!(!Interlock::resumes(&live, &record).await);
@@ -719,7 +739,10 @@ mod tests {
 		std::os::unix::fs::symlink(&elsewhere, Interlock::marker_in(&live)).unwrap();
 
 		let record = record(&live);
-		assert!(!Interlock::held_by(&live).await, "a link is not a marker this wrote");
+		assert!(
+			!Interlock::held_by(&live).await,
+			"a link is not a marker this wrote"
+		);
 
 		let interlock = Interlock::engage(&live, &record).await.unwrap();
 
@@ -728,7 +751,12 @@ mod tests {
 			"must not be touched",
 			"the file the link pointed at must be untouched"
 		);
-		assert!(Interlock::marker_in(&live).symlink_metadata().unwrap().is_file());
+		assert!(
+			Interlock::marker_in(&live)
+				.symlink_metadata()
+				.unwrap()
+				.is_file()
+		);
 		assert!(Interlock::resumes(&live, &record).await);
 		interlock.release().await.unwrap();
 	}
@@ -753,7 +781,10 @@ mod tests {
 
 		let _interlock = Interlock::engage(&live, &record).await.unwrap();
 		let note = std::fs::read_to_string(Interlock::marker_in(&live)).unwrap();
-		assert!(note.contains("tamanu-postgres-20260915T052531Z"), "got: {note}");
+		assert!(
+			note.contains("tamanu-postgres-20260915T052531Z"),
+			"got: {note}"
+		);
 		assert!(note.contains("2026-09-15T05:25:31Z"), "got: {note}");
 	}
 }

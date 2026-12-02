@@ -26,7 +26,7 @@ pub async fn capture(program: &str, args: &[&str]) -> Option<String> {
 		.stdin(std::process::Stdio::null())
 		.output()
 		.await
-		.inspect_err(|err| debug!("could not run {program}: {err}"))
+		.inspect_err(|err| debug!("could not run {program}: {}", bes_errors::one_line(err)))
 		.ok()?;
 	if !output.status.success() {
 		debug!("{program} {} exited {}", args.join(" "), output.status);
@@ -73,7 +73,9 @@ pub async fn lvs(field: &str, target: &str, bytes: bool) -> Option<String> {
 	}
 	// `--` so an LV or VG name that begins with a dash cannot be read as an option.
 	args.extend(["--", target]);
-	capture("lvs", &args).await.filter(|value| !value.is_empty())
+	capture("lvs", &args)
+		.await
+		.filter(|value| !value.is_empty())
 }
 
 /// The thin pool a logical volume belongs to, where it belongs to one.
