@@ -71,6 +71,21 @@ ariadne (built for compiler front-ends), codespan-reporting (a file-database mod
   snafu's derive fills implicit fields for custom whatever types through `#[track_caller]`, so application errors carry locations where snafu's stock `Whatever` does not.
   It lives in `bes-errors` (below), so bestool, algae-cli's and psql's binaries use the same type.
 
+## Conversion conventions
+
+The rules every module's conversion follows, so conversions done separately agree on names and shape.
+
+- **Naming.** Each module with its own failures defines `pub enum Error` (`#[derive(Debug, Snafu)]`, `#[non_exhaustive]`), referred to from elsewhere by path (`crate::config::Error`, `bestool_postgres::pool::Error`). A submodule shares its parent's enum only when it has a handful of failures that belong with the parent's. When the module is private and its enum reaches a public signature, the crate root re-exports it under a descriptive name (`pub use config::Error as ConfigError`).
+- **Variants** are named for the operation that failed (`ReadConfig`, `SpawnPgDump`), carry the data the old `wrap_err` text formatted in as fields, and use snafu's default `…Snafu` context selectors. `display` text describes the failing operation in lower case, as the old messages did, and never includes `{source}`: the chain is rendered by whoever displays it.
+- **Sources** are typed: a std or third-party error as itself, another workspace library's error as its `Error` enum. A source that would make the enum large (clippy's `result_large_err`) is boxed through `#[snafu(source(from(T, Box::new)))]`.
+- **Leaf failures** with no source use `ensure!(cond, FooSnafu { .. })` or `FooSnafu { .. }.fail()`; an `Option` uses `.context(FooSnafu { .. })`.
+- **thiserror types** become snafu derives with the same variants and messages: `#[error(transparent)]` / `#[from]` become `#[snafu(transparent)]` or `#[snafu(context(false))]`.
+- **Public functions** return `Result<T, Error>` with the module's enum (a module may define `pub type Result<T, E = Error> = std::result::Result<T, E>`).
+- **Application code** returns `bes_errors::Result<T>`, with `.whatever_context("…")` (or `with_whatever_context`) on every fallible call and `whatever!("…")` for leaf failures; each message names what was being attempted.
+- **Logging an error** on one line uses `bes_errors::one_line(&err)`.
+- **Tests** that returned `miette::Result` return `Result<(), Box<dyn std::error::Error>>` or unwrap; tests asserting error text are updated to the new messages, and matching on variants replaces downcasting.
+- **Manifests** swap `miette` / `thiserror` for `snafu = { workspace = true }` (non-optional, even where the old dependency sat behind a feature) and add `bes-errors = { workspace = true }` only where application code or one-line logging needs it.
+
 ## Rendering at the edges (decided)
 
 - `main` in bestool, algae-cli and the psql binaries uses `#[snafu::report]`, which prints the error and its cause chain (with snafu's de-duplication of messages that already embed their source's text).
@@ -115,12 +130,13 @@ Within a crate, one commit per module (or per small group of related modules).
 
 ### Foundations
 
-- [ ] Add `snafu` and `annotate-snippets` to `[workspace.dependencies]` with `cargo add`, pinned to full versions.
-- [ ] Create `crates/errors` (`bes-errors`): manifest on the workspace's licence, lints and authors; add it to the workspace members.
-- [ ] `bes-errors`: the application whatever type (`#[snafu(whatever)]`, message, optional boxed `Send + Sync` source, implicit `location`) and a `Result<T, E = …>` alias.
-- [ ] `bes-errors`: the one-line chain helper, as a `Display` wrapper over `&dyn Error` that walks `CleanedErrorText`, joins with `": "`, and appends the location wherever a link in the chain is `bes-errors`'s own type.
-- [ ] `bes-errors` tests: chain joining, de-duplication of messages that embed their source, location appended for the application type.
-- [ ] Delete psql's orphaned `src/error.rs`, `src/pool.rs` and `src/pool/` (`manager.rs`, `parse.rs`, `tls.rs`).
+- [x] Add `snafu` and `annotate-snippets` to `[workspace.dependencies]` with `cargo add`, pinned to full versions.
+- [x] Create `crates/errors` (`bes-errors`): manifest on the workspace's licence, lints and authors; add it to the workspace members. Edition 2021 with `rust-version = "1.81.0"` (snafu's floor), so algae-cli can depend on it without moving to edition 2024.
+- [x] `bes-errors`: the application whatever type (`#[snafu(whatever)]`, message, optional boxed `Send + Sync` source, implicit `location`) and a `Result<T, E = …>` alias.
+- [x] `bes-errors`: the one-line chain helper, as a `Display` wrapper over `&dyn Error` that walks `CleanedErrorText`, joins with `": "`, and appends the location wherever a link in the chain is `bes-errors`'s own type.
+- [x] `bes-errors` tests: chain joining, de-duplication of messages that embed their source, location appended for the application type.
+- [x] Delete psql's orphaned `src/error.rs`, `src/pool.rs` and `src/pool/` (`manager.rs`, `parse.rs`, `tls.rs`).
+- [ ] Before this card merges: hand-publish a `bes-errors` 0.0.0 stub to crates.io and add the `release-plz.yml` trusted publisher. Trusted-publishing tokens cannot create a crate, so without the stub the release job fails on the first push to `main` (the same failure `bestool-systemd` hit).
 
 ### postgres
 
