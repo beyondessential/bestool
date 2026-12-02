@@ -186,6 +186,46 @@ pub struct PostgresqlConfig {
 		)
 	)]
 	pub service_name: Option<String>,
+	/// The cluster's `archive_timeout` while it archives WAL, as a duration such
+	/// as `"5m"`: a whole number of seconds that postgres accepts. A value that
+	/// doesn't parse is a load error. Unset means [`DEFAULT_ARCHIVE_TIMEOUT`].
+	// spec: BAK
+	#[serde(default, deserialize_with = "archive_timeout")]
+	pub archive_timeout: Option<Duration>,
+}
+
+/// The `archive_timeout` a cluster archives with when its definition sets none.
+// spec: WARC
+pub const DEFAULT_ARCHIVE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// The most seconds postgres accepts for `archive_timeout`.
+const MAX_ARCHIVE_TIMEOUT_SECS: u64 = 1_073_741_823;
+
+fn archive_timeout<'de, D>(deserializer: D) -> Result<Option<Duration>, D::Error>
+where
+	D: serde::Deserializer<'de>,
+{
+	use serde::de::Error as _;
+
+	let Some(text) = Option::<String>::deserialize(deserializer)? else {
+		return Ok(None);
+	};
+	let parsed: jiff::SignedDuration = text
+		.parse()
+		.map_err(|err| D::Error::custom(format!("archive_timeout {text:?}: {err}")))?;
+	let duration = Duration::try_from(parsed)
+		.map_err(|_| D::Error::custom(format!("archive_timeout {text:?} is negative")))?;
+	if duration.subsec_nanos() != 0 {
+		return Err(D::Error::custom(format!(
+			"archive_timeout {text:?} is not a whole number of seconds"
+		)));
+	}
+	if duration.as_secs() > MAX_ARCHIVE_TIMEOUT_SECS {
+		return Err(D::Error::custom(format!(
+			"archive_timeout {text:?} is more than postgres accepts"
+		)));
+	}
+	Ok(Some(duration))
 }
 
 /// A built-in backup method, selected by the def's single method table.

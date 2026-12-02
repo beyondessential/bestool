@@ -8,6 +8,7 @@
 use std::{
 	collections::BTreeMap,
 	path::{Path, PathBuf},
+	time::Duration,
 };
 
 use bes_errors::Result;
@@ -365,6 +366,39 @@ mod tests {
 		)
 		.unwrap();
 		assert_eq!(def.after, None);
+	}
+
+	#[test]
+	fn archive_timeout_parses_a_duration() {
+		let timeout = |value: &str| -> Result<Option<Duration>> {
+			let def = parse_def(&format!(
+				"type = \"pg\"\n[postgresql]\ncluster = \"main\"\narchive_timeout = \"{value}\"\n"
+			))?;
+			match def.method {
+				Method::Postgresql(config) => Ok(config.archive_timeout),
+				_ => unreachable!(),
+			}
+		};
+		assert_eq!(timeout("5m").unwrap(), Some(Duration::from_secs(300)));
+		assert_eq!(timeout("90s").unwrap(), Some(Duration::from_secs(90)));
+		assert_eq!(timeout("1h").unwrap(), Some(Duration::from_secs(3600)));
+		assert_eq!(timeout("0s").unwrap(), Some(Duration::ZERO));
+		for bad in ["five minutes", "", "5", "-1m", "1500ms", "999999999999s"] {
+			let err = timeout(bad).unwrap_err();
+			assert!(
+				format!("{err:?}").contains("archive_timeout"),
+				"{bad:?}: {err:?}"
+			);
+		}
+	}
+
+	#[test]
+	fn archive_timeout_defaults_to_unset() {
+		let def = parse_def("type = \"pg\"\n[postgresql]\ncluster = \"main\"\n").unwrap();
+		match def.method {
+			Method::Postgresql(config) => assert_eq!(config.archive_timeout, None),
+			_ => unreachable!(),
+		}
 	}
 
 	#[test]

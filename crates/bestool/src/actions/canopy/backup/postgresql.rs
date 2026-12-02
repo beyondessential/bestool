@@ -643,6 +643,7 @@ mod tests {
 			strategy: None,
 			staging_dir: None,
 			service_name: None,
+			archive_timeout: None,
 		}
 	}
 

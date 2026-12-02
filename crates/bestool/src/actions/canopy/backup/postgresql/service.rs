@@ -292,6 +292,7 @@ mod tests {
 			strategy: None,
 			staging_dir: None,
 			service_name: service_name.map(str::to_owned),
+			archive_timeout: None,
 		}
 	}
 
