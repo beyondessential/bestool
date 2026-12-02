@@ -8,7 +8,6 @@
 use std::{
 	collections::BTreeMap,
 	path::{Path, PathBuf},
-	time::Duration,
 };
 
 use bes_errors::Result;
@@ -195,6 +194,8 @@ pub async fn followers_of(dir: &Path, backup_type: &str) -> Result<Vec<BackupDef
 
 #[cfg(test)]
 mod tests {
+	use std::time::Duration;
+
 	use super::*;
 
 	#[test]

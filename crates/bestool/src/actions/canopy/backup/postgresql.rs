@@ -8,7 +8,9 @@
 
 pub mod basebackup;
 pub mod btrfs;
+pub mod control;
 pub mod lvm;
+pub mod replay;
 pub mod resolve;
 mod service;
 pub mod space;
@@ -52,28 +54,49 @@ pub(super) fn stable_source_dir(backup_type: &str) -> PathBuf {
 	}
 }
 
+/// The file in a cluster's data directory where the archive command records the
+/// WAL segments it gave up to keep the volume usable. It describes this
+/// cluster's archive and never belongs in a snapshot, or a cluster restored from
+/// one would start out with a give-up that never happened to it.
+// spec: WARC
+pub const GIVEN_UP_RECORD: &str = "bestool-wal-given-up.jsonl";
+
 /// Transient files safe to exclude from the snapshot. Never `pg_wal`, `pg_xact`,
 /// `pg_control`, `global`, or tablespaces — those are required for recovery.
 fn ignore_globs() -> Vec<String> {
-	["postmaster.pid", "*.log", "pg_stat_tmp/*", "lost+found"]
-		.into_iter()
-		.map(String::from)
-		.collect()
+	[
+		"postmaster.pid",
+		"*.log",
+		"pg_stat_tmp/*",
+		"lost+found",
+		GIVEN_UP_RECORD,
+	]
+	.into_iter()
+	.map(String::from)
+	.collect()
 }
 
 /// Snapshot metadata carried as kopia tags (drives observability + restore).
+///
+/// `replay` is where WAL replay from the capture starts, which the four
+/// replay tags record; without it the capture carries none of them.
 fn metadata_tags(
 	resolved: &resolve::ResolvedCluster,
 	strategy: Strategy,
+	replay: Option<&replay::ReplayStart>,
 ) -> BTreeMap<String, String> {
-	BTreeMap::from([
+	let mut tags = BTreeMap::from([
 		("pg-version".to_owned(), resolved.version.clone()),
 		("pg-cluster".to_owned(), resolved.cluster.clone()),
 		(
 			"pg-strategy".to_owned(),
 			format!("{strategy:?}").to_lowercase(),
 		),
-	])
+	]);
+	if let Some(replay) = replay {
+		tags.extend(replay.tags());
+	}
+	tags
 }
 
 /// Prepare a crash-consistent source for kopia.
@@ -94,6 +117,11 @@ pub async fn prepare(config: &PostgresqlConfig, backup_type: &str) -> Result<Pre
 	// here must not fail the backup.
 	checkpoint(config, &resolved.data_dir).await;
 
+	// Where replay from a snapshot starts has to be read before the freeze, or it
+	// could be past the end of the WAL the snapshot holds. A streamed base backup
+	// reads its own once staged, and discards this.
+	let replay = replay::before_freeze(config, &resolved).await;
+
 	// The base-backup fallback stages a full copy, and VSS needs copy-on-write
 	// room, so estimate the cluster size up front for those two; the snapshot
 	// backends capture in place and need no space reservation.
@@ -110,7 +138,7 @@ pub async fn prepare(config: &PostgresqlConfig, backup_type: &str) -> Result<Pre
 		// taken — VSS unavailable, missing privileges, a layout we can't capture
 		// atomically — fall back to pg_basebackup rather than fail. That's a safe
 		// degradation (a correct, if heavier, base backup) — never the live dir.
-		snapshot => match snapshot_prepared(snapshot, &resolved, backup_type, need).await {
+		snapshot => match snapshot_prepared(snapshot, &resolved, backup_type, need, replay.as_ref()).await {
 			Ok(prepared) => Ok(prepared),
 			Err(err) => {
 				warn!(
@@ -130,6 +158,7 @@ async fn snapshot_prepared(
 	resolved: &resolve::ResolvedCluster,
 	backup_type: &str,
 	need: Option<u64>,
+	replay: Option<&replay::ReplayStart>,
 ) -> Result<Prepared> {
 	let (path, taken_at, teardown, volume) = match strategy {
 		Strategy::Btrfs => {
@@ -156,7 +185,7 @@ async fn snapshot_prepared(
 	Ok(Prepared {
 		path,
 		taken_at: Some(taken_at),
-		extra_tags: metadata_tags(resolved, strategy),
+		extra_tags: metadata_tags(resolved, strategy, replay),
 		ignore: ignore_globs(),
 		teardown,
 		volume,
@@ -171,13 +200,14 @@ async fn basebackup_prepared(
 	need: Option<u64>,
 ) -> Result<Prepared> {
 	let (path, root) = basebackup::prepare(resolved, backup_type, config, need).await?;
+	let replay = replay::from_staged_backup(&path, resolved).await;
 	Ok(Prepared {
 		path,
 		// A streamed base backup represents an interval, not a point in time, so it
 		// reports no freeze instant.
 		taken_at: None,
 		// Tagged as basebackup even on fallback — it reflects what actually ran.
-		extra_tags: metadata_tags(resolved, Strategy::BaseBackup),
+		extra_tags: metadata_tags(resolved, Strategy::BaseBackup, replay.as_ref()),
 		ignore: ignore_globs(),
 		teardown: Teardown::BaseBackup(root),
 		volume: None,
@@ -681,10 +711,48 @@ mod tests {
 			version: "16".into(),
 			cluster: "main".into(),
 		};
-		let tags = metadata_tags(&resolved, Strategy::Btrfs);
+		let tags = metadata_tags(&resolved, Strategy::Btrfs, None);
 		assert_eq!(tags.get("pg-version").map(String::as_str), Some("16"));
 		assert_eq!(tags.get("pg-cluster").map(String::as_str), Some("main"));
 		assert_eq!(tags.get("pg-strategy").map(String::as_str), Some("btrfs"));
+	}
+
+	#[test]
+	fn replay_tags_are_all_or_none() {
+		let resolved = resolve::ResolvedCluster {
+			data_dir: "/var/lib/postgresql/16/main".into(),
+			version: "16".into(),
+			cluster: "main".into(),
+		};
+		let replay_keys = [
+			"pg-system-identifier",
+			"pg-timeline",
+			"pg-wal-start",
+			"pg-wal-segment-size",
+		];
+
+		let untagged = metadata_tags(&resolved, Strategy::BaseBackup, None);
+		for key in replay_keys {
+			assert!(!untagged.contains_key(key), "{key}");
+		}
+
+		let start = replay::ReplayStart {
+			system_identifier: 7312345678901234567,
+			timeline: 1,
+			wal_start: "0/3000060".into(),
+			segment_size: 16777216,
+		};
+		let tagged = metadata_tags(&resolved, Strategy::Btrfs, Some(&start));
+		for key in replay_keys {
+			assert!(tagged.contains_key(key), "{key}");
+		}
+		assert_eq!(tagged["pg-wal-start"], "0/3000060");
+		assert_eq!(tagged["pg-strategy"], "btrfs");
+	}
+
+	#[test]
+	fn the_given_up_record_stays_out_of_snapshots() {
+		assert!(ignore_globs().contains(&GIVEN_UP_RECORD.to_owned()));
 	}
 }
 
