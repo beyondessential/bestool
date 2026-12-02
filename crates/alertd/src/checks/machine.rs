@@ -23,19 +23,19 @@ pub fn excluded_mounts() -> Vec<PathBuf> {
 /// holding them.
 ///
 /// spec: CHK-HST#disk-space
-pub async fn disk_free(ctx: MachineCx) -> Check {
+fn data_paths(ctx: MachineCx) -> Vec<PathBuf> {
 	let mut paths = vec![host::disk_free::system_root()];
 	paths.extend(ctx.tamanu.and_then(|tamanu| tamanu.root));
-	host::disk_free::run(&paths)
+	paths
 }
 
-/// The same mounts as [`disk_free`] grades.
-///
+pub async fn disk_free(ctx: MachineCx) -> Check {
+	host::disk_free::run(&data_paths(ctx))
+}
+
 /// spec: CHK-HST#disk-encryption
 pub async fn disk_encryption(ctx: MachineCx) -> Check {
-	let mut paths = vec![host::disk_free::system_root()];
-	paths.extend(ctx.tamanu.and_then(|tamanu| tamanu.root));
-	host::disk_encryption::run(&paths).await
+	host::disk_encryption::run(&data_paths(ctx)).await
 }
 
 pub async fn inodes(_ctx: MachineCx) -> Check {
