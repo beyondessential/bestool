@@ -78,7 +78,7 @@ impl Display for OneLine<'_> {
 
 #[cfg(test)]
 mod tests {
-	use snafu::{ResultExt, whatever};
+	use snafu::{whatever, ResultExt};
 
 	use super::*;
 
