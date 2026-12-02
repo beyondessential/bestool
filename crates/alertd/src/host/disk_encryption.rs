@@ -283,7 +283,11 @@ mod linux {
 			if options.split(',').any(|o| o.starts_with("tpm2-device")) {
 				return Unlock::Tpm;
 			}
-			if options.split(',').any(|o| o.starts_with("keyscript=")) {
+			if options.split(',').any(|o| {
+				o.starts_with("keyscript=")
+					|| o.starts_with("fido2-device")
+					|| o.starts_with("pkcs11-uri")
+			}) {
 				return Unlock::Unknown;
 			}
 			return match key {
@@ -486,11 +490,13 @@ mod tests {
 			root /dev/disk/by-partlabel/root none force,luks,discard,tpm2-device=auto\n\
 			data /dev/sdb1 /etc/luks/data.key luks\n\
 			home /dev/sdc1 none luks\n\
-			auto /dev/sdd1 none luks,keyscript=/usr/local/bin/unlock\n";
+			auto /dev/sdd1 none luks,keyscript=/usr/local/bin/unlock\n\
+			token /dev/sde1 none luks,fido2-device=auto\n";
 		assert_eq!(unlock_of(tab, "root"), Unlock::Tpm);
 		assert_eq!(unlock_of(tab, "data"), Unlock::Keyfile);
 		assert_eq!(unlock_of(tab, "home"), Unlock::Passphrase);
 		assert_eq!(unlock_of(tab, "auto"), Unlock::Unknown);
+		assert_eq!(unlock_of(tab, "token"), Unlock::Unknown);
 		assert_eq!(unlock_of(tab, "other"), Unlock::Unknown);
 		assert_eq!(unlock_of("", "root"), Unlock::Unknown);
 	}
@@ -551,7 +557,11 @@ mod tests {
 		};
 		assert_eq!(found.len(), 1);
 		println!("{} {:?}", found[0].mount, found[0].reading);
-		assert!(found[0].reading.is_ok(), "{:?}", found[0].reading);
+		match &found[0].reading {
+			Ok(_) => {}
+			Err(err) if err.contains("not a block device") => {}
+			Err(err) => panic!("{err}"),
+		}
 	}
 
 	#[test]

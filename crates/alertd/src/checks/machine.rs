@@ -21,14 +21,13 @@ pub fn excluded_mounts() -> Vec<PathBuf> {
 
 /// The system drive and, where Tamanu's files are on this machine, the mount
 /// holding them.
-///
-/// spec: CHK-HST#disk-space
 fn data_paths(ctx: MachineCx) -> Vec<PathBuf> {
 	let mut paths = vec![host::disk_free::system_root()];
 	paths.extend(ctx.tamanu.and_then(|tamanu| tamanu.root));
 	paths
 }
 
+/// spec: CHK-HST#disk-space
 pub async fn disk_free(ctx: MachineCx) -> Check {
 	host::disk_free::run(&data_paths(ctx))
 }

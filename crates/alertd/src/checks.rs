@@ -110,12 +110,12 @@ pub struct MachineCx {
 
 /// What a machine check may know about the Tamanu installed on its subject.
 ///
-/// Two machine checks grade machine artefacts that Tamanu's installer put
-/// there: `disk_free` considers the mount holding the install root alongside
-/// `/`, and `caddyfile_version` grades the machine's Caddyfile marker against
+/// Three machine checks grade machine artefacts that Tamanu's installer put
+/// there: `disk_free` and `disk_encryption` consider the mount holding the
+/// install root alongside `/`, and `caddyfile_version` grades the machine's Caddyfile marker against
 /// the deployment's version. Which Tamanu is on the box is a fact about the
 /// machine, not a reading taken from the application, so it is carried here
-/// rather than either check changing subject.
+/// rather than any of them changing subject.
 ///
 /// Deliberately thin: a version and an install root. No configuration, no
 /// database, no application key — a machine check has no business with those.

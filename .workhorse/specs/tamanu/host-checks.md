@@ -62,7 +62,7 @@ The `disk_encryption` check grades whether the storage beneath the filesystems h
 Each filesystem is one instance, keyed as [a filesystem mounted more than once](#filesystems-mounted-more-than-once) is.
 
 On Linux, a filesystem counts as encrypted when a LUKS volume lies anywhere in the stack of devices beneath it.
-Its instance carries how that volume is unlocked at boot, as `unlock`: `tpm`, `keyfile`, `passphrase`, or `unknown` when the machine's crypttab has no entry for it or unlocks it through a script.
+Its instance carries how that volume is unlocked at boot, as `unlock`: `tpm`, `keyfile`, `passphrase`, or `unknown` when the machine's crypttab has no entry for it or unlocks it through a script or a hardware token other than a TPM.
 On Windows, a drive counts as encrypted when BitLocker protection is on; a drive whose protection is suspended, or a machine without BitLocker, counts as not encrypted.
 
 An encrypted filesystem passes, with `encryption` in its detail naming `luks` or `bitlocker`.
