@@ -4,37 +4,27 @@
 //! they carry no D-Bus client of their own.
 
 #[cfg(target_os = "linux")]
-use std::{process::Stdio, time::Duration};
-
-#[cfg(target_os = "linux")]
 use tokio::process::Command;
 
-/// How long `systemctl` may take to answer. A manager that never answers must
-/// not hold up the rest of the sweep; a healthy one answers in milliseconds.
 #[cfg(target_os = "linux")]
-const TIMEOUT: Duration = Duration::from_secs(5);
+use super::CommandError;
 
 /// The unit file state of `unit` (`enabled`, `enabled-runtime`, `disabled`,
 /// `static`, `masked`, …), `None` when systemd has no unit file for it, or why
 /// the state could not be told.
 #[cfg(target_os = "linux")]
 pub(crate) async fn state(unit: &str) -> Result<Option<String>, String> {
-	let child = Command::new("systemctl")
-		.arg("is-enabled")
-		.arg("--")
-		.arg(unit)
-		.stdin(Stdio::null())
-		.kill_on_drop(true)
-		.output();
-	match tokio::time::timeout(TIMEOUT, child).await {
-		Err(_) => Err(format!(
-			"systemctl is-enabled {unit} did not answer within {TIMEOUT:?}"
-		)),
-		Ok(Err(err)) => Err(format!("could not run systemctl: {err}")),
-		Ok(Ok(output)) => parse(
+	let mut cmd = Command::new("systemctl");
+	cmd.arg("is-enabled").arg("--").arg(unit);
+	match super::output(cmd).await {
+		Ok(output) => parse(
 			&String::from_utf8_lossy(&output.stdout),
 			&String::from_utf8_lossy(&output.stderr),
 		),
+		Err(err @ CommandError::TimedOut(_)) => Err(format!("`systemctl is-enabled {unit}` {err}")),
+		Err(err @ CommandError::Io(_)) => Err(format!(
+			"could not run `systemctl is-enabled {unit}`: {err}"
+		)),
 	}
 }
 

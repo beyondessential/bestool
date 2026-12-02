@@ -49,7 +49,7 @@ The host checks read the unit file state with `systemctl is-enabled` (option 1).
 - One shared helper in the host module, Linux only, gives the unit file state of one unit: `Some(state)`, `None` when the unit has no unit file, or an error when the answer can't be determined. `munin` and `tailscale_config` both use it. It takes the place of `unit_file_exists` and `unit_file_state` for them.
 - The first line of stdout is the state, whatever the exit status: the command exits non-zero for `disabled`, `masked` and `not-found` but still prints the state. `not-found` means `None`.
 - Empty stdout means the state can't be determined: older systemd prints only an error on stderr for a missing unit, and systemd that isn't running prints nothing useful. The same goes for `systemctl` failing to start. The stderr text goes into the reason. For `tailscale_config` that is broken, as with systemd failing to answer today. `munin` keeps its fallback: the binary on `PATH` still settles it.
-- The read is bounded by a timeout, with the child killed when it's dropped. This keeps the protection 4ac86c1a gave the D-Bus reads, so a hung manager can't stall a sweep.
+- The read runs through the host module's shared command runner (`host::output`, from X4), so it is bounded and stopped like every other command a host check runs. This keeps the protection 4ac86c1a gave the D-Bus reads, so a hung manager can't stall a sweep.
 - The helper is tested on its parsing (state line, `not-found`, empty output), separately from running the command.
 
 ## Build steps
