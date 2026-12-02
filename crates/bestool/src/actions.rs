@@ -1,5 +1,5 @@
+use bes_errors::Result;
 use clap::Subcommand;
-use miette::Result;
 use tracing::{debug, trace};
 
 pub use context::Context;
@@ -112,7 +112,10 @@ pub async fn run_with_update_check(args: Args) -> Result<()> {
 	{
 		tokio::spawn(async {
 			if let Err(err) = crate::download::check_for_update().await {
-				debug!("Failed to check for updates: {}", err);
+				debug!(
+					"Failed to check for updates: {}",
+					bes_errors::one_line(&err)
+				);
 			}
 		});
 	}

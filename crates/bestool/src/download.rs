@@ -5,13 +5,14 @@ use std::{
 	time::Duration,
 };
 
+use bes_errors::Result;
 use binstalk_downloader::remote::{Client, Url};
 use hickory_resolver::{
 	ConnectionProvider, Resolver,
 	config::{ConnectionConfig, NameServerConfig, ResolverConfig},
 	net::runtime::TokioRuntimeProvider,
 };
-use miette::{IntoDiagnostic, Result};
+use snafu::ResultExt as _;
 use tokio::{net::TcpStream, time::timeout};
 use tracing::{debug, info, instrument};
 
@@ -35,7 +36,7 @@ pub async fn reqwest_client() -> Result<reqwest::Client> {
 		}
 	}
 
-	builder.build().into_diagnostic()
+	builder.build().whatever_context("building the http client")
 }
 
 pub async fn client() -> Result<Client> {
@@ -62,7 +63,7 @@ pub async fn client() -> Result<Client> {
 		NonZeroU16::new(1).unwrap(),
 		NonZeroU64::new(1).unwrap(),
 	)
-	.into_diagnostic()
+	.whatever_context("building the download client")
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -183,7 +184,7 @@ pub async fn fetch_latest_version() -> Result<String> {
 	let url = DownloadSource::Tools
 		.host()
 		.join("/bestool/latest-version.txt")
-		.into_diagnostic()?;
+		.whatever_context("building the latest version url")?;
 	debug!(?url, "Fetching latest bestool version");
 
 	let response = client()
@@ -191,11 +192,14 @@ pub async fn fetch_latest_version() -> Result<String> {
 		.get(url)
 		.send(true)
 		.await
-		.into_diagnostic()?;
+		.whatever_context("fetching the latest version")?;
 
-	let body = response.bytes().await.into_diagnostic()?;
+	let body = response
+		.bytes()
+		.await
+		.whatever_context("reading the latest version")?;
 	let latest = std::str::from_utf8(&body)
-		.into_diagnostic()?
+		.whatever_context("latest version is not UTF-8")?
 		.trim()
 		.to_owned();
 	Ok(latest)
@@ -238,21 +242,22 @@ pub(crate) async fn fetch_release_signature(
 	client: &Client,
 	artifact_url: &Url,
 ) -> Result<minisign_verify::Signature> {
-	use miette::miette;
-
-	let sig_url = Url::parse(&format!("{artifact_url}.minisig")).into_diagnostic()?;
+	let sig_url = Url::parse(&format!("{artifact_url}.minisig"))
+		.whatever_context("building the release signature url")?;
 	debug!(%sig_url, "fetching release signature");
 
 	let response = client
 		.get(sig_url)
 		.send(true)
 		.await
-		.map_err(|err| miette!("could not fetch release signature: {err}"))?;
-	let sig_bytes = response.bytes().await.into_diagnostic()?;
-	let sig_text = std::str::from_utf8(&sig_bytes)
-		.map_err(|err| miette!("release signature is not UTF-8: {err}"))?;
-	minisign_verify::Signature::decode(sig_text)
-		.map_err(|err| miette!("malformed release signature: {err}"))
+		.whatever_context("could not fetch release signature")?;
+	let sig_bytes = response
+		.bytes()
+		.await
+		.whatever_context("reading the release signature")?;
+	let sig_text =
+		std::str::from_utf8(&sig_bytes).whatever_context("release signature is not UTF-8")?;
+	minisign_verify::Signature::decode(sig_text).whatever_context("malformed release signature")
 }
 
 /// Streams a downloaded artifact through minisign verification against
@@ -310,14 +315,17 @@ fn verify_signed(
 	let public_key = match minisign_verify::PublicKey::from_base64(public_key_b64) {
 		Ok(key) => key,
 		Err(err) => {
-			tracing::error!("invalid release public key: {err}");
+			tracing::error!("invalid release public key: {}", bes_errors::one_line(&err));
 			return false;
 		}
 	};
 	match public_key.verify(data, signature, false) {
 		Ok(()) => true,
 		Err(err) => {
-			tracing::error!("release signature did not verify: {err}");
+			tracing::error!(
+				"release signature did not verify: {}",
+				bes_errors::one_line(&err)
+			);
 			false
 		}
 	}

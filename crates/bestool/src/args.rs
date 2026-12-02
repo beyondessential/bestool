@@ -1,6 +1,7 @@
+use bes_errors::Result;
 use clap::Parser;
 use lloggs::{LoggingArgs, PreArgs, WorkerGuard};
-use miette::{Result, miette};
+use snafu::ResultExt as _;
 use tracing::debug;
 
 /// BES Tooling
@@ -31,7 +32,9 @@ pub fn get_args() -> Result<(Args, WorkerGuard)> {
 		clap_complete::CompleteEnv::with_factory(Args::command).complete();
 	}
 
-	let log_guard = PreArgs::parse().setup().map_err(|err| miette!("{err}"))?;
+	let log_guard = PreArgs::parse()
+		.setup()
+		.whatever_context("setting up logging")?;
 
 	debug!("parsing arguments");
 	let args = Args::parse();
@@ -47,7 +50,7 @@ pub fn get_args() -> Result<(Args, WorkerGuard)> {
 				3 => "debug,bestool=trace",
 				_ => "trace",
 			})
-			.map_err(|err| miette!("{err}"))?,
+			.whatever_context("setting up logging")?,
 	};
 
 	debug!(?args, "got arguments");

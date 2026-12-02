@@ -10,7 +10,8 @@
 
 use std::io::{IsTerminal as _, Write as _};
 
-use miette::{Context as _, IntoDiagnostic as _, Report, Result};
+use bes_errors::{AppError, Result, one_line};
+use snafu::ResultExt as _;
 use tracing::warn;
 
 /// Run `op`, prompting the operator to fix-and-retry or abort on failure. `what`
@@ -29,7 +30,7 @@ where
 		if !std::io::stdin().is_terminal() {
 			return Err(err);
 		}
-		warn!("{what} failed: {err}");
+		warn!("{what} failed: {}", one_line(&err));
 
 		match prompt(what, &err, &[RETRY, ABORT], 'r')? {
 			Some('r') => continue,
@@ -64,7 +65,7 @@ where
 		if !std::io::stdin().is_terminal() {
 			return Err(err);
 		}
-		warn!("{what} failed: {err}");
+		warn!("{what} failed: {}", one_line(&err));
 
 		let recover_choice = Choice {
 			key: 'w',
@@ -108,8 +109,13 @@ const ABORT: Choice<'static> = Choice {
 /// the chosen key (lowercased). An empty line picks `default`; end-of-input
 /// (Ctrl-D) or an unreadable stdin gives `None` (the caller aborts). Re-prompts
 /// on an unrecognised key.
-fn prompt(what: &str, err: &Report, choices: &[Choice<'_>], default: char) -> Result<Option<char>> {
-	eprintln!("\n{what} failed:\n{err:?}\n");
+fn prompt(
+	what: &str,
+	err: &AppError,
+	choices: &[Choice<'_>],
+	default: char,
+) -> Result<Option<char>> {
+	eprintln!("\n{what} failed:\n{}\n", snafu::Report::from_error(err));
 	for choice in choices {
 		let marker = if choice.key == default {
 			" (default)"
@@ -141,8 +147,7 @@ fn prompt(what: &str, err: &Report, choices: &[Choice<'_>], default: char) -> Re
 		let mut answer = String::new();
 		let read = std::io::stdin()
 			.read_line(&mut answer)
-			.into_diagnostic()
-			.wrap_err("reading choice")?;
+			.whatever_context("reading choice")?;
 		if read == 0 {
 			return Ok(None); // end of input: nothing more to answer with
 		}
@@ -162,7 +167,7 @@ fn prompt(what: &str, err: &Report, choices: &[Choice<'_>], default: char) -> Re
 mod tests {
 	use std::sync::atomic::{AtomicU32, Ordering};
 
-	use miette::miette;
+	use snafu::whatever;
 
 	use super::*;
 
@@ -215,7 +220,7 @@ mod tests {
 			"do the thing",
 			async || {
 				calls.fetch_add(1, Ordering::SeqCst);
-				Err(miette!("boom"))
+				whatever!("boom")
 			},
 			async || {
 				recovered.fetch_add(1, Ordering::SeqCst);
