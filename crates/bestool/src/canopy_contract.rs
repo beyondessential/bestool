@@ -15,9 +15,10 @@
 use std::collections::BTreeMap;
 
 use bestool_canopy::schema::{
-	BackupCapabilitiesArgs, BackupCredentialsArgs, BackupPurpose, BackupTarget, BeginArgs,
-	BeginResponse, CheckSeverity, CompleteArgs, CompleteResponse, CredentialProcessOutput,
-	ProgressArgs, ReportArgs, RunOutcome,
+	ArchiveState, BackupCapabilitiesArgs, BackupCredentialsArgs, BackupPurpose, BackupTarget,
+	BeginArgs, BeginResponse, CheckSeverity, CompleteArgs, CompleteResponse,
+	CredentialProcessOutput, ProgressArgs, ReportArgs, RunOutcome, WalArchiveCredentialsArgs,
+	WalArchiveReport, WalArchiveTarget,
 };
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
@@ -538,4 +539,133 @@ async fn check_severities_endpoint_matches_spec() {
 			"bestool CheckSeverity {ours:?} is not accepted by canopy (spec has {spec_levels:?})",
 		);
 	}
+}
+
+#[tokio::test]
+#[ignore = "live canopy contract test; run by the dedicated CI job"]
+async fn status_request_carries_wal_archives() {
+	let spec = spec().await;
+	assert_operation_exists(spec, "/status/{server_id}", "post");
+
+	let archives = [
+		WalArchiveReport::builder()
+			.system_identifier("7312345678901234567".to_owned())
+			.base_backup_type("pg-main".to_owned())
+			.major_version(16)
+			.state(ArchiveState::NotReady)
+			.not_ready_reason("wal_level is minimal".to_owned())
+			.build(),
+		WalArchiveReport::builder()
+			.system_identifier("7312345678901234568".to_owned())
+			.base_backup_type("pg-main".to_owned())
+			.major_version(16)
+			.segment_size(64 * 1024 * 1024)
+			.state(ArchiveState::Archiving)
+			.timeline(2)
+			.written_lsn("0/1A2B3C4D".to_owned())
+			.writing_segment("000000020000000000000001".to_owned())
+			.last_archived_segment("000000020000000000000000".to_owned())
+			.last_archived_at("2026-12-03T00:00:00Z".parse().unwrap())
+			.build(),
+	];
+	let instance = json!({
+		"health": [{"check": "uptime", "result": "passed", "uptime_secs": 1}],
+		"source": "alertd",
+		"wal_archives": serde_json::to_value(archives).unwrap(),
+	});
+	assert_valid(
+		spec,
+		&request_schema("/status/{server_id}", "post"),
+		&instance,
+	);
+
+	let mut invalid = instance.clone();
+	invalid["wal_archives"][0]["state"] = json!("sideways");
+	assert!(
+		!validator_at(spec, &request_schema("/status/{server_id}", "post")).is_valid(&invalid),
+		"spec accepted an invalid archive state; the validator is not checking refs",
+	);
+}
+
+#[tokio::test]
+#[ignore = "live canopy contract test; run by the dedicated CI job"]
+async fn status_response_carries_wal_archive() {
+	let spec = spec().await;
+	let schema = resolve(spec, &response_schema("/status/{server_id}", "post"));
+	let wal_archive = schema
+		.pointer("/properties/wal_archive")
+		.or_else(|| {
+			schema
+				.get("allOf")?
+				.as_array()?
+				.iter()
+				.find_map(|member| member.pointer("/properties/wal_archive"))
+		})
+		.unwrap_or_else(|| panic!("status response has no wal_archive: {schema:#}"));
+	assert_eq!(
+		wal_archive.pointer("/type"),
+		Some(&json!("array")),
+		"wal_archive is no longer an array: {wal_archive:#}",
+	);
+	assert_eq!(
+		wal_archive.pointer("/items/type"),
+		Some(&json!("string")),
+		"wal_archive items are no longer strings: {wal_archive:#}",
+	);
+}
+
+#[tokio::test]
+#[ignore = "live canopy contract test; run by the dedicated CI job"]
+async fn wal_archive_target_response_matches_decode() {
+	let spec = spec().await;
+	assert_operation_exists(spec, "/wal-archive-target", "get");
+
+	let sample = json!({
+		"storage": "s3",
+		"bucket": "my-bucket",
+		"prefix": "machine-1/",
+		"region": "ap-southeast-2",
+	});
+	assert_valid(
+		spec,
+		&response_schema("/wal-archive-target", "get"),
+		&sample,
+	);
+	let decoded: WalArchiveTarget = serde_json::from_value(sample).unwrap();
+	assert_eq!(decoded.bucket, "my-bucket");
+	assert_eq!(decoded.prefix, "machine-1/");
+}
+
+#[tokio::test]
+#[ignore = "live canopy contract test; run by the dedicated CI job"]
+async fn wal_archive_credentials_request_and_response_match_spec() {
+	let spec = spec().await;
+	assert_operation_exists(spec, "/wal-archive-credentials", "post");
+
+	let instance = serde_json::to_value(
+		WalArchiveCredentialsArgs::builder()
+			.type_("pg-main".to_owned())
+			.build(),
+	)
+	.unwrap();
+	assert_valid(
+		spec,
+		&request_schema("/wal-archive-credentials", "post"),
+		&instance,
+	);
+
+	let sample = json!({
+		"Version": 1,
+		"AccessKeyId": "AKIA",
+		"SecretAccessKey": "secret",
+		"SessionToken": "token",
+		"Expiration": "2026-05-21T13:00:00Z",
+	});
+	assert_valid(
+		spec,
+		&response_schema("/wal-archive-credentials", "post"),
+		&sample,
+	);
+	let decoded: CredentialProcessOutput = serde_json::from_value(sample).unwrap();
+	assert_eq!(&*decoded.session_token, "token");
 }

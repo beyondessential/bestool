@@ -1522,6 +1522,7 @@ mod tests {
 		let mut response = StatusResponse::builder()
 			.backup_now(Vec::new())
 			.check_severities(check_severities)
+			.wal_archive(Vec::new())
 			.names(
 				Entitlements::builder()
 					.applications(Vec::new())
