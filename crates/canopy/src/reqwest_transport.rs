@@ -21,7 +21,7 @@ use time::{Duration as TimeDuration, OffsetDateTime};
 use tokio::sync::RwLock;
 use tracing::debug;
 
-use crate::{CanopyRequest, CanopyResponse, CanopyTransport, Redacted, names::problem_slug_of};
+use crate::{CanopyRequest, CanopyResponse, CanopyTransport, Redacted};
 
 pub const DEFAULT_CANOPY_URL: &str = "https://meta.tamanu.app";
 
@@ -168,12 +168,11 @@ pub async fn tailscale_client(make_builder: &ClientBuilderFactory) -> Option<req
 ///    should tick on [`CERT_RENEW_AFTER`] to swap in a fresh cert before expiry.
 ///
 /// The tailscale probe asks an endpoint that needs no auth, so it cannot tell a
-/// tailnet node canopy trusts from one it does not. When a call over tailscale is
-/// refused for its credential (a 401 or 403, or any `auth-tailnet-*` problem)
-/// and a device key is held, the transport retries it over mTLS. If canopy
-/// answers the retry, the transport stays on mTLS; if it refuses that too, the
-/// refusal was not about the tailnet, so the transport stays on tailscale and
-/// the tailnet's answer is returned.
+/// tailnet node canopy trusts from one it does not. Every call expects a 2xx, so
+/// when one over tailscale gets any other answer and a device key is held, the
+/// transport retries it over mTLS. If the retry succeeds, the transport stays on
+/// mTLS; if it fails too, the failure was not the tailnet path's, so the
+/// transport stays on tailscale and the tailnet's answer is returned.
 /// Generated calls, raw GETs and artifact downloads retry this way; a request
 /// started with `request` is the caller's to send, so it gets the refusal.
 ///
@@ -358,7 +357,7 @@ impl ReqwestTransport {
 		Ok((state.http(), url, state.is_tailscale()))
 	}
 
-	/// A fresh mTLS client to retry a call canopy refused over the tailnet, or
+	/// A fresh mTLS client to retry a call that failed over the tailnet, or
 	/// `None` when no device key is held.
 	fn fallback_http(&self) -> Result<Option<reqwest::Client>, Error> {
 		self.device_key
@@ -367,8 +366,8 @@ impl ReqwestTransport {
 			.transpose()
 	}
 
-	/// Carry later calls over mTLS, now canopy has answered over it a call it
-	/// refused over the tailnet.
+	/// Carry later calls over mTLS, now a call that failed over the tailnet has
+	/// succeeded over it.
 	///
 	/// The probe that picks tailscale hits an unauthenticated endpoint, so it
 	/// cannot tell a tailnet node canopy trusts from one it does not; only a
@@ -376,7 +375,7 @@ impl ReqwestTransport {
 	async fn leave_tailnet(&self, http: reqwest::Client) {
 		let mut state = self.state.write().await;
 		if state.is_tailscale() {
-			debug!("canopy refused the tailnet path and answered over mTLS, staying on mTLS");
+			debug!("canopy call failed over the tailnet and succeeded over mTLS, staying on mTLS");
 			*state = State::Mtls(http);
 		}
 	}
@@ -454,18 +453,16 @@ impl ReqwestTransport {
 			return Ok(response);
 		}
 
-		let refusal = buffered(response).await.context(ReadRefusalSnafu)?;
-		if !tailnet_refused(refusal.status(), refusal.body()) {
-			return Ok(refusal.into());
-		}
 		let Some(mtls) = self.fallback_http()? else {
-			return Ok(refusal.into());
+			return Ok(response);
 		};
+		let failure = buffered(response).await.context(ReadRefusalSnafu)?;
 
 		let url = self.base_url.join(mtls_path).context(MtlsGetUrlSnafu)?;
 		let retried = raw_get_from(&mtls, url).await?;
-		if refuses_credential(retried.status()) {
-			return Ok(refusal.into());
+		if !retried.status().is_success() {
+			debug!(tailnet = %failure.status(), mtls = %retried.status(), "canopy GET failed over both paths");
+			return Ok(failure.into());
 		}
 		self.leave_tailnet(mtls).await;
 		Ok(retried)
@@ -497,7 +494,7 @@ impl CanopyTransport for ReqwestTransport {
 		let path = request.uri().to_string();
 		let (http, url, via_tailnet) = self.endpoint_url(&path).await?;
 		let response = send(&http, url, &request).await?;
-		if !via_tailnet || !tailnet_refused(response.status(), response.body()) {
+		if !via_tailnet || response.status().is_success() {
 			return Ok(response);
 		}
 		let Some(mtls) = self
@@ -512,7 +509,8 @@ impl CanopyTransport for ReqwestTransport {
 			.join(&path)
 			.map_err(bes_canopy_api::Error::transport)?;
 		let retried = send(&mtls, url, &request).await?;
-		if refuses_credential(retried.status()) {
+		if !retried.status().is_success() {
+			debug!(tailnet = %response.status(), mtls = %retried.status(), "canopy call failed over both paths");
 			return Ok(response);
 		}
 		self.leave_tailnet(mtls).await;
@@ -575,28 +573,6 @@ async fn buffered(response: reqwest::Response) -> Result<CanopyResponse, reqwest
 	*out.version_mut() = version;
 	*out.headers_mut() = headers;
 	Ok(out)
-}
-
-/// Whether canopy refused the credential a request came with, as against
-/// answering the request.
-fn refuses_credential(status: reqwest::StatusCode) -> bool {
-	matches!(
-		status,
-		reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
-	)
-}
-
-/// The prefix of the problem types canopy answers on its tailnet mount when it
-/// cannot authenticate the caller by its tailnet identity, whatever the status.
-const TAILNET_AUTH_PROBLEM_PREFIX: &str = "auth-tailnet-";
-
-/// Whether canopy's answer to a call over the tailnet is worth retrying over
-/// mTLS: it refused the call's credential, or could not authenticate the
-/// caller's tailnet identity. Matched broadly, since a retry that mTLS does not
-/// change costs one request, and a refusal missed strands the host.
-fn tailnet_refused(status: reqwest::StatusCode, body: &[u8]) -> bool {
-	refuses_credential(status)
-		|| problem_slug_of(body).is_some_and(|slug| slug.starts_with(TAILNET_AUTH_PROBLEM_PREFIX))
 }
 
 /// Probe the tailscale canopy endpoint, returning a configured `reqwest::Client`
@@ -1206,34 +1182,58 @@ mod tests {
 		}
 	}
 
+	/// Answers canopy gives over the tailnet where mTLS may still succeed: the
+	/// identity refusals, a refusal it gives no reason for, and failures it does
+	/// not frame as about the caller at all.
+	fn tailnet_failures() -> [&'static str; 6] {
+		[
+			problem("401 Unauthorized", "auth-tailnet-identity-missing"),
+			problem("403 Forbidden", "auth-tailnet-node-not-permitted"),
+			"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+			problem("404 Not Found", "resource-not-found"),
+			problem(
+				"503 Service Unavailable",
+				"auth-tailnet-directory-unavailable",
+			),
+			"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n",
+		]
+	}
+
 	/// The tailscale probe asks an unauthenticated endpoint, so it passes for a
-	/// tailnet node canopy does not accept; the refusal that follows on a real
-	/// call is what moves the transport to mTLS.
+	/// tailnet node canopy does not accept. Every call expects a 2xx, so any
+	/// other answer on a real call is retried over mTLS, whatever the reason
+	/// canopy gives.
 	#[tokio::test]
-	async fn a_refused_tailnet_identity_falls_back_to_mtls() {
-		let (tailnet, _tailnet_server) =
-			serve_once(problem("403 Forbidden", "auth-tailnet-node-not-permitted"));
-		let (canopy, canopy_server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
-		let client =
-			crate::CanopyClient::new(tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY)));
+	async fn any_failure_on_the_tailnet_falls_back_to_mtls() {
+		for failure in tailnet_failures() {
+			let (tailnet, _tailnet_server) = serve_once(failure);
+			let (canopy, canopy_server) =
+				serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
+			let client = crate::CanopyClient::new(tailnet_transport(
+				&canopy,
+				&tailnet,
+				Some(TEST_DEVICE_KEY),
+			));
 
-		let servers = client
-			.servers()
-			.await
-			.expect("the call is retried over mTLS");
-		assert!(servers.is_empty());
-		assert!(!client.transport().is_tailscale().await);
-
-		let captured = canopy_server.join().unwrap();
-		assert!(
-			captured.request_line.starts_with("GET /servers "),
-			"unexpected request line: {}",
-			captured.request_line
-		);
+			let servers = client
+				.servers()
+				.await
+				.unwrap_or_else(|err| panic!("{failure}: not retried over mTLS: {err}"));
+			assert!(servers.is_empty(), "{failure}");
+			assert!(!client.transport().is_tailscale().await, "{failure}");
+			assert!(
+				canopy_server
+					.join()
+					.unwrap()
+					.request_line
+					.starts_with("GET /servers "),
+				"{failure}"
+			);
+		}
 	}
 
 	#[tokio::test]
-	async fn a_refused_tailnet_identity_without_a_device_key_is_reported() {
+	async fn a_tailnet_failure_without_a_device_key_is_reported() {
 		let (tailnet, _tailnet_server) =
 			serve_once(problem("403 Forbidden", "auth-tailnet-node-not-permitted"));
 		let client =
@@ -1247,21 +1247,20 @@ mod tests {
 		assert!(client.transport().is_tailscale().await);
 	}
 
-	/// A refusal mTLS gets as well is not about the tailnet path, so the
-	/// transport stays on it and reports the tailnet's answer.
+	/// A call that fails over mTLS as well did not fail for the tailnet path, so
+	/// the transport stays on it and reports the tailnet's answer.
 	#[tokio::test]
-	async fn a_refusal_mtls_shares_keeps_the_tailnet() {
+	async fn a_failure_over_both_paths_keeps_the_tailnet() {
 		let (tailnet, _tailnet_server) =
 			serve_once(problem("403 Forbidden", "auth-insufficient-permissions"));
-		let (canopy, canopy_server) =
-			serve_once(problem("403 Forbidden", "auth-insufficient-permissions"));
+		let (canopy, canopy_server) = serve_once(problem("404 Not Found", "resource-not-found"));
 		let client =
 			crate::CanopyClient::new(tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY)));
 
 		let err = client
 			.servers()
 			.await
-			.expect_err("the refusal is canopy's answer");
+			.expect_err("the call failed over both paths");
 		assert_eq!(err.http().map(|err| err.status.as_u16()), Some(403));
 		assert!(client.transport().is_tailscale().await);
 		assert!(
@@ -1273,123 +1272,43 @@ mod tests {
 		);
 	}
 
-	/// The fallback does not depend on canopy naming the refusal, so a refusal
-	/// with no problem document is retried too.
+	/// A call the tailnet answers is not retried: the mTLS endpoint here accepts
+	/// no connection.
 	#[tokio::test]
-	async fn an_unnamed_refusal_on_the_tailnet_falls_back_to_mtls() {
+	async fn a_tailnet_success_is_not_retried() {
 		let (tailnet, _tailnet_server) =
-			serve_once("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
-		let (canopy, _canopy_server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
-		let client =
-			crate::CanopyClient::new(tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY)));
-
-		client
-			.servers()
-			.await
-			.expect("the call is retried over mTLS");
-		assert!(!client.transport().is_tailscale().await);
-	}
-
-	/// Canopy cannot resolve any tailnet identity while its directory is down,
-	/// and says so under a status that is not a refusal.
-	#[tokio::test]
-	async fn an_unavailable_tailnet_directory_falls_back_to_mtls() {
-		let (tailnet, _tailnet_server) = serve_once(problem(
-			"503 Service Unavailable",
-			"auth-tailnet-directory-unavailable",
-		));
-		let (canopy, _canopy_server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
-		let client =
-			crate::CanopyClient::new(tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY)));
-
-		client
-			.servers()
-			.await
-			.expect("the call is retried over mTLS");
-		assert!(!client.transport().is_tailscale().await);
-	}
-
-	/// An answer that is not about the caller's credential is canopy's answer,
-	/// and is not retried: the mTLS endpoint here accepts no connection.
-	#[tokio::test]
-	async fn an_answer_that_is_not_a_refusal_stays_on_the_tailnet() {
-		let (tailnet, _tailnet_server) = serve_once(problem("404 Not Found", "resource-not-found"));
+			serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
 		let client = crate::CanopyClient::new(tailnet_transport(
 			&closed_url(),
 			&tailnet,
 			Some(TEST_DEVICE_KEY),
 		));
 
-		let err = client
-			.servers()
-			.await
-			.expect_err("the 404 is canopy's answer");
-		assert_eq!(err.http().map(|err| err.status.as_u16()), Some(404));
+		client.servers().await.expect("the tailnet answered");
 		assert!(client.transport().is_tailscale().await);
 	}
 
 	#[cfg(feature = "raw-requests")]
 	#[tokio::test]
-	async fn a_raw_get_refused_on_the_tailnet_falls_back_to_mtls() {
-		let (tailnet, _tailnet_server) =
-			serve_once(problem("403 Forbidden", "auth-tailnet-node-not-permitted"));
-		let (canopy, _canopy_server) =
-			serve_once("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nSELECT 1;");
-		let transport = tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY));
+	async fn a_raw_get_failing_on_the_tailnet_falls_back_to_mtls() {
+		for failure in tailnet_failures() {
+			let (tailnet, _tailnet_server) = serve_once(failure);
+			let (canopy, _canopy_server) =
+				serve_once("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nSELECT 1;");
+			let transport = tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY));
 
-		let response = transport
-			.get("/public/x", "/x")
-			.await
-			.expect("the GET is retried over mTLS");
-		assert_eq!(response.text().await.unwrap(), "SELECT 1;");
-		assert!(!transport.is_tailscale().await);
-	}
-
-	/// Canopy answers a tailnet node it resolves to no enrolled device with a
-	/// 401, which the device certificate may still satisfy.
-	#[tokio::test]
-	async fn a_tailnet_identity_canopy_cannot_place_falls_back_to_mtls() {
-		let (tailnet, _tailnet_server) =
-			serve_once(problem("401 Unauthorized", "auth-tailnet-identity-missing"));
-		let (canopy, canopy_server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
-		let client =
-			crate::CanopyClient::new(tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY)));
-
-		let servers = client
-			.servers()
-			.await
-			.expect("the call is retried over mTLS");
-		assert!(servers.is_empty());
-		assert!(!client.transport().is_tailscale().await);
-		assert!(
-			canopy_server
-				.join()
-				.unwrap()
-				.request_line
-				.starts_with("GET /servers ")
-		);
+			let response = transport
+				.get("/public/x", "/x")
+				.await
+				.unwrap_or_else(|err| panic!("{failure}: not retried over mTLS: {err}"));
+			assert_eq!(response.text().await.unwrap(), "SELECT 1;", "{failure}");
+			assert!(!transport.is_tailscale().await, "{failure}");
+		}
 	}
 
 	#[cfg(feature = "raw-requests")]
 	#[tokio::test]
-	async fn a_raw_get_canopy_cannot_place_on_the_tailnet_falls_back_to_mtls() {
-		let (tailnet, _tailnet_server) =
-			serve_once(problem("401 Unauthorized", "auth-tailnet-identity-missing"));
-		let (canopy, _canopy_server) =
-			serve_once("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nSELECT 1;");
-		let transport = tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY));
-
-		let response = transport
-			.get("/public/x", "/x")
-			.await
-			.expect("the GET is retried over mTLS");
-		assert_eq!(response.text().await.unwrap(), "SELECT 1;");
-		assert!(!transport.is_tailscale().await);
-	}
-
-	#[cfg(feature = "raw-requests")]
-	#[tokio::test]
-	async fn a_raw_get_refusal_mtls_shares_returns_the_tailnet_answer() {
+	async fn a_raw_get_failing_over_both_paths_returns_the_tailnet_answer() {
 		let (tailnet, _tailnet_server) =
 			serve_once(problem("403 Forbidden", "auth-insufficient-permissions"));
 		let (canopy, _canopy_server) =
@@ -1409,29 +1328,6 @@ mod tests {
 				.contains("auth-insufficient-permissions")
 		);
 		assert!(transport.is_tailscale().await);
-	}
-
-	#[test]
-	fn a_tailnet_refusal_is_any_credential_refusal_or_tailnet_auth_problem() {
-		let body = |slug: &str| format!(r#"{{"type":"/errors/{slug}","title":"no"}}"#);
-		for (status, body, refused) in [
-			(401, body("auth-tailnet-identity-missing"), true),
-			(403, body("auth-tailnet-node-not-permitted"), true),
-			(403, body("tagged-device-not-allowed"), true),
-			(401, String::new(), true),
-			(403, "not a problem document".to_owned(), true),
-			(503, body("auth-tailnet-directory-unavailable"), true),
-			(404, body("resource-not-found"), false),
-			(503, String::new(), false),
-			(409, body("conflict"), false),
-		] {
-			let status = reqwest::StatusCode::from_u16(status).unwrap();
-			assert_eq!(
-				tailnet_refused(status, body.as_bytes()),
-				refused,
-				"{status} {body}"
-			);
-		}
 	}
 
 	#[tokio::test]

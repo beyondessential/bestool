@@ -89,10 +89,10 @@ A method exposes a `prepare` step that produces the path kopia snapshots (plus a
 
 The device authenticates to Canopy with the identity established at enrolment — the tailscale path where available, otherwise the device mTLS certificate.
 A registration that holds no device key still runs backups and restores over the tailscale path; only a host that has neither a device key nor a reachable tailnet fails, and it fails saying so.
-When Canopy refuses a call over the tailscale path for its credential, or cannot authenticate the host by its tailnet identity, the call is retried over the device mTLS certificate.
-If Canopy answers the retry, later calls use mTLS until the next reload re-probes the tailnet.
-If Canopy refuses the retry as well, the host stays on the tailscale path and reports the tailscale path's refusal.
-A host with no device key reports the refusal.
+When a call over the tailscale path does not succeed, the call is retried over the device mTLS certificate, whatever reason Canopy gives.
+If the retry succeeds, later calls use mTLS until the next reload re-probes the tailnet.
+If the retry fails as well, the host stays on the tailscale path and reports the tailscale path's answer.
+A host with no device key reports the tailscale path's answer.
 Four endpoints back the system:
 
 - **Register capabilities** — the device posts the set of backup types it can run.
