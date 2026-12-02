@@ -194,28 +194,29 @@ Within a crate, one commit per module (or per small group of related modules).
 
 ### bestool
 
-- [ ] `src/main.rs`, `src/lib.rs`: `#[snafu::report]`; drop `miette` and the rpi driver's `miette` feature from the manifest.
-- [ ] `src/alertd.rs`: delete `LogError`, its callers use the one-line helper.
-- [ ] `src/alertd/certificates.rs` (`why`, `Failure`'s `From`), `src/actions/canopy/backup.rs` (`trim_error` keeps its tail-trim over the helper's output), `src/actions/self_update/task.rs` (`describe_error`), `src/actions/self_update.rs` (`delegated_update_failed`), `src/alertd/commands/logs.rs` (`unreadable`).
-- [ ] `src/alertd/` remainder: `backup.rs`, `certificates/{delivery,peer}.rs`, `commands.rs`, `commands/{control,status}.rs`, `daemon.rs`, `doctor.rs`, `tasks.rs`, `windows_service.rs`.
-- [ ] `src/actions/canopy/backup.rs` and `src/actions/canopy/backup/**`.
-- [ ] `src/actions/canopy/restore.rs` and `src/actions/canopy/restore/**`.
-- [ ] `src/actions/canopy.rs` and the rest of `src/actions/canopy/` (certs, dns, export, hold, import, kopia, names, register, tags, unregister).
-- [ ] `src/actions/tamanu.rs` and `src/actions/tamanu/**`.
-- [ ] `src/actions/kopia.rs` and `src/actions/kopia/**`.
-- [ ] `src/actions/crypto.rs` and `src/actions/crypto/**`.
-- [ ] `src/actions/rdp.rs` and `src/actions/rdp/**`.
-- [ ] `src/actions/iti.rs` and `src/actions/iti/**`.
-- [ ] `src/actions/file.rs`, `src/actions/file/**`, `src/actions/alertd.rs`, `src/actions/audit_psql.rs`, `src/actions/caddy.rs`, `src/actions/caddy/upgrade.rs`, `src/actions/ssh.rs`, `src/actions/docs.rs`, `src/actions/self_update.rs`, `src/actions.rs`.
-- [ ] `src/args.rs`, `src/download.rs`, `src/find_postgres.rs`, `src/interactive.rs`.
-- [ ] Places that log a report with `{err:?}` or `{err}` use the one-line helper instead.
+- [x] `src/main.rs`, `src/lib.rs`: `#[snafu::report]`; drop `miette` and the rpi driver's `miette` feature from the manifest.
+- [x] `src/alertd.rs`: delete `LogError`, its callers use the one-line helper.
+- [x] `src/alertd/certificates.rs` (`why`, `Failure`'s `From`), `src/actions/canopy/backup.rs` (`trim_error` keeps its tail-trim over the helper's output), `src/actions/self_update/task.rs` (`describe_error`), `src/actions/self_update.rs` (`delegated_update_failed`), `src/alertd/commands/logs.rs` (`unreadable`).
+- [x] `src/alertd/` remainder: `backup.rs`, `certificates/{delivery,peer}.rs`, `commands.rs`, `commands/{control,status}.rs`, `daemon.rs`, `doctor.rs`, `tasks.rs`, `windows_service.rs`.
+- [x] `src/actions/canopy/backup.rs` and `src/actions/canopy/backup/**`.
+- [x] `src/actions/canopy/restore.rs` and `src/actions/canopy/restore/**`.
+- [x] `src/actions/canopy.rs` and the rest of `src/actions/canopy/` (certs, dns, export, hold, import, kopia, names, register, tags, unregister).
+- [x] `src/actions/tamanu.rs` and `src/actions/tamanu/**`.
+- [x] `src/actions/kopia.rs` and `src/actions/kopia/**`.
+- [x] `src/actions/crypto.rs` and `src/actions/crypto/**`.
+- [x] `src/actions/rdp.rs` and `src/actions/rdp/**`.
+- [x] `src/actions/iti.rs` and `src/actions/iti/**`.
+- [x] `src/actions/file.rs`, `src/actions/file/**`, `src/actions/alertd.rs`, `src/actions/audit_psql.rs`, `src/actions/caddy.rs`, `src/actions/caddy/upgrade.rs`, `src/actions/ssh.rs`, `src/actions/docs.rs`, `src/actions/self_update.rs`, `src/actions.rs`.
+- [x] `src/args.rs`, `src/download.rs`, `src/find_postgres.rs`, `src/interactive.rs`.
+- [x] Places that log a report with `{err:?}` or `{err}` use the one-line helper instead.
 - [x] bestool's `leon` dependency takes `default-features = false` (leon's defaults pull in miette).
-- [ ] `seedling::Reach::Unreachable` now holds a typed `OiError`: the restart, stop, logs and start commands keep it as the source (`whatever_context`) rather than formatting it into a message.
+- [x] `seedling::Reach::Unreachable` now holds a typed `OiError`: the restart, stop, logs and start commands keep it as the source (`whatever_context`) rather than formatting it into a message.
 
 ### Finish
 
-- [ ] Remove `miette` and `thiserror` from `[workspace.dependencies]` and every manifest; `cargo tree -i miette` and `cargo tree -i thiserror` find nothing from the workspace.
-- [ ] `cargo build --workspace --all-features` with no `semicolon_in_expressions_from_non_local_macros` warnings; `cargo clippy --workspace --all-targets --all-features`; `cargo fmt`.
-- [ ] `cargo check` for a Windows GNU target on alertd and bestool.
-- [ ] Tests for `bes-errors` and bestool-postgres's error rendering pass.
-- [ ] Set the PR title.
+- [x] Remove `miette` and `thiserror` from `[workspace.dependencies]` and every manifest. No workspace crate depends on either directly; miette still arrives transitively through `node-semver` (2.2.0, its latest, depends on it unconditionally), used by tamanu, alertd and bestool for `Version` only.
+- [ ] Decide whether `node-semver` is replaced so miette leaves the dependency tree.
+- [x] `cargo build --workspace --all-features` with no `semicolon_in_expressions_from_non_local_macros` warnings; `cargo clippy --workspace --all-targets --all-features`; `cargo fmt`.
+- [x] `cargo check` for a Windows GNU target on alertd and bestool (bestool on a feature subset: `--all-features` stops in `turso_sdk_kit`'s build script, which needs a Windows resource compiler).
+- [x] Tests for `bes-errors` and bestool-postgres's error rendering pass.
+- [x] Set the PR title.
