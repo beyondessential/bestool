@@ -150,7 +150,14 @@ wait_for "the standby to replay to $lsn" replayed "$lsn"
 wait_for "the primary to archive" archived "$primary"
 
 echo "promoting the standby to timeline 2"
-pg_ctl -D "$primary" -m fast -w stop >/dev/null
+# Stop without a shutdown checkpoint. A fast stop switches WAL when archiving is
+# on, which completes and archives the segment the standby is part-way through:
+# the standby then promotes either on the segment boundary, archiving no partial
+# segment at all, or inside a segment the archive also holds complete, depending
+# on how much of the shutdown it streamed before the connection went. Stopping
+# immediately leaves the primary's last segment unfinished and unarchived, so
+# the standby always promotes inside it and archives it as the partial one.
+pg_ctl -D "$primary" -m immediate -w stop >/dev/null
 archived "$primary" || { echo "the primary stopped with WAL unarchived" >&2; exit 1; }
 pg_ctl -D "$standby" -w promote >/dev/null
 churn "$standby_port"
@@ -158,6 +165,8 @@ churn "$standby_port"
 wait_for "the standby to archive" archived "$standby"
 pg_ctl -D "$standby" -m fast -w stop >/dev/null
 archived "$standby" || { echo "the standby stopped with WAL unarchived" >&2; exit 1; }
+compgen -G "$BARMAN_INTEROP_COPY_DIR/*.partial" >/dev/null ||
+	{ echo "no partial segment archived: the standby promoted on a segment boundary" >&2; exit 1; }
 
 BARMAN_INTEROP_SEGMENT_SIZE=$(
 	pg_controldata "$standby" | awk -F: '/^Bytes per WAL segment/ { gsub(/ /, "", $2); print $2 }'
