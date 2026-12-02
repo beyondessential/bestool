@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use bes_errors::Result;
 use bestool_canopy::{
-	CanopyClient, TargetOutcome,
+	CanopyClient, CanopyTransport, TargetOutcome,
 	schema::{BackupPurpose, BackupTarget, ReportArgs, RunOutcome},
 };
 use jiff::Timestamp;
@@ -56,15 +56,15 @@ pub struct Source<'a> {
 	pub ignore: &'a [String],
 }
 
-/// A backup run in flight: the repository's proxy serving, and progress being
+/// A backup run in flight, over the caller's own Canopy transport `T`: the repository's proxy serving, and progress being
 /// sampled to Canopy.
 ///
 /// Start one with [`BackupRun::start`], [`snapshot`](Self::snapshot) a prepared
 /// source, then [`finish`](Self::finish) with the outcome so Canopy hears of it.
 /// Dropping a run without finishing it stops the sampling and the proxy but
 /// reports nothing.
-pub struct BackupRun {
-	client: Arc<CanopyClient>,
+pub struct BackupRun<T: CanopyTransport + 'static> {
+	client: Arc<CanopyClient<T>>,
 	identity: OwnedIdentity,
 	target: BackupTarget,
 	proxy: RunningProxy,
@@ -79,7 +79,7 @@ struct OwnedIdentity {
 	run_id: Uuid,
 }
 
-impl BackupRun {
+impl<T: CanopyTransport + 'static> BackupRun<T> {
 	/// Fetch the backup target from Canopy and get ready to snapshot into it.
 	///
 	/// Returns `None` when the device isn't authorised for backups yet: there is
@@ -88,7 +88,7 @@ impl BackupRun {
 	/// The returned run is already sampling progress, so do this before preparing
 	/// the source and a slow preparation shows up in Canopy as a run in flight.
 	pub async fn start(
-		client: Arc<CanopyClient>,
+		client: Arc<CanopyClient<T>>,
 		identity: RunIdentity<'_>,
 	) -> Result<Option<Self>> {
 		let target = match TargetOutcome::from_result(client.backup_target().await)
@@ -304,8 +304,8 @@ fn assemble_tags(
 
 /// Spawn the loopback re-signing proxy for `(backup_type, purpose)`, drawing
 /// live credentials from Canopy. The returned proxy serves until dropped.
-pub async fn spawn_proxy(
-	client: Arc<CanopyClient>,
+pub async fn spawn_proxy<T: CanopyTransport + 'static>(
+	client: Arc<CanopyClient<T>>,
 	backup_type: String,
 	purpose: BackupPurpose,
 	region: &str,

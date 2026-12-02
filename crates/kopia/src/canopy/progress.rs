@@ -16,7 +16,7 @@ use std::{
 };
 
 use bestool_canopy::{
-	CanopyClient,
+	CanopyClient, CanopyTransport,
 	schema::{BackupPurpose, ProgressArgs},
 };
 use jiff::Timestamp;
@@ -80,8 +80,8 @@ impl ProgressReporter {
 	/// Start sampling and posting progress for a run. `cell` carries the engine
 	/// counters and freeze instant for a backup; a restore passes `None` and
 	/// reports proxy tallies only.
-	pub fn spawn(
-		client: Arc<CanopyClient>,
+	pub fn spawn<T: CanopyTransport + 'static>(
+		client: Arc<CanopyClient<T>>,
 		run_id: Uuid,
 		backup_type: String,
 		purpose: BackupPurpose,

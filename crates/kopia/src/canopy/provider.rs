@@ -9,7 +9,7 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use bestool_canopy::{
-	CanopyClient,
+	CanopyClient, CanopyTransport,
 	schema::{BackupCredentialsArgs, BackupPurpose, CredentialProcessOutput},
 };
 use jiff::{Timestamp, ToSpan};
@@ -39,8 +39,8 @@ impl CanopyCredentialProvider {
 	/// Build a provider that fetches `(backup_type, purpose)` credentials from
 	/// Canopy, tagged with `run_id` so Canopy can correlate every issuance,
 	/// snapshot, and report of one run.
-	pub fn new(
-		client: Arc<CanopyClient>,
+	pub fn new<T: CanopyTransport + 'static>(
+		client: Arc<CanopyClient<T>>,
 		backup_type: String,
 		purpose: BackupPurpose,
 		run_id: Uuid,

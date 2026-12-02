@@ -30,7 +30,7 @@ use std::{
 };
 
 use bes_errors::Result;
-use bestool_canopy::{CanopyClient, DEFAULT_CANOPY_URL, connect_to, registration::Registration};
+use bestool_canopy::{CanopyClient, DEFAULT_CANOPY_URL, ReqwestTransport, connect_to, registration::Registration};
 use bestool_kopia::canopy::{
 	BackupRun, ProgressLines, RunIdentity, SnapshotResult, Source, trim_error,
 };
@@ -566,7 +566,7 @@ async fn backup_after_start(
 /// always runs cleanup + post even when the snapshot fails.
 async fn run_kopia_backup(
 	def: &BackupDef,
-	run: &BackupRun,
+	run: &BackupRun<ReqwestTransport>,
 	progress: &Option<BackupProgress>,
 	hold: &Arc<AtomicBool>,
 	shared: &mut Option<SharedCapture>,
