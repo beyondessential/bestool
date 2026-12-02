@@ -230,7 +230,7 @@ canopy = [ # enable all canopy subcommands
 ]
 canopy-register = ["__canopy", "tamanu-config", "dep:algae-cli", "dep:bestool-tamanu", "bestool-tamanu/canopy-registration", "dep:bestool-postgres", "dep:privilege"]
 canopy-export = ["__canopy", "dep:algae-cli", "dep:base64"]
-canopy-import = ["__canopy", "dep:algae-cli", "dep:base64"]
+canopy-import = ["__canopy", "dep:algae-cli", "dep:base64", "dep:privilege"]
 # Asking canopy for DNS records and TLS certificates. The daemon holds the
 # entitlement, the keys and the collected chains, so these commands reach it
 # over its HTTP interface rather than opening a canopy client of their own.
