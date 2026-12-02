@@ -14,7 +14,7 @@ pub enum DoctorEvent {
 	/// and risking a different answer.
 	Planned(Vec<String>),
 	/// A check has produced a result, for the subject it was filed against.
-	Completed(CheckOutcome),
+	Completed(Box<CheckOutcome>),
 }
 
 pub type ProgressSender = UnboundedSender<DoctorEvent>;

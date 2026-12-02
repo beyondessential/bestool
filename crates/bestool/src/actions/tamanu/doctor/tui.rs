@@ -218,12 +218,12 @@ fn drain_progress(rx: &mut UnboundedReceiver<DoctorEvent>, rows: &mut Vec<TuiRow
 			DoctorEvent::Completed(outcome) => {
 				let name = outcome.row_id();
 				match rows.iter_mut().find(|r| r.name == name) {
-					Some(row) => row.state = RowState::Completed(Box::new(outcome)),
+					Some(row) => row.state = RowState::Completed(outcome),
 					// A result for a check the plan did not mention: keep it rather
 					// than dropping it on the floor.
 					None => rows.push(TuiRow {
 						name,
-						state: RowState::Completed(Box::new(outcome)),
+						state: RowState::Completed(outcome),
 					}),
 				}
 			}
@@ -530,11 +530,11 @@ mod tests {
 			&mut rows,
 			vec![
 				DoctorEvent::Planned(vec!["machine:memory".into()]),
-				DoctorEvent::Completed(CheckOutcome {
+				DoctorEvent::Completed(Box::new(CheckOutcome {
 					subject: Subject::Machine,
 					check: Check::pass("memory", "ok"),
 					on_wire: true,
-				}),
+				})),
 			],
 		);
 		assert_eq!(rows.len(), 1);
@@ -558,8 +558,8 @@ mod tests {
 					"postgres-5432:connect".into(),
 					"postgres-5433:connect".into(),
 				]),
-				DoctorEvent::Completed(outcome(5432)),
-				DoctorEvent::Completed(outcome(5433)),
+				DoctorEvent::Completed(Box::new(outcome(5432))),
+				DoctorEvent::Completed(Box::new(outcome(5433))),
 			],
 		);
 		assert_eq!(rows.len(), 2, "one row per cluster");
@@ -574,11 +574,11 @@ mod tests {
 		let mut rows = Vec::new();
 		drain(
 			&mut rows,
-			vec![DoctorEvent::Completed(CheckOutcome {
+			vec![DoctorEvent::Completed(Box::new(CheckOutcome {
 				subject: Subject::Machine,
 				check: Check::pass("memory", "ok"),
 				on_wire: true,
-			})],
+			}))],
 		);
 		assert_eq!(rows.len(), 1);
 	}
