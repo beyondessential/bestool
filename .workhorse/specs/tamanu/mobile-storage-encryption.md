@@ -14,7 +14,7 @@ A device is a mobile client, identified by its device id.
 Facility servers report no status, so they are not measured.
 
 > [!NOTE]
-> A server's storage is graded on the server itself, by the machine's `disk_encryption` check.
+> A server reports its own storage encryption, among the facts about its machine's filesystems.
 > A mobile device runs no agent and has no connection to Canopy, so what it tells central is the only reading there is.
 
 The check reads the status of each device last seen in the last seven days.
