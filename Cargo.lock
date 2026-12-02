@@ -632,6 +632,7 @@ dependencies = [
  "algae-cli",
  "axum",
  "base64 0.23.1",
+ "bes-errors",
  "bestool-alertd",
  "bestool-canopy",
  "bestool-kopia",
@@ -687,6 +688,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "snafu",
  "ssh-key",
  "sysinfo",
  "target-tuples",
@@ -4261,7 +4263,6 @@ version = "3.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f503290456b1983913e7608c1bfdc7f48927e1d719e1ac525bfbf49f0ec8a307"
 dependencies = [
- "miette",
  "thiserror 2.0.21",
 ]
 
