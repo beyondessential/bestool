@@ -169,8 +169,9 @@ pub async fn tailscale_client(make_builder: &ClientBuilderFactory) -> Option<req
 ///
 /// The tailscale probe asks an endpoint that needs no auth, so it cannot tell a
 /// tailnet node canopy trusts from one it does not. When a call over tailscale is
-/// refused for the tailnet identity (`auth-tailnet-node-not-permitted`) and a
-/// device key is held, the transport falls back to mTLS and retries the call.
+/// refused for the tailnet identity (`auth-tailnet-identity-missing` or
+/// `auth-tailnet-node-not-permitted`) and a device key is held, the transport
+/// falls back to mTLS and retries the call.
 /// Generated calls, raw GETs and artifact downloads retry this way; a request
 /// started with `request` is the caller's to send, so it gets the refusal.
 ///
@@ -432,7 +433,7 @@ impl ReqwestTransport {
 		mtls_path: &str,
 	) -> Result<reqwest::Response, Error> {
 		let (response, via_tailnet) = self.raw_get_once(tailscale_path, mtls_path).await?;
-		if !via_tailnet || response.status() != reqwest::StatusCode::FORBIDDEN {
+		if !via_tailnet || !may_refuse_tailnet_identity(response.status()) {
 			return Ok(response);
 		}
 
@@ -563,14 +564,40 @@ impl ReqwestTransport {
 	}
 }
 
-/// The problem type canopy refuses a tailnet node it does not accept with.
-const TAILNET_NODE_NOT_PERMITTED: &str = "auth-tailnet-node-not-permitted";
+/// The status and problem type of each answer canopy gives over the tailnet when
+/// the request's tailnet identity, not the request itself, is what it refuses:
+/// a node it resolves to no enrolled device, and a node it does not accept.
+const TAILNET_IDENTITY_REFUSALS: [(reqwest::StatusCode, &str); 2] = [
+	(
+		reqwest::StatusCode::UNAUTHORIZED,
+		"auth-tailnet-identity-missing",
+	),
+	(
+		reqwest::StatusCode::FORBIDDEN,
+		"auth-tailnet-node-not-permitted",
+	),
+];
+
+/// Whether an answer with this status could be a tailnet identity refusal, so
+/// its body is worth reading to tell.
+fn may_refuse_tailnet_identity(status: reqwest::StatusCode) -> bool {
+	TAILNET_IDENTITY_REFUSALS
+		.iter()
+		.any(|(refused, _)| *refused == status)
+}
 
 /// Whether canopy's answer says it does not accept the tailnet identity the
 /// request came from, as against any other refusal, which mTLS would not change.
 fn refuses_tailnet_identity(status: reqwest::StatusCode, body: &[u8]) -> bool {
-	status == reqwest::StatusCode::FORBIDDEN
-		&& problem_slug_of(body).as_deref() == Some(TAILNET_NODE_NOT_PERMITTED)
+	if !may_refuse_tailnet_identity(status) {
+		return false;
+	}
+	let Some(slug) = problem_slug_of(body) else {
+		return false;
+	};
+	TAILNET_IDENTITY_REFUSALS
+		.iter()
+		.any(|(refused, problem)| *refused == status && *problem == slug)
 }
 
 /// Probe the tailscale canopy endpoint, returning a configured `reqwest::Client`
@@ -1150,6 +1177,18 @@ mod tests {
 		assert_eq!(response.text().await.unwrap(), "SELECT 1;");
 	}
 
+	/// An HTTP answer carrying canopy's problem document for `slug`.
+	fn problem(status: &str, slug: &str) -> &'static str {
+		let body = format!(r#"{{"type":"/errors/{slug}","title":"no"}}"#);
+		Box::leak(
+			format!(
+				"HTTP/1.1 {status}\r\nContent-Type: application/problem+json\r\nContent-Length: {}\r\n\r\n{body}",
+				body.len()
+			)
+			.into_boxed_str(),
+		)
+	}
+
 	/// A transport on the tailscale path against `tailnet`, with mTLS calls
 	/// going to `canopy`.
 	fn tailnet_transport(
@@ -1173,9 +1212,8 @@ mod tests {
 	/// call is what moves the transport to mTLS.
 	#[tokio::test]
 	async fn a_refused_tailnet_identity_falls_back_to_mtls() {
-		let (tailnet, _tailnet_server) = serve_once(
-			"HTTP/1.1 403 Forbidden\r\nContent-Type: application/problem+json\r\nContent-Length: 63\r\n\r\n{\"type\":\"/errors/auth-tailnet-node-not-permitted\",\"title\":\"no\"}",
-		);
+		let (tailnet, _tailnet_server) =
+			serve_once(problem("403 Forbidden", "auth-tailnet-node-not-permitted"));
 		let (canopy, canopy_server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
 		let client =
 			crate::CanopyClient::new(tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY)));
@@ -1197,9 +1235,8 @@ mod tests {
 
 	#[tokio::test]
 	async fn a_refused_tailnet_identity_without_a_device_key_is_reported() {
-		let (tailnet, _tailnet_server) = serve_once(
-			"HTTP/1.1 403 Forbidden\r\nContent-Type: application/problem+json\r\nContent-Length: 63\r\n\r\n{\"type\":\"/errors/auth-tailnet-node-not-permitted\",\"title\":\"no\"}",
-		);
+		let (tailnet, _tailnet_server) =
+			serve_once(problem("403 Forbidden", "auth-tailnet-node-not-permitted"));
 		let client =
 			crate::CanopyClient::new(tailnet_transport(DEFAULT_CANOPY_URL, &tailnet, None));
 
@@ -1214,9 +1251,8 @@ mod tests {
 	/// mTLS would not change any other refusal, so it is not tried.
 	#[tokio::test]
 	async fn another_refusal_does_not_leave_the_tailnet() {
-		let (tailnet, _tailnet_server) = serve_once(
-			"HTTP/1.1 403 Forbidden\r\nContent-Type: application/problem+json\r\nContent-Length: 61\r\n\r\n{\"type\":\"/errors/auth-insufficient-permissions\",\"title\":\"no\"}",
-		);
+		let (tailnet, _tailnet_server) =
+			serve_once(problem("403 Forbidden", "auth-insufficient-permissions"));
 		let client = crate::CanopyClient::new(tailnet_transport(
 			&closed_url(),
 			&tailnet,
@@ -1234,9 +1270,8 @@ mod tests {
 	#[cfg(feature = "raw-requests")]
 	#[tokio::test]
 	async fn a_raw_get_refused_on_the_tailnet_falls_back_to_mtls() {
-		let (tailnet, _tailnet_server) = serve_once(
-			"HTTP/1.1 403 Forbidden\r\nContent-Type: application/problem+json\r\nContent-Length: 63\r\n\r\n{\"type\":\"/errors/auth-tailnet-node-not-permitted\",\"title\":\"no\"}",
-		);
+		let (tailnet, _tailnet_server) =
+			serve_once(problem("403 Forbidden", "auth-tailnet-node-not-permitted"));
 		let (canopy, _canopy_server) =
 			serve_once("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nSELECT 1;");
 		let transport = tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY));
@@ -1247,6 +1282,74 @@ mod tests {
 			.expect("the GET is retried over mTLS");
 		assert_eq!(response.text().await.unwrap(), "SELECT 1;");
 		assert!(!transport.is_tailscale().await);
+	}
+
+	/// Canopy answers a tailnet node it resolves to no enrolled device with a
+	/// 401, which the device certificate may still satisfy.
+	#[tokio::test]
+	async fn a_tailnet_identity_canopy_cannot_place_falls_back_to_mtls() {
+		let (tailnet, _tailnet_server) =
+			serve_once(problem("401 Unauthorized", "auth-tailnet-identity-missing"));
+		let (canopy, canopy_server) = serve_once("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n[]");
+		let client =
+			crate::CanopyClient::new(tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY)));
+
+		let servers = client
+			.servers()
+			.await
+			.expect("the call is retried over mTLS");
+		assert!(servers.is_empty());
+		assert!(!client.transport().is_tailscale().await);
+		assert!(
+			canopy_server
+				.join()
+				.unwrap()
+				.request_line
+				.starts_with("GET /servers ")
+		);
+	}
+
+	#[cfg(feature = "raw-requests")]
+	#[tokio::test]
+	async fn a_raw_get_canopy_cannot_place_on_the_tailnet_falls_back_to_mtls() {
+		let (tailnet, _tailnet_server) =
+			serve_once(problem("401 Unauthorized", "auth-tailnet-identity-missing"));
+		let (canopy, _canopy_server) =
+			serve_once("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nSELECT 1;");
+		let transport = tailnet_transport(&canopy, &tailnet, Some(TEST_DEVICE_KEY));
+
+		let response = transport
+			.get("/public/x", "/x")
+			.await
+			.expect("the GET is retried over mTLS");
+		assert_eq!(response.text().await.unwrap(), "SELECT 1;");
+		assert!(!transport.is_tailscale().await);
+	}
+
+	/// The refusal is matched on status and problem type together, so another
+	/// 401, or the identity problem under another status, is canopy's answer.
+	#[test]
+	fn a_tailnet_identity_refusal_is_its_status_and_problem_together() {
+		let body = |slug: &str| format!(r#"{{"type":"/errors/{slug}","title":"no"}}"#);
+		for (status, slug, refused) in [
+			(401, "auth-tailnet-identity-missing", true),
+			(403, "auth-tailnet-node-not-permitted", true),
+			(401, "auth-failed", false),
+			(403, "auth-insufficient-permissions", false),
+			(403, "auth-tailnet-identity-missing", false),
+			(401, "auth-tailnet-node-not-permitted", false),
+		] {
+			let status = reqwest::StatusCode::from_u16(status).unwrap();
+			assert_eq!(
+				refuses_tailnet_identity(status, body(slug).as_bytes()),
+				refused,
+				"{status} {slug}"
+			);
+		}
+		assert!(!refuses_tailnet_identity(
+			reqwest::StatusCode::UNAUTHORIZED,
+			b"not a problem document"
+		));
 	}
 
 	#[tokio::test]
