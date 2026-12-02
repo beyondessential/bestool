@@ -8,7 +8,8 @@ use std::{
 	process::Stdio,
 };
 
-use miette::{Context as _, IntoDiagnostic as _, Result, bail, miette};
+use bes_errors::Result;
+use snafu::{ResultExt as _, whatever};
 
 /// A `Path` as a `&str` (lossy-empty if non-UTF-8 — our paths are ASCII).
 pub(super) fn path(p: &Path) -> &str {
@@ -32,10 +33,9 @@ pub(super) async fn run_ok(program: &str, args: &[&str]) -> Result<()> {
 		.stdin(Stdio::null())
 		.output()
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("spawning {program}"))?;
+		.with_whatever_context(|_| format!("spawning {program}"))?;
 	if !output.status.success() {
-		bail!(
+		whatever!(
 			"{program} {} failed: {}",
 			args.join(" "),
 			String::from_utf8_lossy(&output.stderr).trim()
@@ -51,10 +51,9 @@ pub(super) async fn capture(program: &str, args: &[&str]) -> Result<String> {
 		.stdin(Stdio::null())
 		.output()
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("spawning {program}"))?;
+		.with_whatever_context(|_| format!("spawning {program}"))?;
 	if !output.status.success() {
-		bail!(
+		whatever!(
 			"{program} {} failed: {}",
 			args.join(" "),
 			String::from_utf8_lossy(&output.stderr).trim()
@@ -85,15 +84,13 @@ pub(super) async fn gid_of(user: &str) -> Result<u32> {
 fn parse_id(out: &str, user: &str) -> Result<u32> {
 	out.trim()
 		.parse()
-		.into_diagnostic()
-		.wrap_err_with(|| format!("parsing id for {user}: {out:?}"))
+		.with_whatever_context(|_| format!("parsing id for {user}: {out:?}"))
 }
 
 pub(super) async fn mkdir(dir: &Path) -> Result<()> {
 	tokio::fs::create_dir_all(dir)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", dir.display()))
+		.with_whatever_context(|_| format!("creating {}", dir.display()))
 }
 
 /// Make `dir` world-traversable (mode 0o755) so the unprivileged kopia user can
@@ -107,8 +104,7 @@ pub(super) async fn make_traversable(dir: &Path) -> Result<()> {
 		use std::os::unix::fs::PermissionsExt as _;
 		tokio::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("making {} traversable", dir.display()))?;
+			.with_whatever_context(|_| format!("making {} traversable", dir.display()))?;
 	}
 	#[cfg(not(unix))]
 	let _ = dir;
@@ -139,8 +135,11 @@ pub(super) async fn is_mountpoint(dir: &Path) -> bool {
 /// Directory entries whose file name starts with `prefix`.
 pub(super) fn glob_prefix(dir: impl AsRef<Path>, prefix: &str) -> Result<Vec<PathBuf>> {
 	let mut out = Vec::new();
-	for entry in std::fs::read_dir(dir.as_ref()).into_diagnostic()? {
-		let entry = entry.into_diagnostic()?;
+	let dir = dir.as_ref();
+	for entry in
+		std::fs::read_dir(dir).with_whatever_context(|_| format!("listing {}", dir.display()))?
+	{
+		let entry = entry.with_whatever_context(|_| format!("listing {}", dir.display()))?;
 		if entry.file_name().to_string_lossy().starts_with(prefix) {
 			out.push(entry.path());
 		}
@@ -174,8 +173,8 @@ pub(super) fn relative_data_path(data_dir: &Path, base_mount: &Path) -> Result<P
 	data_dir
 		.strip_prefix(base_mount)
 		.map(Path::to_path_buf)
-		.map_err(|_| {
-			miette!(
+		.with_whatever_context(|_| {
+			format!(
 				"data dir {} is not under its mountpoint {}",
 				data_dir.display(),
 				base_mount.display()

@@ -13,8 +13,9 @@
 
 use std::path::{Path, PathBuf};
 
+use bes_errors::Result;
 use jiff::Timestamp;
-use miette::{Context as _, IntoDiagnostic as _, Result, bail, miette};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::{info, warn};
 
 use super::{
@@ -72,7 +73,7 @@ async fn mount_toplevel(fsdev: &str, at: &Path) -> Result<()> {
 	sys::mkdir(at).await?;
 	sys::run_ok("mount", &["-o", "subvolid=5", "--", fsdev, sys::path(at)])
 		.await
-		.wrap_err_with(|| format!("mounting the top level of {fsdev} at {}", at.display()))
+		.with_whatever_context(|_| format!("mounting the top level of {fsdev} at {}", at.display()))
 }
 
 /// The stable mount path for a backup type (see [`super::stable_source_dir`]).
@@ -178,13 +179,17 @@ pub async fn teardown(mounts: Mounts) -> Result<()> {
 		sys::rmdir(&mounts.kopia_mount).await;
 	}
 	if !mounts.snapshot_path.as_os_str().is_empty() {
-		let _ = sys::run_ok(
+		if let Err(err) = sys::run_ok(
 			"btrfs",
 			&["subvolume", "delete", sys::path(&mounts.snapshot_path)],
 		)
 		.await
-		.map_err(|err| miette!("deleting snapshot subvolume: {err}"))
-		.inspect_err(|err| warn!("{err}"));
+		{
+			warn!(
+				"deleting snapshot subvolume: {}",
+				bes_errors::one_line(&err)
+			);
+		}
 	}
 	if !mounts.toplevel_mount.as_os_str().is_empty() {
 		sys::umount(&mounts.toplevel_mount).await;
@@ -217,8 +222,8 @@ pub async fn hold(
 ) -> Result<(PathBuf, HeldCapture, Option<DivergenceMark>)> {
 	let rel = source
 		.strip_prefix(&mounts.kopia_mount)
-		.map_err(|_| {
-			miette!(
+		.with_whatever_context(|_| {
+			format!(
 				"{} is not under the capture's mount {}",
 				source.display(),
 				mounts.kopia_mount.display()
@@ -228,7 +233,7 @@ pub async fn hold(
 	let run_name = mounts
 		.snapshot_path
 		.file_name()
-		.ok_or_else(|| miette!("the capture has no snapshot subvolume to hold"))?
+		.whatever_context("the capture has no snapshot subvolume to hold")?
 		.to_owned();
 
 	let held_toplevel = held_toplevel_mount(id);
@@ -246,7 +251,7 @@ pub async fn hold(
 	if let Err(err) = tokio::fs::rename(&from, &held_snapshot).await {
 		sys::umount(&held_toplevel).await;
 		sys::rmdir(&held_toplevel).await;
-		return Err(err).into_diagnostic().wrap_err_with(|| {
+		return Err(err).with_whatever_context(|_| {
 			format!("renaming {} to {}", from.display(), held_snapshot.display())
 		});
 	}
@@ -293,7 +298,7 @@ pub async fn hold(
 		// The capture itself survived the rename, so release what we can name and
 		// report the failure rather than stranding a subvolume nothing records.
 		let _ = release(&capture).await;
-		return Err(err).wrap_err("mounting the held snapshot");
+		return Err(err).whatever_context("mounting the held snapshot");
 	}
 
 	Ok((held_mount.join(rel), capture, mark))
@@ -316,7 +321,12 @@ async fn generation_of(subvol: &Path) -> Option<u64> {
 		],
 	)
 	.await
-	.inspect_err(|err| warn!("could not read the snapshot's generation: {err}"))
+	.inspect_err(|err| {
+		warn!(
+			"could not read the snapshot's generation: {}",
+			bes_errors::one_line(err)
+		)
+	})
 	.ok()?;
 	parse_transid_marker(&out)
 }
@@ -329,7 +339,12 @@ async fn generation_of(subvol: &Path) -> Option<u64> {
 async fn subvolume_uuid(path: &Path) -> Option<String> {
 	let out = sys::capture("btrfs", &["subvolume", "show", "--", sys::path(path)])
 		.await
-		.inspect_err(|err| warn!("could not read the subvolume's identity: {err}"))
+		.inspect_err(|err| {
+			warn!(
+				"could not read the subvolume's identity: {}",
+				bes_errors::one_line(err)
+			)
+		})
 		.ok()?;
 	super::super::hold::parse_subvolume_uuid(&out)
 }
@@ -360,18 +375,18 @@ pub async fn reattach_held(
 	fsdev: Option<&str>,
 ) -> Result<()> {
 	let Some(fsdev) = fsdev else {
-		bail!(
+		whatever!(
 			"hold record has no device recorded, so {} cannot be mounted again; \
 			 the subvolume is still on the filesystem and can be mounted by hand",
 			mount.display()
 		);
 	};
 	if !fsdev.starts_with('/') {
-		bail!("hold record's device {fsdev:?} is not an absolute path");
+		whatever!("hold record's device {fsdev:?} is not an absolute path");
 	}
 	let held_name = snapshot_path
 		.file_name()
-		.ok_or_else(|| miette!("hold record names no subvolume to mount"))?
+		.whatever_context("hold record names no subvolume to mount")?
 		.to_string_lossy()
 		.into_owned();
 
@@ -379,7 +394,7 @@ pub async fn reattach_held(
 		mount_toplevel(fsdev, toplevel_mount).await?;
 	}
 	if !snapshot_path.exists() {
-		bail!(
+		whatever!(
 			"the held subvolume {} is not on the filesystem, so there is nothing to \
 			 mount: this hold is not a rollback point",
 			snapshot_path.display()
@@ -402,7 +417,7 @@ pub async fn reattach_held(
 			],
 		)
 		.await
-		.wrap_err_with(|| format!("mounting the held subvolume at {}", mount.display()))?;
+		.with_whatever_context(|_| format!("mounting the held subvolume at {}", mount.display()))?;
 	}
 	Ok(())
 }
@@ -425,7 +440,7 @@ pub async fn release_held(
 		// to be checked here: without the top level the delete quietly does
 		// nothing and the caller would drop the record over a live subvolume.
 		let Some(fsdev) = fsdev else {
-			bail!(
+			whatever!(
 				"hold record has no device recorded, so {} cannot be mounted to delete \
 				 {}; mount the filesystem's top level there by hand and drop the hold \
 				 again",
@@ -434,7 +449,7 @@ pub async fn release_held(
 			);
 		};
 		if !fsdev.starts_with('/') {
-			bail!("hold record's device {fsdev:?} is not an absolute path");
+			whatever!("hold record's device {fsdev:?} is not an absolute path");
 		}
 
 		mount_toplevel(fsdev, toplevel_mount).await?;

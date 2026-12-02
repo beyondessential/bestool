@@ -102,12 +102,22 @@ pub async fn position(volume: &Path) -> Option<Position> {
 	tokio::task::spawn_blocking(move || {
 		let letter = drive_letter(&volume)?;
 		let handle = usn_journal_rs::volume::Volume::from_drive_letter(letter)
-			.inspect_err(|err| debug!("no change journal on {letter}: {err}"))
+			.inspect_err(|err| {
+				debug!(
+					"no change journal on {letter}: {}",
+					bes_errors::one_line(err)
+				)
+			})
 			.ok()?;
 		let data = handle
 			.journal()
 			.query()
-			.inspect_err(|err| debug!("no change journal on {letter}: {err}"))
+			.inspect_err(|err| {
+				debug!(
+					"no change journal on {letter}: {}",
+					bes_errors::one_line(err)
+				)
+			})
 			.ok()?;
 		let position = Position {
 			journal_id: data.journal_id,
@@ -142,7 +152,8 @@ pub async fn changed_since(
 		let handle = Volume::from_drive_letter(letter)
 			.inspect_err(|err| {
 				warn!(
-					"{letter} has no readable change journal, so the restore compared the trees: {err}"
+					"{letter} has no readable change journal, so the restore compared the trees: {}",
+					bes_errors::one_line(err)
 				)
 			})
 			.ok()?;
@@ -186,7 +197,8 @@ pub async fn changed_since(
 				.inspect_err(|err| {
 					warn!(
 						"{letter}'s change journal stopped partway, so the restore \
-						 compared the trees instead: {err}"
+						 compared the trees instead: {}",
+						bes_errors::one_line(err)
 					)
 				})
 				.ok()?;

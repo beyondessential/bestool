@@ -20,9 +20,10 @@
 
 use std::path::{Path, PathBuf};
 
+use bes_errors::Result;
 use jiff::Timestamp;
-use miette::{Context as _, IntoDiagnostic as _, Result, bail, miette};
 use serde::Deserialize;
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::{info, warn};
 use wmi::{Variant, WMIConnection};
 
@@ -66,7 +67,7 @@ fn volume_of(path: &str) -> Result<&str> {
 	if bytes.len() >= 2 && bytes[1] == b':' {
 		Ok(&path[..2])
 	} else {
-		bail!("cannot determine the volume of Windows path {path:?}")
+		whatever!("cannot determine the volume of Windows path {path:?}")
 	}
 }
 
@@ -112,7 +113,7 @@ pub async fn prepare(
 	if let Some(free) = crate::actions::canopy::space::available(Path::new(&root))
 		&& free < required
 	{
-		bail!(
+		whatever!(
 			"volume {volume} has only {} free — a VSS shadow of this cluster needs at least {}; free space on {volume} first",
 			crate::actions::canopy::space::fmt_bytes(free),
 			crate::actions::canopy::space::fmt_bytes(required),
@@ -147,8 +148,7 @@ pub async fn prepare(
 		}
 	})
 	.await
-	.into_diagnostic()
-	.wrap_err("joining the VSS shadow task")??;
+	.whatever_context("joining the VSS shadow task")??;
 
 	let source = PathBuf::from(kopia_source(&expose_target, &rel));
 	info!(shadow = %shadow_id, source = %source.display(), "VSS shadow ready");
@@ -192,8 +192,11 @@ pub async fn teardown(shadow: Shadow) -> Result<()> {
 	.await
 	{
 		Ok(Ok(())) => {}
-		Ok(Err(err)) => warn!("deleting VSS shadow failed: {err}"),
-		Err(err) => warn!("VSS shadow-delete task panicked: {err}"),
+		Ok(Err(err)) => warn!("deleting VSS shadow failed: {}", bes_errors::one_line(&err)),
+		Err(err) => warn!(
+			"VSS shadow-delete task panicked: {}",
+			bes_errors::one_line(&err)
+		),
 	}
 	Ok(())
 }
@@ -220,8 +223,8 @@ pub async fn hold(
 ) -> Result<(PathBuf, HeldCapture, Option<DivergenceMark>)> {
 	let rel = source
 		.strip_prefix(&shadow.junction)
-		.map_err(|_| {
-			miette!(
+		.with_whatever_context(|_| {
+			format!(
 				"{} is not under the capture's mount {}",
 				source.display(),
 				shadow.junction.display()
@@ -236,15 +239,12 @@ pub async fn hold(
 	let shadow_id = shadow.id.clone();
 	let junction = held_junction.clone();
 	tokio::task::spawn_blocking(move || -> Result<()> {
-		let con = WMIConnection::new()
-			.into_diagnostic()
-			.wrap_err("connecting to WMI (ROOT\\CIMV2)")?;
+		let con = WMIConnection::new().whatever_context("connecting to WMI (ROOT\\CIMV2)")?;
 		let device = device_path(&con, &shadow_id)?;
 		mount_shadow(&device, &junction)
 	})
 	.await
-	.into_diagnostic()
-	.wrap_err("joining the shadow-hold task")??;
+	.whatever_context("joining the shadow-hold task")??;
 
 	// Hand the run's junction back now the shadow is reachable at the hold's own
 	// folder. This unmounts a junction; it never touches the shadow's contents.
@@ -296,15 +296,12 @@ pub async fn reattach_held(shadow_id: &str, junction: &Path) -> Result<()> {
 	let shadow_id = shadow_id.to_owned();
 	let junction = junction.to_path_buf();
 	tokio::task::spawn_blocking(move || -> Result<()> {
-		let con = WMIConnection::new()
-			.into_diagnostic()
-			.wrap_err("connecting to WMI (ROOT\\CIMV2)")?;
+		let con = WMIConnection::new().whatever_context("connecting to WMI (ROOT\\CIMV2)")?;
 		let device = device_path(&con, &shadow_id)?;
 		mount_shadow(&device, &junction)
 	})
 	.await
-	.into_diagnostic()
-	.wrap_err("joining the shadow-reattach task")?
+	.whatever_context("joining the shadow-reattach task")?
 }
 
 /// Release a capture that was promoted to a hold: the same teardown, rebuilt from
@@ -337,16 +334,14 @@ fn browsable_device(device: &str) -> String {
 fn mount_shadow(device: &str, junction: &Path) -> Result<()> {
 	if let Some(parent) = junction.parent() {
 		std::fs::create_dir_all(parent)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("creating {}", parent.display()))?;
+			.with_whatever_context(|_| format!("creating {}", parent.display()))?;
 	}
 	// A leftover junction/dir here makes `junction::create` fail; remove it. On a
 	// junction this unmounts (doesn't touch the shadow); best-effort.
 	let _ = std::fs::remove_dir(junction);
 	let target = browsable_device(device);
 	junction::create(&target, junction)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("junctioning {} to {target}", junction.display()))
+		.with_whatever_context(|_| format!("junctioning {} to {target}", junction.display()))
 }
 
 /// A freshly-created shadow: its id (for deletion) and device path (for reading).
@@ -360,47 +355,45 @@ struct Created {
 /// path. Uses the `wmi` crate, which wraps COM internally (so no `unsafe`).
 fn create_client_accessible(volume: &str) -> Result<Created> {
 	let volume = volume.trim_end_matches(['\\', '/']);
-	let con = WMIConnection::new()
-		.into_diagnostic()
-		.wrap_err("connecting to WMI (ROOT\\CIMV2)")?;
+	let con = WMIConnection::new().whatever_context("connecting to WMI (ROOT\\CIMV2)")?;
 
 	// Win32_ShadowCopy.Create(Volume, Context); Volume needs a trailing backslash.
 	let in_params = con
 		.get_object("Win32_ShadowCopy")
-		.into_diagnostic()
-		.wrap_err("getting the Win32_ShadowCopy class")?
+		.whatever_context("getting the Win32_ShadowCopy class")?
 		.get_method("Create")
-		.into_diagnostic()
-		.wrap_err("getting Win32_ShadowCopy.Create")?
-		.ok_or_else(|| miette!("Win32_ShadowCopy has no Create method"))?
+		.whatever_context("getting Win32_ShadowCopy.Create")?
+		.whatever_context("Win32_ShadowCopy has no Create method")?
 		.spawn_instance()
-		.into_diagnostic()
-		.wrap_err("spawning Create in-parameters")?;
+		.whatever_context("spawning Create in-parameters")?;
 	in_params
 		.put_property("Volume", Variant::String(format!("{volume}\\")))
-		.into_diagnostic()
-		.wrap_err("setting Volume")?;
+		.whatever_context("setting Volume")?;
 	in_params
 		.put_property("Context", Variant::String("ClientAccessible".to_owned()))
-		.into_diagnostic()
-		.wrap_err("setting Context")?;
+		.whatever_context("setting Context")?;
 
 	let out = con
 		.exec_method("Win32_ShadowCopy", "Create", Some(&in_params))
-		.into_diagnostic()
-		.wrap_err("calling Win32_ShadowCopy.Create")?
-		.ok_or_else(|| miette!("Create returned no output object"))?;
+		.whatever_context("calling Win32_ShadowCopy.Create")?
+		.whatever_context("Create returned no output object")?;
 
-	let return_value = as_u32(&out.get_property("ReturnValue").into_diagnostic()?);
+	let return_value = as_u32(
+		&out.get_property("ReturnValue")
+			.whatever_context("reading Create's ReturnValue")?,
+	);
 	if return_value != Some(0) {
-		bail!(
+		whatever!(
 			"Win32_ShadowCopy.Create failed with ReturnValue {return_value:?} \
 			 (see the Win32_ShadowCopy.Create docs for the meaning)"
 		);
 	}
-	let id = match out.get_property("ShadowID").into_diagnostic()? {
+	let id = match out
+		.get_property("ShadowID")
+		.whatever_context("reading Create's ShadowID")?
+	{
 		Variant::String(id) => id,
-		other => bail!("Create returned a non-string ShadowID: {other:?}"),
+		other => whatever!("Create returned a non-string ShadowID: {other:?}"),
 	};
 	let device = device_path(&con, &id)?;
 	Ok(Created { id, device })
@@ -421,12 +414,11 @@ fn device_path(con: &WMIConnection, id: &str) -> Result<String> {
 	let query = format!("SELECT ID, DeviceObject FROM Win32_ShadowCopy WHERE ID = '{id}'");
 	let rows: Vec<Row> = con
 		.raw_query(query)
-		.into_diagnostic()
-		.wrap_err("querying the shadow's DeviceObject")?;
+		.whatever_context("querying the shadow's DeviceObject")?;
 	rows.into_iter()
 		.find(|row| row.id.eq_ignore_ascii_case(id))
 		.map(|row| row.device_object)
-		.ok_or_else(|| miette!("could not find shadow {id} after creating it"))
+		.with_whatever_context(|| format!("could not find shadow {id} after creating it"))
 }
 
 /// Delete a shadow by id via `vssadmin` (Win32_ShadowCopy has no Delete method).
@@ -434,10 +426,9 @@ fn delete_shadow(id: &str) -> Result<()> {
 	let status = std::process::Command::new("vssadmin")
 		.args(["delete", "shadows", &format!("/shadow={id}"), "/quiet"])
 		.status()
-		.into_diagnostic()
-		.wrap_err("running vssadmin delete shadows")?;
+		.whatever_context("running vssadmin delete shadows")?;
 	if !status.success() {
-		bail!("vssadmin delete shadows /shadow={id} failed ({status})");
+		whatever!("vssadmin delete shadows /shadow={id} failed ({status})");
 	}
 	Ok(())
 }

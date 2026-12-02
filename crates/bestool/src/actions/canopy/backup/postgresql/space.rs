@@ -12,7 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
-use miette::{Result, bail};
+use bes_errors::Result;
+use snafu::whatever;
 
 use super::super::method::PostgresqlConfig;
 // Free space, sizes and how to print them are not postgres questions, and the
@@ -113,7 +114,7 @@ pub fn choose_staging_root(
 		if let Some(need) = need {
 			let free = available(&root);
 			if free.is_some_and(|f| f < required_free(need)) {
-				bail!(
+				whatever!(
 					"configured staging directory {} has {} free, but the base backup needs about {} ({} with headroom); free space there or point staging at a larger disk",
 					dir.display(),
 					fmt_bytes(free.unwrap_or(0)),
@@ -146,7 +147,7 @@ pub fn choose_staging_root(
 
 	match pick(&candidates, required_free(need)) {
 		Some(root) => Ok(root),
-		None => bail!("{}", shortfall_message(&candidates, need)),
+		None => whatever!("{}", shortfall_message(&candidates, need)),
 	}
 }
 

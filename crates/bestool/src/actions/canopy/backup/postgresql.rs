@@ -23,7 +23,8 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use miette::{Context as _, IntoDiagnostic as _, Result, bail};
+use bes_errors::Result;
+use snafu::{ResultExt as _, whatever};
 use tracing::{info, warn};
 
 use self::strategy::Strategy;
@@ -112,9 +113,6 @@ pub async fn prepare(config: &PostgresqlConfig, backup_type: &str) -> Result<Pre
 		snapshot => match snapshot_prepared(snapshot, &resolved, backup_type, need).await {
 			Ok(prepared) => Ok(prepared),
 			Err(err) => {
-				// Render the whole cause chain: `Display` shows only the outermost
-				// context ("creating VSS shadow copy"), hiding the operative reason
-				// (the diskshadow/lvs error) that says *why* the snapshot failed.
 				warn!(
 					strategy = ?snapshot,
 					"snapshot backend unavailable ({}); falling back to pg_basebackup",
@@ -344,17 +342,19 @@ async fn repoint_symlink_if_present(link: &Path, dest: &Path) {
 	let _ = tokio::fs::remove_file(&staged).await;
 	if let Err(err) = tokio::fs::symlink(dest, &staged).await {
 		warn!(
-			"could not stage symlink {} -> {}: {err}",
+			"could not stage symlink {} -> {}: {}",
 			staged.display(),
-			dest.display()
+			dest.display(),
+			bes_errors::one_line(&err)
 		);
 		return;
 	}
 	if let Err(err) = tokio::fs::rename(&staged, link).await {
 		warn!(
-			"could not repoint {} -> {}: {err}",
+			"could not repoint {} -> {}: {}",
 			link.display(),
-			dest.display()
+			dest.display(),
+			bes_errors::one_line(&err)
 		);
 		let _ = tokio::fs::remove_file(&staged).await;
 	} else {
@@ -418,7 +418,10 @@ async fn verify(config: &PostgresqlConfig, data_dir: &Path, major: &str) {
 	match cmd.status().await {
 		Ok(s) if s.success() => info!("restored cluster accepts connections"),
 		Ok(s) => warn!(%s, "post-restore verification query failed"),
-		Err(err) => warn!("could not run verification query: {err}"),
+		Err(err) => warn!(
+			"could not run verification query: {}",
+			bes_errors::one_line(&err)
+		),
 	}
 }
 
@@ -434,10 +437,9 @@ pub(super) async fn run_status(program: &str, args: &[&str]) -> Result<()> {
 		.stdin(std::process::Stdio::null())
 		.status()
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("spawning {program}"))?;
+		.with_whatever_context(|_| format!("spawning {program}"))?;
 	if !status.success() {
-		bail!("{program} {} failed ({status})", args.join(" "));
+		whatever!("{program} {} failed ({status})", args.join(" "));
 	}
 	Ok(())
 }
@@ -532,10 +534,9 @@ async fn run_checked(mut cmd: tokio::process::Command, what: &str) -> Result<()>
 		.stdin(std::process::Stdio::null())
 		.status()
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("spawning {what}"))?;
+		.with_whatever_context(|_| format!("spawning {what}"))?;
 	if !status.success() {
-		bail!("{what} failed ({status})");
+		whatever!("{what} failed ({status})");
 	}
 	Ok(())
 }
@@ -558,7 +559,10 @@ async fn checkpoint(config: &PostgresqlConfig, data_dir: &Path) {
 			%status,
 			"CHECKPOINT failed; snapshot is still crash-consistent, recovery may just replay more WAL"
 		),
-		Err(err) => warn!("could not run CHECKPOINT (continuing): {err}"),
+		Err(err) => warn!(
+			"could not run CHECKPOINT (continuing): {}",
+			bes_errors::one_line(&err)
+		),
 	}
 }
 
@@ -758,7 +762,7 @@ pub async fn restore_in_place(
 		skip: interlock_skips(&plan)?,
 	})
 	.await
-	.wrap_err_with(|| {
+	.with_whatever_context(|_| {
 		format!(
 			"nothing was written, and the cluster at {} is stopped but intact; \
 			 start it again, or resolve this and re-run the restore",
@@ -785,7 +789,7 @@ pub async fn restore_in_place(
 
 		let summary = super::super::restore::inplace::lay_down(planned)
 			.await
-			.wrap_err_with(|| {
+			.with_whatever_context(|_| {
 				format!(
 					"the cluster at {} is part-way through a restore from hold {} and will \
 					 not start; the hold is untouched, so run the same command again to \
@@ -842,13 +846,17 @@ const PARKED_SUFFIX: &str = "bestool-restoring";
 fn interlock_skips(plan: &resolve::RestorePlan) -> Result<Vec<PathBuf>> {
 	use crate::actions::canopy::restore::inplace::Interlock;
 
-	let within = plan.target.data_dir.strip_prefix(&plan.dest).map_err(|_| {
-		miette::miette!(
-			"the data directory {} is not inside the tree being restored ({})",
-			plan.target.data_dir.display(),
-			plan.dest.display(),
-		)
-	})?;
+	let within = plan
+		.target
+		.data_dir
+		.strip_prefix(&plan.dest)
+		.with_whatever_context(|_| {
+			format!(
+				"the data directory {} is not inside the tree being restored ({})",
+				plan.target.data_dir.display(),
+				plan.dest.display()
+			)
+		})?;
 	Ok(vec![
 		within.join("PG_VERSION"),
 		within.join(format!("PG_VERSION.{PARKED_SUFFIX}")),
@@ -877,7 +885,7 @@ async fn park_version_file(version_file: &Path, parked: &Path) -> Result<()> {
 			Ok(()) => {}
 			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
 			Err(err) => {
-				return Err(err).into_diagnostic().wrap_err_with(|| {
+				return Err(err).with_whatever_context(|_| {
 					format!(
 						"{} could not be moved out of the way, so the cluster would stay \
 						 startable while it is being written over",
@@ -892,8 +900,7 @@ async fn park_version_file(version_file: &Path, parked: &Path) -> Result<()> {
 		Ok(()) => Ok(()),
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
 		Err(err) => Err(err)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("moving {} out of the way", version_file.display())),
+			.with_whatever_context(|_| format!("moving {} out of the way", version_file.display())),
 	}
 }
 
@@ -904,7 +911,7 @@ async fn sync_version_file(capture_data: &Path, version_file: &Path, parked: &Pa
 	let from = capture_data.join("PG_VERSION");
 	crate::actions::canopy::restore::sync::copy_entry(&from, version_file, false)
 		.await
-		.wrap_err_with(|| {
+		.with_whatever_context(|_| {
 			format!(
 				"writing {} back from the capture, without which the cluster cannot start",
 				version_file.display()
