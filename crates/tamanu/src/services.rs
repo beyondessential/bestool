@@ -405,7 +405,10 @@ pub fn match_names<'a>(
 			);
 		} else {
 			return NoMatchSnafu {
-				unmatched: unmatched.iter().map(|name| name.to_string()).collect::<Vec<_>>(),
+				unmatched: unmatched
+					.iter()
+					.map(|name| name.to_string())
+					.collect::<Vec<_>>(),
 				available: expectations
 					.iter()
 					.map(|e| e.name.to_string())

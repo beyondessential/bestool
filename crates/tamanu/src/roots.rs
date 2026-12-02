@@ -72,9 +72,7 @@ pub fn find_roots() -> Result<Vec<PathBuf>, Error> {
 }
 
 #[instrument(level = "trace")]
-pub fn version_of_root(
-	root: impl AsRef<Path> + std::fmt::Debug,
-) -> Result<Option<Version>, Error> {
+pub fn version_of_root(root: impl AsRef<Path> + std::fmt::Debug) -> Result<Option<Version>, Error> {
 	let root = root.as_ref();
 
 	if let Some(name) = root.file_name().and_then(|name| name.to_str()) {
@@ -130,7 +128,11 @@ mod tests {
 	#[test]
 	fn version_comes_from_package_json() {
 		let root = tempfile::tempdir().unwrap();
-		std::fs::write(root.path().join("package.json"), r#"{ "version": "2.40.1" }"#).unwrap();
+		std::fs::write(
+			root.path().join("package.json"),
+			r#"{ "version": "2.40.1" }"#,
+		)
+		.unwrap();
 		assert_eq!(
 			version_of_root(root.path()).unwrap(),
 			Some(Version::parse("2.40.1").unwrap())

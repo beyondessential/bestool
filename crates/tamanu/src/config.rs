@@ -4,8 +4,8 @@ pub use loader::{
 	merge_json, package_config, package_config_on_disk,
 };
 pub use structure::{
-	DATABASE_URL_ENV, Crypto, Database, Error as DatabaseUrlError, Fhir, FhirWorker,
-	Integrations, Mailgun, ReportConnection, ReportSchemas, Sync, SyncApiConnection, TamanuConfig,
+	Crypto, DATABASE_URL_ENV, Database, Error as DatabaseUrlError, Fhir, FhirWorker, Integrations,
+	Mailgun, ReportConnection, ReportSchemas, Sync, SyncApiConnection, TamanuConfig,
 	database_url_override,
 };
 

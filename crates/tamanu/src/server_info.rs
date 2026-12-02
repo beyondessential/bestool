@@ -257,7 +257,10 @@ async fn get_or_create_machine_id_at(path: &Path) -> Result<String, Error> {
 /// A registration that is present but unreadable will not mint: the machine
 /// already has an identity, and a fresh one is written over the standard file
 /// and kept.
-fn machine_id_from(registered: Result<Option<String>, Error>, path: &Path) -> Result<String, Error> {
+fn machine_id_from(
+	registered: Result<Option<String>, Error>,
+	path: &Path,
+) -> Result<String, Error> {
 	let unreadable = match registered {
 		Ok(Some(id)) => return Ok(id),
 		Ok(None) => None,
@@ -343,10 +346,8 @@ fn write_machine_id_file(path: &Path, id: &str) -> std::io::Result<()> {
 /// is an error, so a caller that must not answer with a superseded identity can
 /// tell the two apart.
 #[cfg(feature = "canopy-registration")]
-async fn load_registration() -> Result<
-	Option<bestool_canopy::registration::Registration>,
-	bestool_canopy::registration::Error,
-> {
+async fn load_registration()
+-> Result<Option<bestool_canopy::registration::Registration>, bestool_canopy::registration::Error> {
 	bestool_canopy::registration::load().await
 }
 
