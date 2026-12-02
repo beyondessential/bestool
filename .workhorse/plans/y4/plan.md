@@ -109,6 +109,7 @@ rpi-st7789v2-driver's `miette` feature is removed along with its `help` strings;
 
 Many small commits, each one kind of change over whatever slice of the code it suits (one module, one pattern across several crates, one helper and its callers), not crate by crate and not one sweeping rewrite.
 Intermediate commits do not have to build: the tree only has to be green at the end of the card, so no temporary bridges between miette's and the new report type are written at crate boundaries.
+Small commits are also what keeps this bisectable: `git bisect skip` steps over a commit that does not build, and the culprit lands on one small change, where a single workspace-wide rewrite would leave bisect pointing at everything at once.
 
 Each commit stays reviewable on its own: one kind of rewrite or one hand-written change, with the subject naming which.
 The pieces that are hand-written rather than mechanical each get their own commit: `PgDatabaseError` rendering with annotate-snippets, `LogError` and the chain-joining helpers, `{err:?}` on reports in log lines, the rpi driver's `miette` feature, algae-cli's doc examples, and deleting the orphaned psql files.
