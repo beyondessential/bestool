@@ -31,7 +31,7 @@ const TICK: Duration = Duration::from_millis(80);
 #[derive(Clone)]
 enum RowState {
 	Running,
-	Completed(CheckOutcome),
+	Completed(Box<CheckOutcome>),
 }
 
 struct TuiRow {
@@ -190,7 +190,7 @@ pub fn run_tui(
 	let results: Vec<CheckOutcome> = rows
 		.into_iter()
 		.filter_map(|row| match row.state {
-			RowState::Completed(outcome) => Some(outcome),
+			RowState::Completed(outcome) => Some(*outcome),
 			RowState::Running => None,
 		})
 		.collect();
@@ -218,12 +218,12 @@ fn drain_progress(rx: &mut UnboundedReceiver<DoctorEvent>, rows: &mut Vec<TuiRow
 			DoctorEvent::Completed(outcome) => {
 				let name = outcome.row_id();
 				match rows.iter_mut().find(|r| r.name == name) {
-					Some(row) => row.state = RowState::Completed(outcome),
+					Some(row) => row.state = RowState::Completed(Box::new(outcome)),
 					// A result for a check the plan did not mention: keep it rather
 					// than dropping it on the floor.
 					None => rows.push(TuiRow {
 						name,
-						state: RowState::Completed(outcome),
+						state: RowState::Completed(Box::new(outcome)),
 					}),
 				}
 			}
@@ -479,11 +479,11 @@ mod tests {
 	fn done(check: Check) -> TuiRow {
 		TuiRow {
 			name: Subject::Machine.qualify(check.name),
-			state: RowState::Completed(CheckOutcome {
+			state: RowState::Completed(Box::new(CheckOutcome {
 				subject: Subject::Machine,
 				check,
 				on_wire: true,
-			}),
+			})),
 		}
 	}
 
