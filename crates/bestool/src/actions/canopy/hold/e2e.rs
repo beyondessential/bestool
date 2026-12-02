@@ -178,7 +178,7 @@ async fn lifecycle<B: Backend>(backend: &B) {
 	// Only the backends whose release assertion reads storage have anything to pin.
 	let needs_ballast = backend.needs_ballast();
 	let ballast_path = data_dir.join(BALLAST);
-	let mut pin = |seed: u64| {
+	let pin = |seed: u64| {
 		if needs_ballast {
 			write_ballast(&ballast_path, seed);
 		}
