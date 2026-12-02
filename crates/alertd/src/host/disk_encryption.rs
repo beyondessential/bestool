@@ -351,42 +351,49 @@ mod windows {
 	#[cfg(windows)]
 	use crate::check::Check;
 
-	/// Prints `absent` when BitLocker is not installed, else `<drive>=<status>`
-	/// per volume, the status being `Win32_EncryptableVolume.ProtectionStatus`.
 	#[cfg(windows)]
-	const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-		if (-not (Get-CimInstance -Namespace root/cimv2/security -ClassName __NAMESPACE \
-			-Filter \"Name='MicrosoftVolumeEncryption'\" -ErrorAction SilentlyContinue)) { 'absent'; exit 0 }; \
-		Get-CimInstance -Namespace root/cimv2/security/microsoftvolumeencryption \
-			-ClassName Win32_EncryptableVolume | \
-			ForEach-Object { \"$($_.DriveLetter)=$($_.ProtectionStatus)\" }";
+	const NAMESPACE: &str = "root/cimv2/security/microsoftvolumeencryption";
+
+	/// Prints `absent` when `namespace` does not exist, which is BitLocker not
+	/// installed, else `<drive>=<status>` per volume, the status being
+	/// `Win32_EncryptableVolume.ProtectionStatus`. Any other failure to read
+	/// it exits non-zero, so a machine whose WMI cannot answer is not taken
+	/// for one without BitLocker.
+	#[cfg(windows)]
+	pub(super) fn script(namespace: &str) -> String {
+		format!(
+			"$ErrorActionPreference = 'Stop'; \
+			try {{ $volumes = Get-CimInstance -Namespace {namespace} -ClassName Win32_EncryptableVolume }} \
+			catch {{ if ($_.Exception.NativeErrorCode -eq 'InvalidNamespace') {{ 'absent'; exit 0 }}; throw }}; \
+			$volumes | ForEach-Object {{ \"$($_.DriveLetter)=$($_.ProtectionStatus)\" }}"
+		)
+	}
+
+	#[cfg(windows)]
+	pub(super) async fn probe(namespace: &str) -> Result<String, String> {
+		let mut cmd = tokio::process::Command::new("powershell");
+		cmd.args([
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			&script(namespace),
+		]);
+		match crate::host::output(cmd).await {
+			Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
+			Ok(o) => Err(format!(
+				"powershell exited {}: {}",
+				o.status,
+				String::from_utf8_lossy(&o.stderr).trim()
+			)),
+			Err(err) => Err(format!("could not run powershell: {err}")),
+		}
+	}
 
 	#[cfg(windows)]
 	pub async fn gather(paths: &[PathBuf]) -> Result<Vec<Filesystem>, Check> {
-		let mut cmd = tokio::process::Command::new("powershell");
-		cmd.args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT]);
-		let output = match crate::host::output(cmd).await {
-			Ok(o) if o.status.success() => o,
-			Ok(o) => {
-				return Err(Check::broken(
-					NAME,
-					"BitLocker status unreadable",
-					format!(
-						"powershell exited {}: {}",
-						o.status,
-						String::from_utf8_lossy(&o.stderr).trim()
-					),
-				));
-			}
-			Err(err) => {
-				return Err(Check::broken(
-					NAME,
-					"BitLocker status unreadable",
-					format!("could not run powershell: {err}"),
-				));
-			}
-		};
-		let stdout = String::from_utf8_lossy(&output.stdout);
+		let stdout = probe(NAMESPACE)
+			.await
+			.map_err(|err| Check::broken(NAME, "BitLocker status unreadable", err))?;
 		let mut found: Vec<Filesystem> = Vec::new();
 		for path in paths {
 			let path = path.to_string_lossy();
@@ -649,6 +656,16 @@ mod tests {
 			Err(err) if err.contains("not a block device") => {}
 			Err(err) => panic!("{err}"),
 		}
+	}
+
+	#[cfg(windows)]
+	#[tokio::test]
+	async fn a_missing_namespace_reads_as_bitlocker_absent() {
+		let out = super::windows::probe("root/cimv2/security/nosuchnamespace")
+			.await
+			.unwrap();
+		assert_eq!(out.trim(), "absent");
+		assert_eq!(reading_for(&out, "C:"), Ok(Encryption::None));
 	}
 
 	#[test]
