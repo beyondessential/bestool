@@ -17,7 +17,10 @@ pub async fn handle_debug(
 			eprintln!("Refreshing schema cache...");
 			match ctx.schema_cache_manager.refresh().await {
 				Ok(()) => eprintln!("Schema cache refreshed successfully"),
-				Err(e) => eprintln!("Failed to refresh schema cache: {e}"),
+				Err(e) => eprintln!(
+					"Failed to refresh schema cache: {}",
+					bes_errors::one_line(&e)
+				),
 			}
 		}
 		DebugWhat::Redactions => {

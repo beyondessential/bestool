@@ -116,7 +116,7 @@ pub async fn handle_write_mode_toggle(
 				}
 			}
 			Err(e) => {
-				error!("Failed to enable write mode: {e}");
+				error!("Failed to enable write mode: {}", bes_errors::one_line(&e));
 			}
 		}
 	}

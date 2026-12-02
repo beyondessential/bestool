@@ -35,10 +35,7 @@ pub async fn handle_edit(ctx: &mut ReplContext<'_>) -> ControlFlow<()> {
 				// Remember it so a follow-up `\e` reopens this buffer.
 				ctx.repl_state.lock().unwrap().last_edit_content = Some(edited_content.clone());
 
-				let history = ctx.rl.history_mut();
-				if let Err(e) = history.add_entry(edited_content.clone()) {
-					debug!("failed to add to history: {e}");
-				}
+				ctx.rl.history_mut().add_entry(edited_content.clone());
 
 				let (remaining, mut actions) =
 					handle_input("", &edited_content, &ctx.repl_state.lock().unwrap());
