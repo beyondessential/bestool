@@ -720,6 +720,7 @@ version = "30.0.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "bes-errors",
  "bestool-canopy",
  "bestool-postgres",
  "bestool-tamanu",
@@ -730,7 +731,6 @@ dependencies = [
  "futures",
  "hickory-resolver",
  "jiff",
- "miette",
  "node-semver",
  "rcgen",
  "reqwest",
@@ -741,6 +741,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.11.1",
+ "snafu",
  "sysinfo",
  "tempfile",
  "time",
