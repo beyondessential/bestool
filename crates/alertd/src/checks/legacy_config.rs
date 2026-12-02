@@ -5,8 +5,8 @@
 //! that variable, unless the env file already sets it. A value an upgrade moves into the database, or one that
 //! belongs in a setting set by hand, warns once the server has run its release
 //! and the database still lacks it. Values the server cannot act on yet, because
-//! they have no home or the deploy templates still write them, and values no
-//! release reads, pass with a note, so Canopy still shows who sets them.
+//! the deploy templates still write them, and values no release reads, pass
+//! with a note, so Canopy still shows who sets them.
 //!
 //! Only the deployment's own config files are graded, never the defaults Tamanu
 //! ships, and a server with none passes.
@@ -122,21 +122,7 @@ const UNREAD: &[&str] = &[
 	"db.reportNoUserError",
 	"integrations.omniLab",
 	"patientPortal.portalUrl",
-];
-
-/// Central config values Tamanu reads from config alone, with no other home yet.
-const CENTRAL_CONFIG_ONLY: &[&str] = &[
-	"sync.maxConcurrentSessions",
-	"sync.maxRecordsPerSnapshotChunk",
-	"sync.syncSessionTimeoutMs",
-	"sync.snapshotTransactionTimeoutMs",
 	"sync.awaitPreparation",
-	"sync.lookupTable.enabled",
-	"sync.lookupTable.avoidRepull",
-	"sync.lookupTable.perModelUpdateTimeoutMs",
-	"integrations.fijiVrs.host",
-	"integrations.fijiVrs.username",
-	"integrations.fijiVrs.password",
 ];
 
 /// Where an upgrade step puts a config value.
@@ -266,7 +252,27 @@ const MIGRATED: &[Migrated] = &[
 	late_facility_sync("sync.backoff"),
 	late_facility_sync("sync.dynamicLimiter"),
 	late_facility_sync("sync.assertIfPulledRecordsUpdatedAfterPushSnapshot"),
+	central_setting("sync.maxConcurrentSessions"),
+	central_setting("sync.maxRecordsPerSnapshotChunk"),
+	central_setting("sync.syncSessionTimeoutMs"),
+	central_setting("sync.snapshotTransactionTimeoutMs"),
+	central_setting("sync.lookupTable.enabled"),
+	central_setting("sync.lookupTable.avoidRepull"),
+	central_setting("sync.lookupTable.perModelUpdateTimeoutMs"),
+	central_setting("integrations.fijiVrs.host"),
+	central_setting("integrations.fijiVrs.username"),
+	central_setting("integrations.fijiVrs.password"),
 ];
+
+const fn central_setting(path: &'static str) -> Migrated {
+	Migrated {
+		path,
+		home: Home::Setting(path),
+		since: (2, 71),
+		role: Role::Central,
+		arrives_after: None,
+	}
+}
 
 /// Facility sync timing reaches the facility's settings by way of central, so
 /// only after a sync has carried it there and back.
@@ -308,6 +314,16 @@ const SETTINGS_MIGRATIONS: &[SettingsMigration] = &[
 		fact: "facilityLateConfigMigratedToSettings",
 		since: (2, 70),
 		role: Role::Facility,
+	},
+	SettingsMigration {
+		fact: "centralSyncConfigMigratedToSettings",
+		since: (2, 71),
+		role: Role::Central,
+	},
+	SettingsMigration {
+		fact: "fijiVrsConfigMigratedToSettings",
+		since: (2, 71),
+		role: Role::Central,
 	},
 ];
 
@@ -518,21 +534,6 @@ fn evaluate_with_env(
 			},
 		};
 		instances.push(instance);
-	}
-
-	if applies(Role::Central, kind) {
-		for &path in CENTRAL_CONFIG_ONLY {
-			let Some(value) = lookup(config, path) else {
-				continue;
-			};
-			if lookup(defaults, path).is_some_and(|default| covered_by(value, default)) {
-				continue;
-			}
-			instances.push(Instance::pass(path).with_detail(
-				"note",
-				"set by config, its only home for now: nothing to do yet",
-			));
-		}
 	}
 
 	let has_config = config.as_object().is_some_and(|object| !object.is_empty());
@@ -1112,51 +1113,34 @@ mod tests {
 	}
 
 	#[test]
-	fn central_config_only_overrides_pass_with_a_note() {
-		let defaults =
-			json!({ "sync": { "maxConcurrentSessions": 4, "lookupTable": { "enabled": true } } });
+	fn central_sync_tuning_moves_into_settings_on_2_71() {
+		let defaults = json!({ "sync": { "lookupTable": { "enabled": true } } });
 		let config = json!({
-			"sync": {
-				"maxConcurrentSessions": 8,
-				"awaitPreparation": true,
-				"lookupTable": { "enabled": true },
-			},
+			"sync": { "maxConcurrentSessions": 8, "lookupTable": { "enabled": true } },
 		});
-		let central = evaluate(
-			&config,
-			&defaults,
-			ApplicationKind::TamanuCentral,
-			Some(&v("2.70.0")),
-			Some(&Recorded::default()),
-		);
-		for path in ["sync.maxConcurrentSessions", "sync.awaitPreparation"] {
-			assert!(
-				matches!(status_of(&central, path), CheckStatus::Pass),
-				"{path}"
-			);
-		}
-		let keys: Vec<_> = central
-			.instances
-			.unwrap()
-			.into_iter()
-			.map(|i| i.key)
-			.collect();
-		assert!(!keys.iter().any(|key| key == "sync.lookupTable.enabled"));
-
-		let facility = evaluate(
-			&config,
-			&defaults,
-			ApplicationKind::TamanuFacility,
-			Some(&v("2.70.0")),
-			Some(&Recorded::default()),
-		);
-		let keys: Vec<_> = facility
-			.instances
-			.unwrap()
-			.into_iter()
-			.map(|i| i.key)
-			.collect();
-		assert!(!keys.iter().any(|key| key == "sync.maxConcurrentSessions"));
+		let grade = |version| {
+			evaluate(
+				&config,
+				&defaults,
+				ApplicationKind::TamanuCentral,
+				Some(&v(version)),
+				Some(&Recorded::default()),
+			)
+		};
+		assert!(matches!(
+			status_of(&grade("2.70.0"), "sync.maxConcurrentSessions"),
+			CheckStatus::Pass
+		));
+		let current = grade("2.71.0");
+		assert!(warns(status_of(&current, "sync.maxConcurrentSessions")));
+		assert!(matches!(
+			status_of(&current, "sync.lookupTable.enabled"),
+			CheckStatus::Pass
+		));
+		assert!(warns(status_of(
+			&current,
+			"centralSyncConfigMigratedToSettings"
+		)));
 	}
 
 	#[test]
