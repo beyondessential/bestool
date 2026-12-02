@@ -214,8 +214,9 @@ Within a crate, one commit per module (or per small group of related modules).
 
 ### Finish
 
-- [x] Remove `miette` and `thiserror` from `[workspace.dependencies]` and every manifest. No workspace crate depends on either directly; miette still arrives transitively through `node-semver` (2.2.0, its latest, depends on it unconditionally), used by tamanu, alertd and bestool for `Version` only.
-- [ ] Decide whether `node-semver` is replaced so miette leaves the dependency tree.
+- [x] Remove `miette` and `thiserror` from `[workspace.dependencies]` and every manifest. No workspace crate depends on either directly.
+- [x] Replace `node-semver` (which depends on miette unconditionally) with `semver`; runtime version strings parse through bestool-tamanu's `parse_version_loose`.
+- miette still arrives transitively through `turso_core` 0.7.2 (psql's SQLite support), which depends on it unconditionally. Not ours to remove.
 - [x] `cargo build --workspace --all-features` with no `semicolon_in_expressions_from_non_local_macros` warnings; `cargo clippy --workspace --all-targets --all-features`; `cargo fmt`.
 - [x] `cargo check` for a Windows GNU target on alertd and bestool (bestool on a feature subset: `--all-features` stops in `turso_sdk_kit`'s build script, which needs a Windows resource compiler).
 - [x] Tests for `bes-errors` and bestool-postgres's error rendering pass.
