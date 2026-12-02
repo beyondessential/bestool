@@ -1,5 +1,5 @@
+use bes_errors::Result;
 use clap::Parser;
-use miette::Result;
 
 use crate::actions::Context;
 
@@ -32,7 +32,7 @@ pub async fn run(args: UpgradeArgs, _ctx: Context) -> Result<()> {
 	#[cfg(not(windows))]
 	{
 		let _ = args;
-		miette::bail!(
+		snafu::whatever!(
 			"`caddy upgrade` is only available on Windows; on Linux, Caddy is managed through the package manager"
 		)
 	}
@@ -121,12 +121,13 @@ mod windows {
 		time::{Duration, Instant},
 	};
 
+	use bes_errors::Result;
 	use binstalk_downloader::{
 		download::{Download, PkgFmt},
 		remote::{Client, Method, Url},
 	};
 	use detect_targets::get_desired_targets;
-	use miette::{IntoDiagnostic, Result, WrapErr, bail, miette};
+	use snafu::{OptionExt as _, ResultExt as _, whatever};
 	use tracing::{debug, info, warn};
 	use windows_service::{
 		service::{ServiceAccess, ServiceState},
@@ -186,8 +187,7 @@ mod windows {
 		let dir = PathBuf::from(CADDY_DIR);
 		let exe = dir.join("caddy.exe");
 		fs::create_dir_all(&dir)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("creating {}", dir.display()))?;
+			.with_whatever_context(|_| format!("creating {}", dir.display()))?;
 
 		// Stage the download next to the target so the replace is a same-volume
 		// rename; the `.exe` suffix keeps it runnable so we can read its version.
@@ -243,7 +243,10 @@ mod windows {
 					}
 				}
 				Err(err) => {
-					warn!(%err, "could not check for a WinSW update; leaving the shim as-is")
+					warn!(
+						err = %bes_errors::one_line(&err),
+						"could not check for a WinSW update; leaving the shim as-is"
+					)
 				}
 			}
 		}
@@ -278,8 +281,7 @@ mod windows {
 		}
 		if xml_changed {
 			fs::write(&xml_path, WINSW_XML)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("writing {}", xml_path.display()))?;
+				.with_whatever_context(|_| format!("writing {}", xml_path.display()))?;
 			info!(path = ?xml_path, "updated the caddy service config");
 		}
 		start_service(SERVICE_NAME)?;
@@ -326,9 +328,13 @@ mod windows {
 			let try_url = host
 				.join(&format!(
 					"/caddy/{version}/caddy-{target}{ext}",
-					ext = if target.contains("windows") { ".exe" } else { "" },
+					ext = if target.contains("windows") {
+						".exe"
+					} else {
+						""
+					},
 				))
-				.into_diagnostic()?;
+				.whatever_context("building the caddy download url")?;
 			debug!(url = %try_url, "trying URL");
 			if remote_exists(&client, try_url.clone()).await? {
 				url.replace(try_url);
@@ -336,7 +342,7 @@ mod windows {
 			}
 		}
 		let Some(url) = url else {
-			bail!(
+			whatever!(
 				"no caddy {version} build found for {}",
 				detected_targets.join(", ")
 			);
@@ -346,7 +352,7 @@ mod windows {
 		Download::new(client, url)
 			.and_extract(PkgFmt::Bin, dest)
 			.await
-			.into_diagnostic()?;
+			.whatever_context("downloading caddy")?;
 		Ok(())
 	}
 
@@ -361,7 +367,7 @@ mod windows {
 			.request(Method::HEAD, url.clone())
 			.send(false)
 			.await
-			.into_diagnostic()?
+			.with_whatever_context(|_| format!("checking for {url}"))?
 			.status();
 		if status.is_success() {
 			return Ok(true);
@@ -371,7 +377,10 @@ mod windows {
 		}
 
 		debug!(%url, %status, "asking again with GET");
-		client.remote_gettable(url).await.into_diagnostic()
+		client
+			.remote_gettable(url.clone())
+			.await
+			.with_whatever_context(|_| format!("checking for {url}"))
 	}
 
 	/// First-time install: place the binary and a basic Caddyfile.txt, then
@@ -385,8 +394,7 @@ mod windows {
 			info!(path = ?caddyfile, "keeping existing Caddyfile.txt");
 		} else {
 			fs::write(&caddyfile, BASIC_CADDYFILE)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("writing {}", caddyfile.display()))?;
+				.with_whatever_context(|_| format!("writing {}", caddyfile.display()))?;
 			info!(path = ?caddyfile, "wrote a basic Caddyfile.txt");
 		}
 
@@ -396,17 +404,15 @@ mod windows {
 		download_bin(&rel.url, &winsw).await?;
 		let xml = dir.join("caddy-service.xml");
 		fs::write(&xml, WINSW_XML)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("writing {}", xml.display()))?;
+			.with_whatever_context(|_| format!("writing {}", xml.display()))?;
 
 		info!("registering the caddy service");
 		let status = Command::new(&winsw)
 			.arg("install")
 			.status()
-			.into_diagnostic()
-			.wrap_err("running WinSW install")?;
+			.whatever_context("running WinSW install")?;
 		if !status.success() {
-			bail!("WinSW install exited with {status}");
+			whatever!("WinSW install exited with {status}");
 		}
 		info!(
 			"caddy installed and registered as the '{SERVICE_NAME}' service (not started); start it with `sc start {SERVICE_NAME}`"
@@ -425,25 +431,22 @@ mod windows {
 	async fn winsw_latest_release() -> Result<WinswRelease> {
 		let client = crate::http::client_builder()
 			.build()
-			.into_diagnostic()
-			.wrap_err("building an HTTP client")?;
+			.whatever_context("building an HTTP client")?;
 		let body: serde_json::Value = client
 			.get(WINSW_RELEASE_API)
 			.header("Accept", "application/vnd.github+json")
 			.send()
 			.await
-			.into_diagnostic()
-			.wrap_err("querying the WinSW release API")?
+			.whatever_context("querying the WinSW release API")?
 			.error_for_status()
-			.into_diagnostic()?
+			.whatever_context("querying the WinSW release API")?
 			.json()
 			.await
-			.into_diagnostic()
-			.wrap_err("parsing the WinSW release API response")?;
+			.whatever_context("parsing the WinSW release API response")?;
 
 		let version = body["tag_name"]
 			.as_str()
-			.ok_or_else(|| miette!("WinSW release API response has no tag_name"))?
+			.whatever_context("WinSW release API response has no tag_name")?
 			.trim_start_matches('v')
 			.to_string();
 		let url = body["assets"]
@@ -452,7 +455,9 @@ mod windows {
 			.flatten()
 			.find(|asset| asset["name"].as_str() == Some(WINSW_ASSET))
 			.and_then(|asset| asset["browser_download_url"].as_str())
-			.ok_or_else(|| miette!("WinSW release {version} has no {WINSW_ASSET} asset"))?
+			.with_whatever_context(|| {
+				format!("WinSW release {version} has no {WINSW_ASSET} asset")
+			})?
 			.to_string();
 		Ok(WinswRelease { version, url })
 	}
@@ -479,12 +484,12 @@ mod windows {
 	/// Download a binary from `url` to `dest`.
 	async fn download_bin(url: &str, dest: &Path) -> Result<()> {
 		let client = client().await?;
-		let url = Url::parse(url).into_diagnostic()?;
+		let url = Url::parse(url).with_whatever_context(|_| format!("parsing {url}"))?;
 		info!(%url, path = ?dest, "downloading");
 		Download::new(client, url)
 			.and_extract(PkgFmt::Bin, dest)
 			.await
-			.into_diagnostic()?;
+			.with_whatever_context(|_| format!("downloading to {}", dest.display()))?;
 		Ok(())
 	}
 
@@ -492,44 +497,43 @@ mod windows {
 	fn replace_file(from: &Path, to: &Path) -> Result<()> {
 		if to.exists() {
 			fs::remove_file(to)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("removing old {}", to.display()))?;
+				.with_whatever_context(|_| format!("removing old {}", to.display()))?;
 		}
 		fs::rename(from, to)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("moving {} to {}", from.display(), to.display()))?;
+			.with_whatever_context(|_| format!("moving {} to {}", from.display(), to.display()))?;
 		Ok(())
 	}
 
 	/// Stop the named service and wait until it reports Stopped, so its binary
 	/// is no longer locked and can be replaced.
 	fn stop_and_wait(name: &str, timeout: Duration) -> Result<()> {
-		let manager =
-			ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-				.into_diagnostic()
-				.wrap_err("connecting to the service manager")?;
+		let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+			.whatever_context("connecting to the service manager")?;
 		let service = manager
 			.open_service(name, ServiceAccess::QUERY_STATUS | ServiceAccess::STOP)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("opening the {name} service"))?;
+			.with_whatever_context(|_| format!("opening the {name} service"))?;
 
-		if service.query_status().into_diagnostic()?.current_state != ServiceState::Stopped {
+		let query = || -> Result<_> {
+			service
+				.query_status()
+				.with_whatever_context(|_| format!("querying the {name} service"))
+		};
+		if query()?.current_state != ServiceState::Stopped {
 			service
 				.stop()
-				.into_diagnostic()
-				.wrap_err_with(|| format!("stopping the {name} service"))?;
+				.with_whatever_context(|_| format!("stopping the {name} service"))?;
 		}
 
 		let deadline = Instant::now() + timeout;
 		loop {
-			if service.query_status().into_diagnostic()?.current_state == ServiceState::Stopped {
+			if query()?.current_state == ServiceState::Stopped {
 				return Ok(());
 			}
 			if Instant::now() >= deadline {
-				return Err(miette!(
+				whatever!(
 					"the {name} service did not stop within {}s",
 					timeout.as_secs()
-				));
+				);
 			}
 			sleep(Duration::from_millis(500));
 		}
@@ -537,18 +541,14 @@ mod windows {
 
 	/// Start the named service.
 	fn start_service(name: &str) -> Result<()> {
-		let manager =
-			ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-				.into_diagnostic()
-				.wrap_err("connecting to the service manager")?;
+		let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+			.whatever_context("connecting to the service manager")?;
 		let service = manager
 			.open_service(name, ServiceAccess::START)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("opening the {name} service"))?;
+			.with_whatever_context(|_| format!("opening the {name} service"))?;
 		service
 			.start(&[] as &[&OsStr])
-			.into_diagnostic()
-			.wrap_err_with(|| format!("starting the {name} service"))?;
+			.with_whatever_context(|_| format!("starting the {name} service"))?;
 		Ok(())
 	}
 }
