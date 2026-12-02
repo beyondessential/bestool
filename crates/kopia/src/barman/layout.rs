@@ -4,7 +4,7 @@
 // spec: WAL
 
 use jiff::Timestamp;
-use thiserror::Error;
+use snafu::Snafu;
 use winnow::{
 	ModalResult, Parser,
 	combinator::{alt, empty, eof, terminated},
@@ -45,15 +45,16 @@ impl Compression {
 }
 
 /// A compression barman-cloud writes that this library does not read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Snafu)]
+#[non_exhaustive]
 pub enum UnsupportedCompression {
-	#[error("unsupported compression bzip2 (.bz2)")]
+	#[snafu(display("unsupported compression bzip2 (.bz2)"))]
 	Bzip2,
-	#[error("unsupported compression xz (.xz)")]
+	#[snafu(display("unsupported compression xz (.xz)"))]
 	Xz,
-	#[error("unsupported compression snappy (.snappy)")]
+	#[snafu(display("unsupported compression snappy (.snappy)"))]
 	Snappy,
-	#[error("unsupported compression lz4 (.lz4)")]
+	#[snafu(display("unsupported compression lz4 (.lz4)"))]
 	Lz4,
 }
 

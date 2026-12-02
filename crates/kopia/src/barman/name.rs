@@ -4,7 +4,7 @@
 
 use std::{fmt, num::NonZeroU32, str::FromStr};
 
-use thiserror::Error;
+use snafu::Snafu;
 use winnow::{
 	ModalResult, Parser,
 	combinator::{alt, opt, preceded, terminated},
@@ -63,9 +63,11 @@ impl fmt::Display for WalPosition {
 	}
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("invalid WAL position {0:?}")]
-pub struct InvalidWalPosition(pub String);
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[snafu(display("invalid WAL position {input:?}"))]
+pub struct InvalidWalPosition {
+	pub input: String,
+}
 
 impl FromStr for WalPosition {
 	type Err = InvalidWalPosition;
@@ -73,7 +75,7 @@ impl FromStr for WalPosition {
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
 		wal_position
 			.parse(s)
-			.map_err(|_| InvalidWalPosition(s.to_owned()))
+			.map_err(|_| InvalidWalPositionSnafu { input: s }.build())
 	}
 }
 
@@ -106,7 +108,7 @@ impl FromStr for SegmentName {
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
 		segment_name
 			.parse(s)
-			.map_err(|_| InvalidWalName(s.to_owned()))
+			.map_err(|_| InvalidWalNameSnafu { name: s }.build())
 	}
 }
 
@@ -157,15 +159,19 @@ impl fmt::Display for WalFile {
 
 /// A name that is not one of the four WAL file kinds in postgres's
 /// uppercase-hex form.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("not a WAL file name: {0:?}")]
-pub struct InvalidWalName(pub String);
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[snafu(display("not a WAL file name: {name:?}"))]
+pub struct InvalidWalName {
+	pub name: String,
+}
 
 impl FromStr for WalFile {
 	type Err = InvalidWalName;
 
 	fn from_str(s: &str) -> Result<Self, Self::Err> {
-		wal_file.parse(s).map_err(|_| InvalidWalName(s.to_owned()))
+		wal_file
+			.parse(s)
+			.map_err(|_| InvalidWalNameSnafu { name: s }.build())
 	}
 }
 
@@ -173,9 +179,13 @@ impl FromStr for WalFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SegmentSize(u64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
-#[error("invalid WAL segment size {0} bytes: must be a power of two from 1 MiB to 1 GiB")]
-pub struct InvalidSegmentSize(pub u64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Snafu)]
+#[snafu(display(
+	"invalid WAL segment size {bytes} bytes: must be a power of two from 1 MiB to 1 GiB"
+))]
+pub struct InvalidSegmentSize {
+	pub bytes: u64,
+}
 
 const LOG_ID_SPAN: u64 = 0x1_0000_0000;
 
@@ -189,7 +199,7 @@ impl SegmentSize {
 		if bytes.is_power_of_two() && (Self::MIN.0..=Self::MAX.0).contains(&bytes) {
 			Ok(Self(bytes))
 		} else {
-			Err(InvalidSegmentSize(bytes))
+			InvalidSegmentSizeSnafu { bytes }.fail()
 		}
 	}
 
@@ -413,7 +423,9 @@ mod tests {
 		] {
 			assert_eq!(
 				name.parse::<WalFile>(),
-				Err(InvalidWalName(name.to_owned())),
+				Err(InvalidWalName {
+					name: name.to_owned()
+				}),
 				"{name}"
 			);
 		}
@@ -444,7 +456,7 @@ mod tests {
 			assert_eq!(SegmentSize::new(bytes).unwrap().bytes(), bytes);
 		}
 		for bytes in [0, 1, 1 << 19, (1 << 20) + 1, 24 << 20, 2 << 30, u64::MAX] {
-			assert_eq!(SegmentSize::new(bytes), Err(InvalidSegmentSize(bytes)));
+			assert_eq!(SegmentSize::new(bytes), Err(InvalidSegmentSize { bytes }));
 		}
 	}
 

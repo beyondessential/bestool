@@ -4,7 +4,7 @@
 
 use std::{fmt, str::FromStr};
 
-use thiserror::Error;
+use snafu::{Snafu, ensure};
 
 /// A bucket and key prefix, matching barman-cloud's `s3://<bucket>/<prefix>`,
 /// with the address to reach the store at.
@@ -54,24 +54,21 @@ fn prefix_dir(prefix: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ServerName(String);
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[non_exhaustive]
 pub enum InvalidServerName {
-	#[error("server name is empty")]
+	#[snafu(display("server name is empty"))]
 	Empty,
-	#[error("server name {0:?} contains '/'")]
-	ContainsSlash(String),
+	#[snafu(display("server name {name:?} contains '/'"))]
+	ContainsSlash { name: String },
 }
 
 impl ServerName {
 	pub fn new(name: impl Into<String>) -> Result<Self, InvalidServerName> {
 		let name = name.into();
-		if name.is_empty() {
-			Err(InvalidServerName::Empty)
-		} else if name.contains('/') {
-			Err(InvalidServerName::ContainsSlash(name))
-		} else {
-			Ok(Self(name))
-		}
+		ensure!(!name.is_empty(), EmptySnafu);
+		ensure!(!name.contains('/'), ContainsSlashSnafu { name });
+		Ok(Self(name))
 	}
 
 	pub fn as_str(&self) -> &str {
@@ -170,11 +167,11 @@ mod tests {
 		assert_eq!(ServerName::new(""), Err(InvalidServerName::Empty));
 		assert_eq!(
 			ServerName::new("a/b"),
-			Err(InvalidServerName::ContainsSlash("a/b".into()))
+			Err(InvalidServerName::ContainsSlash { name: "a/b".into() })
 		);
 		assert_eq!(
 			"db/".parse::<ServerName>(),
-			Err(InvalidServerName::ContainsSlash("db/".into()))
+			Err(InvalidServerName::ContainsSlash { name: "db/".into() })
 		);
 		assert_eq!(server("pg.main-1").as_str(), "pg.main-1");
 	}
