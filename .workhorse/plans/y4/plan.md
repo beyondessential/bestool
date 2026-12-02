@@ -25,98 +25,84 @@ The diagnostic-specific features are used in very few places:
 ## Two separate choices
 
 miette bundles two things this workspace uses: a dynamic report type threaded through every crate, and a source-snippet renderer used by one type (`PgDatabaseError`).
-Nothing else in the workspace renders spans, so the replacement splits them: pick a report type on its own merits, and have `PgDatabaseError` render its own snippet through a snippet renderer inside its `Display`.
+Nothing else in the workspace renders spans, so the replacement splits them: an error-handling crate chosen on its own merits, and `PgDatabaseError` rendering its own snippet inside its `Display`.
 That also puts the caret wherever the error is displayed, not only where a graphical miette handler happens to be installed.
 
 miette itself has had no release since 7.6.0 (April 2025) and no code change since September 2025; the upstream issue for this exact `bail!` warning is open with no fix.
 
-## Report type: candidates surveyed
+## Error handling: snafu, with typed errors in the libraries (decided)
 
-Figures are from crates.io and the source of each crate's latest release, as of December 2026.
+snafu replaces both miette and thiserror, so the workspace ends with one error crate and one derive style.
 
-| Crate | Version / last release | Shape | Notes for this workspace |
-|---|---|---|---|
-| anyhow | 1.0.105, Nov 2026 | Dynamic `Error`, `context`, `bail!`, `ensure!`, `downcast_ref`, `chain()` | One-to-one with how miette is used here. `bail!` has no trailing semicolon. `{err:#}` gives the one-line cause chain. Stable 1.x indefinitely. Plain `Error:` / `Caused by:` output, no locations. |
-| rootcause | 0.13.0, Jun 2026 | Dynamic or typed `Report<C>` tree, `context`, `attach`, `bail!`, formatter hooks | Closest to miette's output: box-drawn tree with caller locations per layer, no ANSI by default, typed attachments with pluggable formatters (the SQL snippet or a pg hint could be an attachment). Pre-1.0 with breaking minors every few months (0.11 Dec 2025, 0.12 Feb 2026, 0.13 Jun 2026), small user base. `Report` derefs to `dyn Error` but is not itself one. |
-| n0-error | 1.0.3, Nov 2026 | `StackError` derive for typed errors plus `AnyError` | Call-site locations through the whole chain, but only collected when an env var is set. Std errors need `.std_context()` / `anyerr` rather than bare `?` (the same friction as `into_diagnostic`). One company's crate, used mostly by its own stack. |
-| error-stack | 0.8.0, Aug 2026 | `Report<C>` with a mandatory typed context per layer, `change_context`, `attach` | Rich tree output with locations, but every layer needs a context type; string context (`wrap_err("...")`) has no direct equivalent, so each of the ~590 context sites becomes a type or an attachment. |
-| exn | 0.3.1, Aug 2026 (0.4 in RC) | Typed `Exn<E>` tree | Small and young; 0.4 reshapes the erased type. Same typed-context cost as error-stack. |
-| snafu | 0.9.2, Jul 2026 | Context-selector derive, `Whatever` for stringly errors | A thiserror alternative more than a report type; `Whatever` needs explicit context on every std error, and the typed side would mean redesigning the existing thiserror enums. |
-| eyre / color-eyre | 0.6.14, Aug 2026 / 0.6.5, May 2025 | miette's ancestor | Source-compatible (`wrap_err` survives), `bail!` semicolon fixed in 0.6.14. color-eyre has not released since 2025, and span traces / panic hooks are unused here. |
+- **Library crates get typed errors**: alertd, algae-cli, canopy, kopia, postgres, psql, rpi-st7789v2-driver, systemd, tamanu, and improv-wifi (whose thiserror types convert).
+  Every public function returns the crate's own error types, never `Whatever` or a boxed dyn error.
+- **Application code uses a whatever-style type**: bestool, the binaries of algae-cli and psql, and the command entry points those two crates export for bestool to run (algae-cli's `cli` module, psql's REPL and audit CLI entry points), whose callers only ever report the error.
+  Everything those entry points call is typed. (Proposed line; the rest of this bullet list is decided.)
+  `.whatever_context("...")` takes the place of both `into_diagnostic()` and `wrap_err`, so every bare `?` on a foreign error that relies on `into_diagnostic()` today gets a message naming what was being attempted.
+- The existing thiserror types become snafu types; thiserror leaves the workspace.
 
-## anyhow, snafu and exn compared
+snafu's `bail!` equivalent (`whatever!`) stopped tripping the semicolon lint in 0.9.2.
 
-The workspace today is overwhelmingly stringly-contexted: about 590 `wrap_err` sites, about 650 bare `into_diagnostic()` conversions, and around 20 thiserror types in total (most in kopia's barman module).
-Each candidate is judged by what it does to those sites and to the seven published library APIs.
+### Considered and rejected
 
-### anyhow
-
-- Rewrite is mechanical: `wrap_err` becomes `context`, `into_diagnostic()` is deleted because `?` converts any std error.
-- Library APIs expose an opaque `anyhow::Error`; callers can only `downcast_ref`, as they can with miette today.
-- No call-site locations. Backtraces are the only position information, and release builds strip symbols, so in practice error output is messages only, as it is now.
-- `anyhow::Error` does not implement `std::error::Error`, so it cannot sit as a thiserror `#[source]` without wrapping.
-- 1.x and effectively frozen API; the lowest-risk type to put in published crates.
-
-### snafu
-
-- One crate for both halves: context-selector derives for typed errors (a thiserror replacement) and `Whatever` for stringly application errors.
-- `Whatever` has no blanket `From` for std errors, so every bare `?` that relies on `into_diagnostic()` today needs a message (`.whatever_context("...")`). That is about 650 messages to write: more work, but each one names what was being attempted, where miette and anyhow pass the bare cause through.
-- `Whatever` implements `std::error::Error`, so it nests inside typed error enums as a source.
-- Typed errors carry call-site locations through an implicit `Location` field, which survives symbol stripping. `Whatever` carries none.
-- `#[snafu::report]` on `main` renders the cause chain.
-- Pre-1.0 but slow-moving: 0.8 (January 2024) to 0.9 (March 2026), with an upgrade guide per release. Maintained mostly by one person.
-- The natural route to typed library errors later, with each library error enum written with context selectors.
-
-### exn
-
-- Every layer of context is an error type: `or_raise(|| SomeError { ... })`. There is no string context, so the ~590 `wrap_err("...")` sites each need a type, or a generic message type of our own, which turns exn into a worse anyhow.
-- `?` from a std error works only when the function's error type is that exact error; otherwise `or_raise` is needed.
-- Every frame records its call-site location automatically, and output is a tree, which also holds several child errors (useful for batch work such as alertd's checks).
-- `Exn<E>` does not implement `std::error::Error`; it converts into `Box<dyn Error>`.
-- Very young (first release 2025), breaking changes each minor (0.3 January 2026, 0.4 in RC with a type-erased bare `Exn`), small user base.
+- **anyhow**: a one-to-one mechanical swap, stable 1.x, but leaves library APIs opaque and gives no route to typed errors.
+- **exn**: context must be a type at every layer, `?` only works between identical error types, and 0.x with breaking changes each minor.
+- **rootcause**: the closest to miette's output (box-drawn tree with locations), but 0.x with breaking minors every few months, which would become a breaking bump of every published crate each time.
+- **error-stack**: mandatory typed context per layer, same cost as exn without exn's lightness.
+- **n0-error**: locations only behind an env var, one company's crate.
+- **eyre / color-eyre**: miette's ancestor; nothing gained over anyhow, and color-eyre is idle.
 
 ## Snippet renderer: annotate-snippets (decided)
 
-Candidates surveyed:
+The rust-lang renderer rustc and cargo use, with plain and styled renderers so one code path serves log lines and the terminal.
+ariadne (built for compiler front-ends), codespan-reporting (a file-database model heavier than one query string) and a hand-rolled caret (multi-line queries and wide characters ours to get right) were considered.
 
-| Crate | Version / last release | Notes |
-|---|---|---|
-| annotate-snippets | 0.12.18, Nov 2026 | rust-lang project, the renderer rustc and cargo use. Plain and styled renderers, so the same code serves log lines and the terminal. |
-| ariadne | 0.6.0, Oct 2025 | Most visually elaborate (colour, multi-label arrows); built for compiler front-ends. |
-| codespan-reporting | 0.13.1, Oct 2025 | Mature, file-database model that is heavier than one query string needs. |
-| hand-rolled | n/a | One line, one caret, one hint: a few dozen lines, but multi-line queries and wide characters are ours to get right. |
+## Shape of the typed errors (proposed)
 
-## Rendering at the edges (proposed, assuming anyhow)
+- **One error enum per module**, variants named for the operation that failed (`ReadConfig { path }`, `ConnectDatabase { url }`), built with context selectors at the failing call.
+  This is snafu's own idiom, and it is what turns each of today's `wrap_err("...")` strings into a variant with its data as fields rather than formatted into text.
+  A crate's public API re-exports the enums its public functions return.
+- **Public enums, `#[non_exhaustive]`**, so callers in bestool can match on them (replacing today's `downcast_ref` for broken pipes and pg errors), and adding a variant later is not a breaking change.
+- **Every library variant carries `#[snafu(implicit)] location: Location`.**
+  Release builds strip symbols, so backtraces carry nothing in production; a location is a compiled-in file and line that survives stripping.
+- **The application error type is bestool's own whatever-style struct** (`#[snafu(whatever)]`) with an implicit `location` too.
+  snafu's derive fills implicit fields for custom whatever types through `#[track_caller]`, so application errors carry locations where snafu's stock `Whatever` does not.
+  It lives in the shared crate below, so bestool, algae-cli's and psql's binaries use the same type.
 
-- `main() -> anyhow::Result<()>` in bestool, algae-cli and the psql binaries. The top-level output changes from miette's boxed graphical form to anyhow's `Error: …` / `Caused by:` list; no colour.
-- Every place that formats a report into a log line, status field or one-line message uses `{err:#}`. Where a report is currently logged with `{err:?}`, that becomes `{err:#}` too, because anyhow's `Debug` is the multi-line `Caused by:` form.
-- The `trim_error`, `describe_error`, `why` helpers reduce to `format!("{err:#}")` plus whatever trimming they already do; `LogError` is deleted.
+## Rendering at the edges (proposed)
+
+- `main` in bestool, algae-cli and the psql binaries uses `#[snafu::report]`, which prints the error and its cause chain (with snafu's de-duplication of messages that already embed their source's text).
+- One-line rendering for log lines, status fields and canopy reports walks the `source()` chain through `snafu::CleanedErrorText` and joins with `": "`, appending locations where present.
+  That one helper replaces `LogError`, `trim_error`, `describe_error` and `why`.
+  Errors are logged one-line from bestool, psql, alertd and canopy, which share no common dependency today.
+
+A small new workspace crate holds both the application whatever type and the one-line chain helper, depended on by every crate that logs errors or has application code (proposed; published like the others, since published crates depend on it).
 
 ## SQL error rendering in psql
 
 `PgDatabaseError` loses its `Diagnostic` impl and renders the query snippet itself.
 Its `Display` already lists severity, code, detail, hint and the other server fields; the snippet with a caret under the error position (and the hint as a help line) joins them, rendered with annotate-snippets: the plain renderer for logs and non-terminal output, the styled one for an interactive terminal.
-`format_miette_error` becomes a plain formatter that downcasts to `PgDatabaseError` as it does today and otherwise prints the cause chain.
+`format_miette_error` goes: psql matches on bestool-postgres's error type to find a `PgDatabaseError` and otherwise prints the cause chain.
 
 ## Library crates and semver
 
-Every library crate whose public API returns `miette::Result` changes type, which is a breaking change for anyone depending on it from outside the workspace.
+Every library crate's public error types change, which is a breaking change for anyone depending on it from outside the workspace.
 release-plz versions from the commits; each affected crate needs its breaking bump, which has to be expressed without `!` in the subject (that breaks the auto-versioning), so a `BREAKING CHANGE:` footer or a manual version bump in the crate's manifest.
 
-rpi-st7789v2-driver's `miette` feature is removed along with its `help` strings; bestool stops enabling it.
+rpi-st7789v2-driver's `miette` feature is removed; its `help` strings fold into the variants' display text where they add something. bestool stops enabling the feature.
 
 ## Sequencing (decided)
 
 Many small commits, each one kind of change over whatever slice of the code it suits (one module, one pattern across several crates, one helper and its callers), not crate by crate and not one sweeping rewrite.
-Intermediate commits do not have to build: the tree only has to be green at the end of the card, so no temporary bridges between miette's and the new report type are written at crate boundaries.
+Intermediate commits do not have to build: the tree only has to be green at the end of the card, so no temporary bridges between miette and the new types are written at crate boundaries.
 Small commits are also what keeps this bisectable: `git bisect skip` steps over a commit that does not build, and the culprit lands on one small change, where a single workspace-wide rewrite would leave bisect pointing at everything at once.
 
 Each commit stays reviewable on its own: one kind of rewrite or one hand-written change, with the subject naming which.
-The pieces that are hand-written rather than mechanical each get their own commit: `PgDatabaseError` rendering with annotate-snippets, `LogError` and the chain-joining helpers, `{err:?}` on reports in log lines, the rpi driver's `miette` feature, algae-cli's doc examples, and deleting the orphaned psql files.
+Typed errors are hand-written throughout, so most commits are one module's error enum and its call sites. The pieces outside that each get their own commit: `PgDatabaseError` rendering with annotate-snippets, the one-line chain helper and its callers, the application whatever types, the rpi driver's `miette` feature, algae-cli's doc examples, and deleting the orphaned psql files.
 
 At the end: no `semicolon_in_expressions_from_non_local_macros` warnings anywhere, clippy and fmt clean, and a Windows GNU `cargo check` (alertd and bestool have Windows-only modules that use miette).
 
 ## Open questions
 
-- Report type: anyhow, snafu or exn (see the comparison).
-- Library crates: the chosen report type in their public APIs for this card, or typed thiserror errors.
+- Confirm the proposed shape of the typed errors: per-module enums, public and `#[non_exhaustive]`, implicit locations on every variant.
+- Confirm the application side: one shared whatever-style type with an implicit location, in a new small crate alongside the chain helper, and the line drawn at algae-cli's and psql's command entry points.
