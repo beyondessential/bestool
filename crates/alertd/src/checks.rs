@@ -74,6 +74,7 @@ pub mod tamanu_http;
 pub mod tamanu_service;
 pub mod uptime;
 pub mod version_drift;
+pub mod wal_archive;
 
 /// What a machine check is handed.
 ///
@@ -621,6 +622,9 @@ pub fn all() -> Vec<CheckEntry> {
 		// that reading with the Postgres service's own declared ceiling.
 		entry!("tuning", pg_tuning::run, postgres_connected),
 		entry!("checksums", pg_checksums::run, postgres_connected),
+		// Reads the archive state the daemon keeps, and the cluster's own archiver
+		// statistics where it can be reached; says why when it cannot.
+		entry!("wal_archive", wal_archive::run, postgres),
 		// Telemetry for the service running the cluster, graded only where that
 		// service declares a ceiling.
 		entry!(

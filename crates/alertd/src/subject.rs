@@ -117,6 +117,15 @@ impl ApplicationRef {
 		}
 	}
 
+	/// The port of a cluster on this machine, from the key
+	/// [`local_postgres`](Self::local_postgres) gives it.
+	pub fn local_postgres_port(&self) -> Option<u16> {
+		if self.kind != ApplicationKind::Postgres {
+			return None;
+		}
+		self.key.strip_prefix("host-postgres-")?.parse().ok()
+	}
+
 	/// A Postgres cluster reached at an address that is not this machine.
 	///
 	/// Keyed apart from the local form so the `host-` prefix never claims the
