@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bes_errors::one_line;
 use bestool_canopy::names::Entitlement;
 use bestool_tamanu::{ApiServerKind, config::TamanuConfig};
 use serde_json::Value;
@@ -108,13 +109,22 @@ pub async fn discover_host_applications() -> Result<Vec<HostApplication>, String
 
 	match bestool_tamanu::try_find_tamanu(None).await {
 		Ok(Some((_, root))) => {
-			let config = bestool_tamanu::config::load_config(&root, None)
-				.map_err(|err| format!("could not read the Tamanu configuration: {err}"))?;
+			let config = bestool_tamanu::config::load_config(&root, None).map_err(|err| {
+				format!(
+					"could not read the Tamanu configuration: {}",
+					one_line(&err)
+				)
+			})?;
 			let kind = bestool_tamanu::detect_kind(&config, None, Some(&root)).await;
 			out.push(HostApplication::tamanu(kind, &config));
 		}
 		Ok(None) => {}
-		Err(err) => return Err(format!("could not look for a Tamanu install: {err}")),
+		Err(err) => {
+			return Err(format!(
+				"could not look for a Tamanu install: {}",
+				one_line(&err)
+			));
+		}
 	}
 
 	if crate::msupply::installed() {

@@ -318,7 +318,7 @@ async fn take_connection(pool: Option<&PgPool>) -> Option<PgConnection> {
 	match pool?.get().await {
 		Ok(conn) => Some(conn),
 		Err(err) => {
-			tracing::debug!(%err, "could not take a DB connection for this check");
+			tracing::debug!(err = %one_line(&err), "could not take a DB connection for this check");
 			None
 		}
 	}

@@ -4,6 +4,7 @@ use std::{
 	sync::Arc,
 };
 
+use bes_errors::one_line;
 use bestool_canopy::{
 	CanopyClient,
 	schema::{
@@ -912,7 +913,10 @@ pub async fn perform_sweep(
 		Some(pool) => match pool.get().await {
 			Ok(conn) => Some(conn),
 			Err(err) => {
-				warn!(%err, "doctor could not take a Tamanu DB connection; DB-dependent checks will skip");
+				warn!(
+					err = %one_line(&err),
+					"doctor could not take a Tamanu DB connection; DB-dependent checks will skip"
+				);
 				None
 			}
 		},
@@ -1160,7 +1164,7 @@ pub async fn perform_sweep(
 	let machine_id = match get_or_create_machine_id().await {
 		Ok(id) => Some(id),
 		Err(err) => {
-			warn!("could not resolve machine id: {err}");
+			warn!("could not resolve machine id: {}", one_line(&err));
 			None
 		}
 	};

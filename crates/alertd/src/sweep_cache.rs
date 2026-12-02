@@ -218,7 +218,7 @@ impl SweepCache {
 				bestool_canopy::certificates::read_refusals(&self.store_dir())
 					.await
 					.map(|stored| Arc::new(RefusalRecord::from_stored(stored)))
-					.map_err(|err| format!("{err}"))
+					.map_err(|err| one_line(&err).to_string())
 			})
 			.await
 			.clone()
@@ -240,7 +240,7 @@ impl SweepCache {
 				bestool_canopy::certificates::load_chains(&self.store_dir())
 					.await
 					.map(Arc::new)
-					.map_err(|err| format!("{err}"))
+					.map_err(|err| one_line(&err).to_string())
 			})
 			.await
 			.clone()

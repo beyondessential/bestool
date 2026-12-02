@@ -15,6 +15,7 @@
 //! spec: SUB
 
 use async_trait::async_trait;
+use bes_errors::one_line;
 use bestool_postgres::pool::PgPool;
 use bestool_tamanu::systemd;
 use tokio::sync::OnceCell;
@@ -86,7 +87,10 @@ impl PgRuntime {
 					(true, Ok(pid)) if pid > 0 => match systemd::unit_for_pid(pid as u32).await {
 						Ok(unit) => unit,
 						Err(err) => {
-							tracing::debug!(%err, "could not ask systemd which unit runs postgres");
+							tracing::debug!(
+								err = %one_line(&err),
+								"could not ask systemd which unit runs postgres"
+							);
 							None
 						}
 					},
@@ -134,7 +138,7 @@ impl ServiceRuntime for PgRuntime {
 
 		let resources = match resolved.unit.as_deref() {
 			Some(unit) => systemd::unit_resources(unit).await.unwrap_or_else(|err| {
-				tracing::debug!(unit, %err, "could not read unit resources");
+				tracing::debug!(unit, err = %one_line(&err), "could not read unit resources");
 				Default::default()
 			}),
 			None => Default::default(),
