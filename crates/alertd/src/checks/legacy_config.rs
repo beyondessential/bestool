@@ -1117,16 +1117,18 @@ mod tests {
 		let defaults = json!({ "sync": { "lookupTable": { "enabled": true } } });
 		let config = json!({
 			"sync": { "maxConcurrentSessions": 8, "lookupTable": { "enabled": true } },
+			"integrations": { "fijiVrs": { "host": "https://vrs.test" } },
 		});
-		let grade = |version| {
+		let grade_as = |kind, version| {
 			evaluate(
 				&config,
 				&defaults,
-				ApplicationKind::TamanuCentral,
+				kind,
 				Some(&v(version)),
 				Some(&Recorded::default()),
 			)
 		};
+		let grade = |version| grade_as(ApplicationKind::TamanuCentral, version);
 		assert!(matches!(
 			status_of(&grade("2.70.0"), "sync.maxConcurrentSessions"),
 			CheckStatus::Pass
@@ -1141,6 +1143,17 @@ mod tests {
 			&current,
 			"centralSyncConfigMigratedToSettings"
 		)));
+		assert!(warns(status_of(&current, "integrations.fijiVrs.host")));
+		assert!(warns(status_of(
+			&current,
+			"fijiVrsConfigMigratedToSettings"
+		)));
+
+		let facility = grade_as(ApplicationKind::TamanuFacility, "2.71.0");
+		assert!(!facility.instances.unwrap().iter().any(|instance| {
+			instance.key == "sync.maxConcurrentSessions"
+				|| instance.key == "integrations.fijiVrs.host"
+		}));
 	}
 
 	#[test]
