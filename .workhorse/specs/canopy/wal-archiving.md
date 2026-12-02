@@ -39,11 +39,12 @@ Turning archiving off leaves `archive_mode` on, so archiving the cluster again i
 
 ### Clusters alertd does not prepare
 
-alertd changes no setting it does not own, so a cluster is not ready to archive, with the reason reported, when:
+A cluster is not ready to archive, with the reason reported, when:
 
 - its `wal_level` is `minimal`;
 - it is a standby, in recovery;
-- `archive_mode` or `archive_command` is set anywhere other than where alertd writes them, or `archive_library` is set anywhere;
+- `archive_mode` or `archive_command` is set anywhere other than where alertd writes them, or `archive_library` is set anywhere, since alertd changes no setting it does not own;
+- postgres refuses the changes alertd makes to prepare it, the reason carrying postgres's refusal;
 - more than one `postgresql` definition captures it, the reason naming their types; its entry in `wal_archives` reports the first of those types in sorted order as its base backup type.
 
 > [!NOTE]
