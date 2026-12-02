@@ -56,6 +56,14 @@ pub async fn run(paths: &[PathBuf]) -> Check {
 }
 
 pub async fn gather(paths: &[PathBuf]) -> Result<Vec<Filesystem>, Check> {
+	#[cfg(any(target_os = "linux", windows))]
+	if crate::server_info::detect_virtualisation().await.as_deref() == Some("amazon") {
+		return Err(Check::skip(
+			NAME,
+			"encryption is the cloud provider's, not visible from the machine",
+			"on EC2 the volumes are encrypted beneath the machine, where it cannot be read",
+		));
+	}
 	#[cfg(target_os = "linux")]
 	{
 		linux::gather(paths).await
@@ -134,15 +142,6 @@ fn instance(fs: &Filesystem) -> Instance {
 	.with_detail("mountpoint", mount)
 }
 
-#[cfg(any(target_os = "linux", windows))]
-fn ec2_skip() -> Check {
-	Check::skip(
-		NAME,
-		"encryption is the cloud provider's, not visible from the machine",
-		"on EC2 the volumes are encrypted beneath the machine, where it cannot be read",
-	)
-}
-
 #[cfg(any(target_os = "linux", test))]
 mod linux {
 	use std::{
@@ -160,9 +159,6 @@ mod linux {
 	#[cfg(target_os = "linux")]
 	pub async fn gather(paths: &[PathBuf]) -> Result<Vec<Filesystem>, Check> {
 		let sys = Path::new("/sys");
-		if is_ec2(sys) {
-			return Err(super::ec2_skip());
-		}
 		let mounts = mountinfo::read().await.map_err(|err| {
 			Check::broken(
 				NAME,
@@ -178,11 +174,6 @@ mod linux {
 				mount: key,
 			})
 			.collect())
-	}
-
-	pub(super) fn is_ec2(sys: &Path) -> bool {
-		fs::read_to_string(sys.join("class/dmi/id/sys_vendor"))
-			.is_ok_and(|vendor| vendor.trim() == "Amazon EC2")
 	}
 
 	/// The filesystems holding `paths`, each once as the mount point it is
@@ -310,14 +301,12 @@ mod windows {
 	#[cfg(windows)]
 	use crate::check::Check;
 
-	/// Prints `ec2` on an EC2 instance, `absent` when BitLocker is not
-	/// installed, else `<drive>=<status>` per volume, the status being
-	/// `Win32_EncryptableVolume.ProtectionStatus`.
+	/// Prints `absent` when BitLocker is not installed, else `<drive>=<status>`
+	/// per volume, the status being `Win32_EncryptableVolume.ProtectionStatus`.
 	#[cfg(windows)]
 	const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-		if ((Get-CimInstance Win32_ComputerSystem).Manufacturer -eq 'Amazon EC2') { 'ec2'; exit 0 }; \
 		if (-not (Get-CimInstance -Namespace root/cimv2/security -ClassName __NAMESPACE \
-			-Filter \"Name='MicrosoftVolumeEncryption'\")) { 'absent'; exit 0 }; \
+			-Filter \"Name='MicrosoftVolumeEncryption'\" -ErrorAction SilentlyContinue)) { 'absent'; exit 0 }; \
 		Get-CimInstance -Namespace root/cimv2/security/microsoftvolumeencryption \
 			-ClassName Win32_EncryptableVolume | \
 			ForEach-Object { \"$($_.DriveLetter)=$($_.ProtectionStatus)\" }";
@@ -348,9 +337,6 @@ mod windows {
 			}
 		};
 		let stdout = String::from_utf8_lossy(&output.stdout);
-		if stdout.trim() == "ec2" {
-			return Err(super::ec2_skip());
-		}
 		let mut found: Vec<Filesystem> = Vec::new();
 		for path in paths {
 			let path = path.to_string_lossy();
@@ -405,7 +391,7 @@ mod tests {
 
 	#[cfg(unix)]
 	use super::linux::block_name;
-	use super::linux::{crypt_beneath, holding, is_ec2, unlock_of};
+	use super::linux::{crypt_beneath, holding, unlock_of};
 	use super::windows::{drive_of, reading_for};
 	use super::*;
 	use crate::host::mountinfo;
@@ -563,16 +549,6 @@ mod tests {
 			Err(err) if err.contains("not a block device") => {}
 			Err(err) => panic!("{err}"),
 		}
-	}
-
-	#[test]
-	fn ec2_is_told_by_its_dmi_vendor() {
-		let tmp = tempfile::tempdir().unwrap();
-		let dmi = tmp.path().join("class/dmi/id");
-		assert!(!is_ec2(tmp.path()));
-		fs::create_dir_all(&dmi).unwrap();
-		fs::write(dmi.join("sys_vendor"), "Amazon EC2\n").unwrap();
-		assert!(is_ec2(tmp.path()));
 	}
 
 	#[test]

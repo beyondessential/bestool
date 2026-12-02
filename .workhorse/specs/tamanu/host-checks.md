@@ -39,7 +39,7 @@ One that could read none of them reports broken.
 
 ## Filesystems mounted more than once
 
-A filesystem mounted at several points, through bind mounts or mounts of its subvolumes, is one filesystem to the `disk_free` and `btrfs` checks and to the machine's [filesystems fact](subjects.md#reported-facts).
+A filesystem mounted at several points, through bind mounts or mounts of its subvolumes, is one filesystem to the `disk_free`, `disk_encryption` and `btrfs` checks and to the machine's [filesystems fact](subjects.md#reported-facts).
 Each reports it once, keyed by its shortest mount point, with ties broken by byte order.
 
 > [!NOTE]
