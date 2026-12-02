@@ -1,5 +1,7 @@
 use std::time::Instant;
 
+use bestool_postgres::pool::PeerTarget;
+
 use super::{PgCx, fmt_db_error};
 use crate::Stat;
 use crate::check::Check;
@@ -8,6 +10,17 @@ use crate::check::Check;
 const WARN_LATENCY_MS: u64 = 1000;
 
 pub async fn run(ctx: PgCx) -> Check {
+	if let Some(peer) = &ctx.peer {
+		return run_peer(peer).await;
+	}
+	if ctx.database_url.is_empty() {
+		return Check::broken(
+			"connect",
+			"no connection configured",
+			"nothing is configured to connect to this cluster by",
+		);
+	}
+
 	let host = ctx
 		.database
 		.host
@@ -49,6 +62,47 @@ pub async fn run(ctx: PgCx) -> Check {
 		.with_stat(Stat::gauge("latency_ms", latency_ms as f64).help("Postgres connect latency"))
 }
 
+/// Connect to a local cluster as the OS user it authenticates by peer.
+async fn run_peer(peer: &PeerTarget) -> Check {
+	use bestool_postgres::pool::PgConnectionManager;
+
+	let mut config = tokio_postgres::Config::new();
+	config.user(&peer.user).dbname("postgres");
+	let manager = PgConnectionManager::peer(config, peer.clone());
+
+	let host = peer.socket_dir.display().to_string();
+	let name = "postgres".to_owned();
+	let start = Instant::now();
+	let connected = manager.connect_once().await;
+	let latency_ms = start.elapsed().as_millis() as u64;
+
+	let check = match connected {
+		Ok(_) => {
+			let summary = format!("postgres at {host}/{name} ({latency_ms}ms)");
+			if latency_ms > WARN_LATENCY_MS {
+				Check::warning(
+					"connect",
+					summary,
+					format!("connect latency {latency_ms}ms over {WARN_LATENCY_MS}ms"),
+				)
+			} else {
+				Check::pass("connect", summary)
+			}
+		}
+		Err(err) => Check::fail(
+			"connect",
+			format!("failed to connect to {host}/{name}"),
+			bes_errors::one_line(&err).to_string(),
+		),
+	};
+
+	check
+		.with_detail("db_host", host)
+		.with_detail("db_name", name)
+		.with_detail("latency_ms", latency_ms)
+		.with_stat(Stat::gauge("latency_ms", latency_ms as f64).help("Postgres connect latency"))
+}
+
 #[cfg(test)]
 mod tests {
 	use bestool_tamanu::config::Database;
@@ -70,6 +124,7 @@ mod tests {
 			app: ApplicationRef::local_postgres(1),
 			database: Database::from_url(url).unwrap(),
 			database_url: url.into(),
+			peer: None,
 			pool: None,
 			runtime: Arc::new(FakeRuntime::empty()),
 			store: Arc::new(MemoryStore::new()),
@@ -78,6 +133,51 @@ mod tests {
 		assert!(
 			matches!(check.status, CheckStatus::Fail(_)),
 			"expected FAIL on unreachable postgres, got {:?}",
+			check.status
+		);
+	}
+
+	/// A cluster with nothing to connect by is reported broken, not failed: the
+	/// check cannot say whether the database is up.
+	#[tokio::test]
+	async fn a_cluster_with_no_connection_is_broken() {
+		let ctx = PgCx {
+			app: ApplicationRef::local_postgres(5433),
+			database: Database::from_url("postgresql://localhost/postgres").unwrap(),
+			database_url: String::new(),
+			peer: None,
+			pool: None,
+			runtime: Arc::new(FakeRuntime::empty()),
+			store: Arc::new(MemoryStore::new()),
+		};
+		let check = run(ctx).await;
+		assert!(
+			matches!(&check.status, CheckStatus::Broken(_)),
+			"{:?}",
+			check.status
+		);
+	}
+
+	/// A cluster whose socket is absent is down, whoever asks.
+	#[tokio::test]
+	async fn an_absent_socket_fails_a_peer_connection() {
+		let ctx = PgCx {
+			app: ApplicationRef::local_postgres(5433),
+			database: Database::from_url("postgresql://localhost/postgres").unwrap(),
+			database_url: String::new(),
+			peer: Some(PeerTarget {
+				user: "0".into(),
+				socket_dir: "/nonexistent".into(),
+				port: 5433,
+			}),
+			pool: None,
+			runtime: Arc::new(FakeRuntime::empty()),
+			store: Arc::new(MemoryStore::new()),
+		};
+		let check = run(ctx).await;
+		assert!(
+			matches!(check.status, CheckStatus::Fail(_)),
+			"{:?}",
 			check.status
 		);
 	}
@@ -100,6 +200,7 @@ mod tests {
 			app: ApplicationRef::local_postgres(5432),
 			database: Database::from_url(url).unwrap(),
 			database_url: url.into(),
+			peer: None,
 			pool: None,
 			runtime: Arc::new(FakeRuntime::empty()),
 			store: Arc::new(MemoryStore::new()),

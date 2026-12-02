@@ -149,6 +149,31 @@ pub struct SweepTargets {
 	pub tamanu: Option<SweepTamanu>,
 }
 
+/// A local Postgres cluster a backup definition names, reported as a Postgres
+/// application whether or not a deployment uses it.
+///
+/// spec: SUBJ
+#[derive(Clone)]
+pub struct SweepCluster {
+	/// The port the cluster answers on, which keys its application: a cluster
+	/// sharing the deployment's port is that application.
+	pub port: u16,
+	/// How its checks connect to it, if they can: the definition's URL, or the
+	/// OS user its socket authenticates by peer.
+	pub connection: Option<ClusterConnection>,
+	/// A pool over that connection, when the cluster could be reached.
+	pub pool: Option<bestool_postgres::pool::PgPool>,
+}
+
+/// How a cluster is connected to.
+#[derive(Clone)]
+pub enum ClusterConnection {
+	/// A connection URL.
+	Url(String),
+	/// An OS user, over the cluster's Unix socket.
+	Peer(bestool_postgres::pool::PeerTarget),
+}
+
 /// The Tamanu deployment a sweep runs against.
 #[derive(Clone)]
 pub struct SweepTamanu {
@@ -393,12 +418,50 @@ fn pg_context(
 		database: Database::from_url(&targets.database_url)
 			.unwrap_or_else(|_| targets.config.db.clone()),
 		database_url: targets.database_url.clone(),
+		peer: None,
 		pool: pool.clone(),
 		runtime: Arc::new(runtime::pg::PgRuntime::new(
 			&app.key,
 			pool.clone(),
 			database_is_local(&targets.database_url),
 		)),
+		store: Arc::new(store::FileStore::for_subject(&Subject::Application(
+			app.clone(),
+		))),
+	}
+}
+
+/// Build the context for a cluster a backup definition names, which no
+/// deployment uses.
+///
+/// The cluster is described by what it is connected by, and by nothing of the
+/// deployment's: there may be no deployment at all.
+///
+/// spec: SUBJ
+fn cluster_context(app: &ApplicationRef, cluster: &SweepCluster) -> checks::PgCx {
+	let (url, peer) = match &cluster.connection {
+		Some(ClusterConnection::Url(url)) => (url.clone(), None),
+		Some(ClusterConnection::Peer(peer)) => (String::new(), Some(peer.clone())),
+		None => (String::new(), None),
+	};
+	let described = if url.is_empty() {
+		format!("postgresql://localhost:{}/postgres", cluster.port)
+	} else {
+		url.clone()
+	};
+	checks::PgCx {
+		app: app.clone(),
+		database: Database::from_url(&described)
+			.or_else(|_| Database::from_url("postgresql://localhost/postgres"))
+			.expect("a fixed URL parses"),
+		peer,
+		runtime: Arc::new(runtime::pg::PgRuntime::new(
+			&app.key,
+			cluster.pool.clone(),
+			url.is_empty() || database_is_local(&url),
+		)),
+		database_url: url,
+		pool: cluster.pool.clone(),
 		store: Arc::new(store::FileStore::for_subject(&Subject::Application(
 			app.clone(),
 		))),
@@ -566,12 +629,17 @@ impl Dispatch<'_> {
 /// Postgres clusters produces one run per cluster.
 ///
 /// spec: SUBJ
-fn dispatches_for<'a>(run: &'a checks::Run, applications: &[ApplicationRef]) -> Vec<Dispatch<'a>> {
+fn dispatches_for<'a>(
+	run: &'a checks::Run,
+	applications: &[ApplicationRef],
+	unconnected: &HashSet<ApplicationRef>,
+) -> Vec<Dispatch<'a>> {
 	match run {
 		checks::Run::Machine(runner) => vec![Dispatch::Machine(runner)],
-		checks::Run::Postgres(runner) => applications
+		checks::Run::Postgres(needs, runner) => applications
 			.iter()
 			.filter(|app| app.kind == ApplicationKind::Postgres)
+			.filter(|app| *needs == checks::PgNeeds::Nothing || !unconnected.contains(*app))
 			.cloned()
 			.map(|app| Dispatch::Postgres(runner, app))
 			.collect(),
@@ -619,6 +687,7 @@ fn host_applications(
 fn sweep_applications(
 	targets: Option<&SweepTargets>,
 	tamanu_kind: Option<ApiServerKind>,
+	clusters: &[SweepCluster],
 	msupply_installed: bool,
 	tupaia_installed: bool,
 ) -> Vec<ApplicationRef> {
@@ -628,6 +697,14 @@ fn sweep_applications(
 			applications.push(ApplicationRef::tamanu(ApplicationKind::from(kind)));
 		}
 		applications.push(postgres_ref(&targets.database_url));
+	}
+	// A cluster a backup definition names is an application of its own unless it
+	// answers on the deployment's port, when it is that one.
+	for cluster in clusters {
+		let app = ApplicationRef::local_postgres(cluster.port);
+		if !applications.contains(&app) {
+			applications.push(app);
+		}
 	}
 	if msupply_installed {
 		applications.push(ApplicationRef::msupply());
@@ -901,6 +978,7 @@ pub async fn perform_sweep(
 	canopy: Option<Arc<CanopyClient>>,
 	enable_heal: bool,
 	pg_pool: Option<bestool_postgres::pool::PgPool>,
+	clusters: &[SweepCluster],
 ) -> Result<SweepResult> {
 	// One connection for the sweep's own setup queries — server kind, Tamanu
 	// version, server facts. The checks each take their own from the pool, so
@@ -986,6 +1064,7 @@ pub async fn perform_sweep(
 	let applications = sweep_applications(
 		targets.as_ref(),
 		tamanu.as_ref().map(|t| t.kind),
+		clusters,
 		msupply_installed,
 		tupaia::installed(),
 	);
@@ -1031,8 +1110,22 @@ pub async fn perform_sweep(
 	let mut hosted_cxs: HashMap<ApplicationRef, checks::HostedCx> = HashMap::new();
 	for app in &applications {
 		match (app.kind, targets.as_ref()) {
-			(ApplicationKind::Postgres, Some(targets)) => {
-				let cx = pg_context(app, targets, &check_pool);
+			(ApplicationKind::Postgres, targets) => {
+				// The deployment's cluster is the one its URL keys; any other is a
+				// cluster a backup definition names.
+				let cx = match (
+					targets,
+					clusters
+						.iter()
+						.find(|c| ApplicationRef::local_postgres(c.port) == *app),
+				) {
+					(Some(targets), _) if postgres_ref(&targets.database_url) == *app => {
+						pg_context(app, targets, &check_pool)
+					}
+					(_, Some(cluster)) => cluster_context(app, cluster),
+					// `sweep_applications` yields a cluster only from one of these.
+					_ => continue,
+				};
 				discard_state_held_until_compute(cx.runtime.as_ref(), cx.store.as_ref()).await;
 				pg_cxs.insert(app.clone(), cx);
 			}
@@ -1055,14 +1148,17 @@ pub async fn perform_sweep(
 			}
 			(ApplicationKind::Tupaia, _) => {}
 			// `sweep_applications` yields these only alongside targets.
-			(
-				ApplicationKind::Postgres
-				| ApplicationKind::TamanuCentral
-				| ApplicationKind::TamanuFacility,
-				None,
-			) => {}
+			(ApplicationKind::TamanuCentral | ApplicationKind::TamanuFacility, None) => {}
 		}
 	}
+
+	// A cluster with nothing to connect by has no connection for a check that
+	// reads through one.
+	let unconnected: HashSet<ApplicationRef> = pg_cxs
+		.iter()
+		.filter(|(_, cx)| !cx.has_connection())
+		.map(|(app, _)| app.clone())
+		.collect();
 
 	let registry = checks::all();
 	validate_selection(&registry, selected_names, "--check")?;
@@ -1074,7 +1170,7 @@ pub async fn perform_sweep(
 		.iter()
 		.enumerate()
 		.flat_map(|(idx, entry)| {
-			dispatches_for(&entry.run, &applications)
+			dispatches_for(&entry.run, &applications, &unconnected)
 				.into_iter()
 				.map(move |dispatch| (idx, entry, dispatch))
 		})
@@ -1204,27 +1300,39 @@ pub async fn perform_sweep(
 
 	// Each application's detail comes from its own fact block, so no application
 	// carries a fact belonging to another.
-	let application_details: Vec<(ApplicationRef, Value)> = applications
-		.iter()
-		.map(|app| -> Result<_> {
-			// Matched exhaustively: a new application kind must state which facts
-			// are its own rather than silently inheriting another's.
-			let info = match app.kind {
-				ApplicationKind::Postgres => serde_json::to_value(&postgres_info),
-				ApplicationKind::TamanuCentral | ApplicationKind::TamanuFacility => {
-					serde_json::to_value(&tamanu_info)
-				}
-				ApplicationKind::Msupply => serde_json::to_value(&server_info::MsupplyInfo {
-					msupply_version: msupply::version(),
-				}),
-				ApplicationKind::Tupaia => serde_json::to_value(&server_info::TupaiaInfo {
-					tupaia_version: tupaia::version(),
-				}),
-			};
-			let info = info.context(SerialiseApplicationFactsSnafu { key: &app.key })?;
-			Ok((app.clone(), info))
-		})
-		.collect::<Result<_>>()?;
+	let deployment_cluster = targets.as_ref().map(|t| postgres_ref(&t.database_url));
+	let mut application_details: Vec<(ApplicationRef, Value)> = Vec::new();
+	for app in &applications {
+		// Matched exhaustively: a new application kind must state which facts
+		// are its own rather than silently inheriting another's.
+		let info = match app.kind {
+			// The deployment's cluster carries the facts read through its own
+			// connection. Any other is described by what its own pool says.
+			ApplicationKind::Postgres if deployment_cluster.as_ref() == Some(app) => {
+				serde_json::to_value(&postgres_info)
+			}
+			ApplicationKind::Postgres => {
+				let pool = clusters
+					.iter()
+					.find(|c| ApplicationRef::local_postgres(c.port) == *app)
+					.and_then(|c| c.pool.as_ref());
+				serde_json::to_value(&server_info::PostgresInfo {
+					pg_version: cluster_version(pool).await,
+				})
+			}
+			ApplicationKind::TamanuCentral | ApplicationKind::TamanuFacility => {
+				serde_json::to_value(&tamanu_info)
+			}
+			ApplicationKind::Msupply => serde_json::to_value(&server_info::MsupplyInfo {
+				msupply_version: msupply::version(),
+			}),
+			ApplicationKind::Tupaia => serde_json::to_value(&server_info::TupaiaInfo {
+				tupaia_version: tupaia::version(),
+			}),
+		};
+		let info = info.context(SerialiseApplicationFactsSnafu { key: &app.key })?;
+		application_details.push((app.clone(), info));
+	}
 
 	let overall = OverallResult::from_statuses(results.iter().map(|o| &o.check.status));
 	let payload = build_payload(&machine_info, &application_details, &results)?;
@@ -1236,6 +1344,17 @@ pub async fn perform_sweep(
 		payload,
 		pg_version,
 	})
+}
+
+/// The version a cluster reports, read through its own pool. `None` while it
+/// can't be reached: the fact is left out rather than guessed.
+async fn cluster_version(pool: Option<&bestool_postgres::pool::PgPool>) -> Option<String> {
+	let conn = pool?.get().await.ok()?;
+	conn.query_one("SELECT version()", &[])
+		.await
+		.ok()?
+		.try_get(0)
+		.ok()
 }
 
 async fn collect_server_facts(
@@ -1685,6 +1804,7 @@ mod tests {
 			None,
 			false,
 			None,
+			&[],
 		)
 		.await
 		.unwrap();
@@ -1732,6 +1852,7 @@ mod tests {
 			None,
 			false,
 			Some(pool),
+			&[],
 		)
 		.await
 		.unwrap();
@@ -1760,6 +1881,7 @@ mod tests {
 			None,
 			false,
 			None,
+			&[],
 		)
 		.await
 		.unwrap();
@@ -1805,15 +1927,18 @@ mod tests {
 
 	/// A stand-in Postgres arm, filed against every cluster the sweep has.
 	fn pg_run() -> checks::Run {
-		checks::Run::Postgres(checks::Runner {
-			run: |_| Box::pin(async { Check::pass("stand_in", "ok") }),
-			heal: None,
-		})
+		checks::Run::Postgres(
+			checks::PgNeeds::Nothing,
+			checks::Runner {
+				run: |_| Box::pin(async { Check::pass("stand_in", "ok") }),
+				heal: None,
+			},
+		)
 	}
 
 	/// The subjects a stand-in arm reports for, in order.
 	fn subjects_for(run: &checks::Run, applications: &[ApplicationRef]) -> Vec<Subject> {
-		dispatches_for(run, applications)
+		dispatches_for(run, applications, &HashSet::new())
 			.iter()
 			.map(Dispatch::subject)
 			.collect()
@@ -2096,7 +2221,7 @@ mod tests {
 				.iter()
 				.find(|e| e.name == name)
 				.unwrap_or_else(|| panic!("{name} should be registered"));
-			assert!(matches!(entry.run, checks::Run::Postgres(_)), "{name}");
+			assert!(matches!(entry.run, checks::Run::Postgres(..)), "{name}");
 		}
 	}
 
@@ -2521,20 +2646,108 @@ mod tests {
 		);
 	}
 
+	fn cluster(port: u16) -> SweepCluster {
+		SweepCluster {
+			port,
+			connection: None,
+			pool: None,
+		}
+	}
+
+	/// spec: SUBJ
+	#[test]
+	fn a_defined_cluster_is_a_postgres_application_whether_or_not_a_deployment_uses_it() {
+		assert_eq!(
+			sweep_applications(None, None, &[cluster(5433)], false, false),
+			vec![ApplicationRef::local_postgres(5433)]
+		);
+
+		let targets = targets_for("postgresql://u@localhost/tamanu", true);
+		assert_eq!(
+			sweep_applications(
+				Some(&targets),
+				Some(ApiServerKind::Central),
+				&[cluster(5433)],
+				false,
+				false
+			),
+			vec![
+				ApplicationRef::tamanu(ApplicationKind::TamanuCentral),
+				ApplicationRef::local_postgres(5432),
+				ApplicationRef::local_postgres(5433),
+			]
+		);
+	}
+
+	/// spec: SUBJ
+	#[test]
+	fn a_defined_cluster_on_the_deployments_port_is_that_application() {
+		let targets = targets_for("postgresql://u@localhost/tamanu", true);
+		let applications = sweep_applications(
+			Some(&targets),
+			Some(ApiServerKind::Central),
+			&[cluster(5432), cluster(5432)],
+			false,
+			false,
+		);
+		assert_eq!(
+			applications
+				.iter()
+				.filter(|app| app.kind == ApplicationKind::Postgres)
+				.count(),
+			1
+		);
+	}
+
+	/// spec: SUBJ
+	#[test]
+	fn the_connection_checks_are_left_off_a_cluster_with_no_connection() {
+		let applications = vec![
+			ApplicationRef::local_postgres(5432),
+			ApplicationRef::local_postgres(5433),
+		];
+		let unconnected = HashSet::from([ApplicationRef::local_postgres(5433)]);
+
+		let registry = checks::all();
+		let subjects = |name: &str| -> Vec<Subject> {
+			let entry = registry.iter().find(|entry| entry.name == name).unwrap();
+			dispatches_for(&entry.run, &applications, &unconnected)
+				.iter()
+				.map(Dispatch::subject)
+				.collect()
+		};
+		let both = vec![
+			Subject::Application(ApplicationRef::local_postgres(5432)),
+			Subject::Application(ApplicationRef::local_postgres(5433)),
+		];
+		assert_eq!(subjects("connect"), both, "connect says there is none");
+		assert_eq!(
+			subjects("version"),
+			vec![Subject::Application(ApplicationRef::local_postgres(5432))]
+		);
+		assert_eq!(subjects("tuning"), subjects("version"));
+		assert_eq!(subjects("checksums"), subjects("version"));
+	}
+
 	#[test]
 	fn msupply_is_an_application_even_with_no_targets() {
 		assert_eq!(
-			sweep_applications(None, None, true, false),
+			sweep_applications(None, None, &[], true, false),
 			vec![ApplicationRef::msupply()]
 		);
-		assert!(sweep_applications(None, None, false, false).is_empty());
+		assert!(sweep_applications(None, None, &[], false, false).is_empty());
 	}
 
 	#[test]
 	fn a_tamanu_only_host_does_not_report_msupply() {
 		let targets = targets_for("postgresql://u@localhost/tamanu", true);
-		let applications =
-			sweep_applications(Some(&targets), Some(ApiServerKind::Central), false, false);
+		let applications = sweep_applications(
+			Some(&targets),
+			Some(ApiServerKind::Central),
+			&[],
+			false,
+			false,
+		);
 		assert_eq!(
 			applications,
 			vec![
@@ -2547,8 +2760,13 @@ mod tests {
 	#[test]
 	fn msupply_sits_beside_tamanu_and_postgres() {
 		let targets = targets_for("postgresql://u@localhost/tamanu", true);
-		let applications =
-			sweep_applications(Some(&targets), Some(ApiServerKind::Facility), true, false);
+		let applications = sweep_applications(
+			Some(&targets),
+			Some(ApiServerKind::Facility),
+			&[],
+			true,
+			false,
+		);
 		assert_eq!(
 			applications,
 			vec![
@@ -2559,7 +2777,7 @@ mod tests {
 		);
 
 		let generic = targets_for("postgresql://u@localhost/other", false);
-		let applications = sweep_applications(Some(&generic), None, true, false);
+		let applications = sweep_applications(Some(&generic), None, &[], true, false);
 		assert_eq!(
 			applications,
 			vec![
@@ -2575,10 +2793,10 @@ mod tests {
 	/// spec: SUBJ
 	#[test]
 	fn an_msupply_host_runs_exactly_the_two_certificate_checks() {
-		let applications = sweep_applications(None, None, true, false);
+		let applications = sweep_applications(None, None, &[], true, false);
 		let mut names = Vec::new();
 		for entry in checks::all() {
-			for dispatch in dispatches_for(&entry.run, &applications) {
+			for dispatch in dispatches_for(&entry.run, &applications, &HashSet::new()) {
 				if let Subject::Application(app) = dispatch.subject() {
 					assert_eq!(app, ApplicationRef::msupply());
 					names.push(entry.name);
@@ -2660,13 +2878,19 @@ mod tests {
 	#[test]
 	fn tupaia_is_an_application_even_with_no_targets() {
 		assert_eq!(
-			sweep_applications(None, None, false, true),
+			sweep_applications(None, None, &[], false, true),
 			vec![ApplicationRef::tupaia()]
 		);
 		let targets = targets_for("postgresql://u@localhost/tamanu", true);
 		assert!(
-			!sweep_applications(Some(&targets), Some(ApiServerKind::Central), true, false)
-				.contains(&ApplicationRef::tupaia())
+			!sweep_applications(
+				Some(&targets),
+				Some(ApiServerKind::Central),
+				&[],
+				true,
+				false
+			)
+			.contains(&ApplicationRef::tupaia())
 		);
 	}
 
@@ -2676,11 +2900,11 @@ mod tests {
 	/// spec: SUBJ
 	#[test]
 	fn a_tupaia_host_runs_only_machine_checks() {
-		let applications = sweep_applications(None, None, false, true);
+		let applications = sweep_applications(None, None, &[], false, true);
 		let registry = checks::all();
 		let mut machine_checks = 0;
 		for entry in &registry {
-			for dispatch in dispatches_for(&entry.run, &applications) {
+			for dispatch in dispatches_for(&entry.run, &applications, &HashSet::new()) {
 				match dispatch.subject() {
 					Subject::Machine => machine_checks += 1,
 					Subject::Application(app) => {

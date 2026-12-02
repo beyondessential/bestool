@@ -31,6 +31,11 @@ impl PgConnectionManager {
 		}
 	}
 
+	/// Open one connection, outside any pool.
+	pub async fn connect_once(&self) -> Result<Client, Error> {
+		self.connect().await
+	}
+
 	pub async fn cancel(&self, token: &CancelToken) -> Result<(), Error> {
 		if self.tls {
 			let tls_connector = super::tls::make_tls_connector()?;

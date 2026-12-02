@@ -41,8 +41,8 @@ pub use store::{CheckStore, Lifetime};
 pub use subject::{ApplicationKind, HostedScope, Subject, TamanuScope};
 #[cfg(feature = "daemon")]
 pub use sweep::{
-	Error as SweepError, SweepResult, SweepTamanu, SweepTargets, discover_sweep_targets,
-	overall_from_payload, perform_sweep, resolve_sweep_targets,
+	ClusterConnection, Error as SweepError, SweepCluster, SweepResult, SweepTamanu, SweepTargets,
+	discover_sweep_targets, overall_from_payload, perform_sweep, resolve_sweep_targets,
 };
 
 /// The version of the alertd library

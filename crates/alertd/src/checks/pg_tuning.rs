@@ -820,6 +820,7 @@ mod tests {
 			app: ApplicationRef::remote_postgres("10.0.0.5", 5432),
 			database: Database::from_url(url).unwrap(),
 			database_url: url.into(),
+			peer: None,
 			pool: None,
 			runtime: Arc::new(FakeRuntime::empty().with(
 				Service {
@@ -864,6 +865,7 @@ mod tests {
 			app: ApplicationRef::local_postgres(5432),
 			database: Database::from_url(url).unwrap(),
 			database_url: url.into(),
+			peer: None,
 			pool: None,
 			runtime: Arc::new(FakeRuntime::empty()),
 			store: Arc::new(MemoryStore::new()),
@@ -895,6 +897,7 @@ mod tests {
 			app: ApplicationRef::remote_postgres("10.0.0.5", 5432),
 			database: Database::from_url(url).unwrap(),
 			database_url: url.into(),
+			peer: None,
 			pool: None,
 			runtime: Arc::new(FakeRuntime::empty()),
 			store: Arc::new(MemoryStore::new()),

@@ -10,7 +10,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use bes_errors::one_line;
-use bestool_postgres::pool::{PgConnection, PgPool};
+use bestool_postgres::pool::{PeerTarget, PgConnection, PgPool};
 use futures::future::BoxFuture;
 use semver::Version;
 
@@ -240,7 +240,13 @@ pub struct PgCx {
 	/// connected by, so what a check reports about it and what the pool opened
 	/// cannot disagree.
 	pub database: Database,
+	/// The URL the cluster is connected by. Empty for a cluster with none:
+	/// reached as an OS user over its socket instead ([`PgCx::peer`]), or not
+	/// reachable at all.
 	pub database_url: String,
+	/// The OS user and socket this cluster is connected through in place of a
+	/// URL, where it authenticates the user by peer.
+	pub peer: Option<PeerTarget>,
 	/// The pool this cluster's checks draw from, when it could be reached at
 	/// all. Take a connection with [`PgCx::db`].
 	pub pool: Option<PgPool>,
@@ -372,6 +378,11 @@ impl PgCx {
 	pub async fn db(&self) -> Option<PgConnection> {
 		take_connection(self.pool.as_ref()).await
 	}
+
+	/// Whether anything is configured to connect to this cluster by.
+	pub fn has_connection(&self) -> bool {
+		!self.database_url.is_empty() || self.peer.is_some()
+	}
 }
 
 /// `tokio_postgres::Error`'s top-level Display is the unhelpful `"db error"`.
@@ -451,9 +462,26 @@ pub struct Runner<Cx> {
 /// spec: SUBJ
 pub enum Run {
 	Machine(Runner<MachineCx>),
-	Postgres(Runner<PgCx>),
+	Postgres(PgNeeds, Runner<PgCx>),
 	Tamanu(TamanuScope, Runner<TamanuCx>),
 	Hosted(HostedScope, Runner<HostedCx>),
+}
+
+/// What a check on a Postgres application needs of it before it is worth
+/// running.
+///
+/// A cluster with no connection configured has nothing for a check that reads
+/// through one, so such a check is absent for it, as a check for an application
+/// the host lacks is.
+///
+/// spec: SUBJ
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PgNeeds {
+	/// The check says what it can without a connection, including that there
+	/// is none.
+	Nothing,
+	/// The check reads through a connection.
+	Connection,
 }
 
 /// One check's name + runner.
@@ -476,7 +504,7 @@ impl CheckEntry {
 	pub fn possible_slugs(&self) -> Vec<&'static str> {
 		match &self.run {
 			Run::Machine(_) => vec!["machine"],
-			Run::Postgres(_) => vec![ApplicationKind::Postgres.type_slug()],
+			Run::Postgres(..) => vec![ApplicationKind::Postgres.type_slug()],
 			Run::Tamanu(scope, _) => scope.possible_slugs(),
 			Run::Hosted(scope, _) => scope.possible_slugs(),
 		}
@@ -522,10 +550,22 @@ macro_rules! entry {
 		})
 	};
 	(@run $run:path, postgres $(, $opt:tt)*) => {
-		Run::Postgres(Runner {
-			run: |ctx| Box::pin($run(ctx)),
-			heal: entry!(@heal $($opt),*),
-		})
+		Run::Postgres(
+			PgNeeds::Nothing,
+			Runner {
+				run: |ctx| Box::pin($run(ctx)),
+				heal: entry!(@heal $($opt),*),
+			},
+		)
+	};
+	(@run $run:path, postgres_connected $(, $opt:tt)*) => {
+		Run::Postgres(
+			PgNeeds::Connection,
+			Runner {
+				run: |ctx| Box::pin($run(ctx)),
+				heal: entry!(@heal $($opt),*),
+			},
+		)
 	};
 	(@run $run:path, tamanu_app $(, $opt:tt)*) => {
 		entry!(@tamanu $run, TamanuScope::Any $(, $opt)*)
@@ -565,7 +605,7 @@ pub fn all() -> Vec<CheckEntry> {
 		entry!("connect", db_connect::run, postgres),
 		// Reports the postgres version, which is already the application's
 		// `pgVersion` fact — useful in the CLI render, but off the wire.
-		entry!("version", db_version::run, postgres, off_wire),
+		entry!("version", db_version::run, postgres_connected, off_wire),
 		entry!("migrations", migrations::run, tamanu_app),
 		entry!("reporting_roles", reporting_roles::run, tamanu_app),
 		// Its heal is the one write any check makes to Tamanu's database.
@@ -579,8 +619,8 @@ pub fn all() -> Vec<CheckEntry> {
 		// An application check that still reads the machine's total memory for its
 		// denominator. Interim, and not an oversight: the substrate work replaces
 		// that reading with the Postgres service's own declared ceiling.
-		entry!("tuning", pg_tuning::run, postgres),
-		entry!("checksums", pg_checksums::run, postgres),
+		entry!("tuning", pg_tuning::run, postgres_connected),
+		entry!("checksums", pg_checksums::run, postgres_connected),
 		// Telemetry for the service running the cluster, graded only where that
 		// service declares a ceiling.
 		entry!(
@@ -815,6 +855,7 @@ pub mod test_support {
 			app: ApplicationRef::local_postgres(5432),
 			database: Database::from_url(url).expect("a literal URL parses"),
 			database_url: url.into(),
+			peer: None,
 			pool: Some(connect("tamanu-central").await?),
 			runtime: Arc::new(FakeRuntime::empty()),
 			store: Arc::new(MemoryStore::new()),
@@ -829,6 +870,7 @@ pub mod test_support {
 			app: ApplicationRef::local_postgres(5432),
 			database: Database::from_url(url).expect("a literal URL parses"),
 			database_url: url.into(),
+			peer: None,
 			pool: None,
 			runtime: Arc::new(FakeRuntime::empty()),
 			store: Arc::new(MemoryStore::new()),
@@ -926,6 +968,7 @@ mod tests {
 			app: ApplicationRef::local_postgres(1),
 			database: Database::from_url("postgresql://u@127.0.0.1:1/tamanu").unwrap(),
 			database_url: "postgresql://u@127.0.0.1:1/tamanu".into(),
+			peer: None,
 			pool: None,
 			runtime: Arc::new(crate::runtime::fake::FakeRuntime::empty()),
 			store: Arc::new(crate::store::MemoryStore::new()),
@@ -936,7 +979,7 @@ mod tests {
 	fn tamanu_runner(entry: &CheckEntry) -> &Runner<TamanuCx> {
 		match &entry.run {
 			Run::Tamanu(_, runner) => runner,
-			Run::Postgres(_) => panic!("{} is a Postgres check", entry.name),
+			Run::Postgres(..) => panic!("{} is a Postgres check", entry.name),
 			Run::Machine(_) => panic!("{} is a machine check", entry.name),
 			Run::Hosted(..) => panic!("{} is a hosted check", entry.name),
 		}
@@ -953,7 +996,7 @@ mod tests {
 	/// The Postgres runner for `name`.
 	fn pg_runner(entry: &CheckEntry) -> &Runner<PgCx> {
 		match &entry.run {
-			Run::Postgres(runner) => runner,
+			Run::Postgres(_, runner) => runner,
 			Run::Tamanu(..) => panic!("{} is a Tamanu check", entry.name),
 			Run::Machine(_) => panic!("{} is a machine check", entry.name),
 			Run::Hosted(..) => panic!("{} is a hosted check", entry.name),
@@ -1028,7 +1071,7 @@ mod tests {
 
 		let arm_of = |name: &str| match entry_of(name).run {
 			Run::Machine(_) => Arm::Machine,
-			Run::Postgres(_) => Arm::Postgres,
+			Run::Postgres(..) => Arm::Postgres,
 			Run::Tamanu(scope, _) => Arm::Tamanu(scope),
 			Run::Hosted(scope, _) => Arm::Hosted(scope),
 		};
