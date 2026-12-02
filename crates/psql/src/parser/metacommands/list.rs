@@ -121,7 +121,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_table() {
-		let result = parse_metacommand("\\list table").unwrap();
+		let result = parse_metacommand("\\list table");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -135,7 +135,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_table_with_pattern() {
-		let result = parse_metacommand("\\list table users.*").unwrap();
+		let result = parse_metacommand("\\list table users.*");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -149,7 +149,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_plus_table() {
-		let result = parse_metacommand("\\list+ table").unwrap();
+		let result = parse_metacommand("\\list+ table");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -163,7 +163,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_plus_table_with_pattern() {
-		let result = parse_metacommand("\\list+ table admin.*").unwrap();
+		let result = parse_metacommand("\\list+ table admin.*");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -177,7 +177,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dt_alias() {
-		let result = parse_metacommand("\\dt").unwrap();
+		let result = parse_metacommand("\\dt");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -191,7 +191,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dt_alias_with_pattern() {
-		let result = parse_metacommand("\\dt myschema.*").unwrap();
+		let result = parse_metacommand("\\dt myschema.*");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -205,7 +205,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dt_plus_alias() {
-		let result = parse_metacommand("\\dt+").unwrap();
+		let result = parse_metacommand("\\dt+");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -219,7 +219,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dt_plus_alias_with_pattern() {
-		let result = parse_metacommand("\\dt+ test.*").unwrap();
+		let result = parse_metacommand("\\dt+ test.*");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -233,7 +233,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_with_sameconn() {
-		let result = parse_metacommand("\\list! table").unwrap();
+		let result = parse_metacommand("\\list! table");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -247,7 +247,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_plus_with_sameconn() {
-		let result = parse_metacommand("\\list+! table").unwrap();
+		let result = parse_metacommand("\\list+! table");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -261,7 +261,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_sameconn_plus() {
-		let result = parse_metacommand("\\list!+ table").unwrap();
+		let result = parse_metacommand("\\list!+ table");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -275,7 +275,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dt_with_sameconn() {
-		let result = parse_metacommand("\\dt!").unwrap();
+		let result = parse_metacommand("\\dt!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -289,7 +289,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dt_plus_with_sameconn() {
-		let result = parse_metacommand("\\dt+!").unwrap();
+		let result = parse_metacommand("\\dt+!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -303,7 +303,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dt_sameconn_plus() {
-		let result = parse_metacommand("\\dt!+").unwrap();
+		let result = parse_metacommand("\\dt!+");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -317,7 +317,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_table_with_whitespace() {
-		let result = parse_metacommand("  \\list table  ").unwrap();
+		let result = parse_metacommand("  \\list table  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -331,7 +331,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dt_with_whitespace() {
-		let result = parse_metacommand("  \\dt  ").unwrap();
+		let result = parse_metacommand("  \\dt  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -345,7 +345,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_index() {
-		let result = parse_metacommand("\\list index").unwrap();
+		let result = parse_metacommand("\\list index");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -359,7 +359,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_di_alias() {
-		let result = parse_metacommand("\\di").unwrap();
+		let result = parse_metacommand("\\di");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -373,7 +373,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_di_plus_alias() {
-		let result = parse_metacommand("\\di+").unwrap();
+		let result = parse_metacommand("\\di+");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -387,7 +387,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_di_with_sameconn() {
-		let result = parse_metacommand("\\di!").unwrap();
+		let result = parse_metacommand("\\di!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -401,7 +401,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_di_plus_with_sameconn() {
-		let result = parse_metacommand("\\di+!").unwrap();
+		let result = parse_metacommand("\\di+!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -415,7 +415,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_function() {
-		let result = parse_metacommand("\\list function").unwrap();
+		let result = parse_metacommand("\\list function");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -429,7 +429,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_df_alias() {
-		let result = parse_metacommand("\\df").unwrap();
+		let result = parse_metacommand("\\df");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -443,7 +443,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_df_plus_alias() {
-		let result = parse_metacommand("\\df+").unwrap();
+		let result = parse_metacommand("\\df+");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -457,7 +457,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_df_with_sameconn() {
-		let result = parse_metacommand("\\df!").unwrap();
+		let result = parse_metacommand("\\df!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -471,7 +471,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_df_plus_with_sameconn() {
-		let result = parse_metacommand("\\df+!").unwrap();
+		let result = parse_metacommand("\\df+!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -485,7 +485,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_view() {
-		let result = parse_metacommand("\\list view").unwrap();
+		let result = parse_metacommand("\\list view");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -499,7 +499,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dv_alias() {
-		let result = parse_metacommand("\\dv").unwrap();
+		let result = parse_metacommand("\\dv");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -513,7 +513,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dv_plus_alias() {
-		let result = parse_metacommand("\\dv+").unwrap();
+		let result = parse_metacommand("\\dv+");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -527,7 +527,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dv_with_sameconn() {
-		let result = parse_metacommand("\\dv!").unwrap();
+		let result = parse_metacommand("\\dv!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -541,7 +541,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dv_plus_with_sameconn() {
-		let result = parse_metacommand("\\dv+!").unwrap();
+		let result = parse_metacommand("\\dv+!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -555,7 +555,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_schema() {
-		let result = parse_metacommand("\\list schema").unwrap();
+		let result = parse_metacommand("\\list schema");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -569,7 +569,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dn_alias() {
-		let result = parse_metacommand("\\dn").unwrap();
+		let result = parse_metacommand("\\dn");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -583,7 +583,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dn_plus_alias() {
-		let result = parse_metacommand("\\dn+").unwrap();
+		let result = parse_metacommand("\\dn+");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -597,7 +597,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dn_with_sameconn() {
-		let result = parse_metacommand("\\dn!").unwrap();
+		let result = parse_metacommand("\\dn!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -611,7 +611,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dn_plus_with_sameconn() {
-		let result = parse_metacommand("\\dn+!").unwrap();
+		let result = parse_metacommand("\\dn+!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -625,7 +625,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_dn_with_star_pattern() {
-		let result = parse_metacommand("\\dn *").unwrap();
+		let result = parse_metacommand("\\dn *");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -639,7 +639,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_list_sequence() {
-		let result = parse_metacommand("\\list sequence").unwrap();
+		let result = parse_metacommand("\\list sequence");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -653,7 +653,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_ds_alias() {
-		let result = parse_metacommand("\\ds").unwrap();
+		let result = parse_metacommand("\\ds");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -667,7 +667,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_ds_plus_alias() {
-		let result = parse_metacommand("\\ds+").unwrap();
+		let result = parse_metacommand("\\ds+");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -681,7 +681,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_ds_with_sameconn() {
-		let result = parse_metacommand("\\ds!").unwrap();
+		let result = parse_metacommand("\\ds!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {
@@ -695,7 +695,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_ds_plus_with_sameconn() {
-		let result = parse_metacommand("\\ds+!").unwrap();
+		let result = parse_metacommand("\\ds+!");
 		assert_eq!(
 			result,
 			Some(Metacommand::List {

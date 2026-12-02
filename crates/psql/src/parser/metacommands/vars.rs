@@ -145,7 +145,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_set_var() {
-		let result = parse_metacommand(r"\set myvar myvalue").unwrap();
+		let result = parse_metacommand(r"\set myvar myvalue");
 		assert_eq!(
 			result,
 			Some(Metacommand::SetVar {
@@ -157,7 +157,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_default_var() {
-		let result = parse_metacommand(r"\default myvar myvalue").unwrap();
+		let result = parse_metacommand(r"\default myvar myvalue");
 		assert_eq!(
 			result,
 			Some(Metacommand::DefaultVar {
@@ -169,7 +169,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_default_var_with_whitespace() {
-		let result = parse_metacommand(r"  \default  myvar  myvalue  ").unwrap();
+		let result = parse_metacommand(r"  \default  myvar  myvalue  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::DefaultVar {
@@ -181,7 +181,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_default_var_multiword_value() {
-		let result = parse_metacommand(r"\default myvar this is a long value").unwrap();
+		let result = parse_metacommand(r"\default myvar this is a long value");
 		assert_eq!(
 			result,
 			Some(Metacommand::DefaultVar {
@@ -193,7 +193,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_set_var_with_whitespace() {
-		let result = parse_metacommand(r"  \set  myvar  myvalue  ").unwrap();
+		let result = parse_metacommand(r"  \set  myvar  myvalue  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::SetVar {
@@ -205,7 +205,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_set_var_multiword_value() {
-		let result = parse_metacommand(r"\set myvar this is a long value").unwrap();
+		let result = parse_metacommand(r"\set myvar this is a long value");
 		assert_eq!(
 			result,
 			Some(Metacommand::SetVar {
@@ -217,19 +217,19 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_set_var_without_value() {
-		let result = parse_metacommand(r"\set myvar").unwrap();
+		let result = parse_metacommand(r"\set myvar");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_set_var_without_name() {
-		let result = parse_metacommand(r"\set").unwrap();
+		let result = parse_metacommand(r"\set");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_unset_var() {
-		let result = parse_metacommand(r"\unset myvar").unwrap();
+		let result = parse_metacommand(r"\unset myvar");
 		assert_eq!(
 			result,
 			Some(Metacommand::UnsetVar {
@@ -240,7 +240,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_unset_var_with_whitespace() {
-		let result = parse_metacommand(r"  \unset  myvar  ").unwrap();
+		let result = parse_metacommand(r"  \unset  myvar  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::UnsetVar {
@@ -251,19 +251,19 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_unset_var_without_name() {
-		let result = parse_metacommand(r"\unset").unwrap();
+		let result = parse_metacommand(r"\unset");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_vars() {
-		let result = parse_metacommand(r"\vars").unwrap();
+		let result = parse_metacommand(r"\vars");
 		assert_eq!(result, Some(Metacommand::LookupVar { pattern: None }));
 	}
 
 	#[test]
 	fn test_parse_metacommand_vars_with_pattern() {
-		let result = parse_metacommand(r"\vars my*").unwrap();
+		let result = parse_metacommand(r"\vars my*");
 		assert_eq!(
 			result,
 			Some(Metacommand::LookupVar {
@@ -274,13 +274,13 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_vars_with_whitespace() {
-		let result = parse_metacommand(r"  \vars  ").unwrap();
+		let result = parse_metacommand(r"  \vars  ");
 		assert_eq!(result, Some(Metacommand::LookupVar { pattern: None }));
 	}
 
 	#[test]
 	fn test_parse_metacommand_vars_with_pattern_and_whitespace() {
-		let result = parse_metacommand(r"  \vars  pattern*  ").unwrap();
+		let result = parse_metacommand(r"  \vars  pattern*  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::LookupVar {
@@ -291,7 +291,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_get_var() {
-		let result = parse_metacommand(r"\get myvar").unwrap();
+		let result = parse_metacommand(r"\get myvar");
 		assert_eq!(
 			result,
 			Some(Metacommand::GetVar {
@@ -302,7 +302,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_get_var_with_whitespace() {
-		let result = parse_metacommand(r"  \get  myvar  ").unwrap();
+		let result = parse_metacommand(r"  \get  myvar  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::GetVar {
@@ -313,7 +313,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_get_var_without_name() {
-		let result = parse_metacommand(r"\get").unwrap();
+		let result = parse_metacommand(r"\get");
 		assert_eq!(result, None);
 	}
 }

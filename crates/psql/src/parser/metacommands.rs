@@ -1,4 +1,3 @@
-use miette::Result;
 use winnow::{Parser, combinator::alt};
 
 pub(crate) use debug::DebugWhat;
@@ -87,16 +86,16 @@ pub(crate) enum Metacommand {
 	},
 }
 
-pub(crate) fn parse_metacommand(input: &str) -> Result<Option<Metacommand>> {
+pub(crate) fn parse_metacommand(input: &str) -> Option<Metacommand> {
 	let input = input.trim();
 
 	// Check if input starts with backslash
 	if !input.starts_with('\\') {
-		return Ok(None);
+		return None;
 	}
 
 	let mut input_slice = input;
-	if let Ok(cmd) = alt((
+	alt((
 		alt((
 			quit::parse,
 			expanded::parse,
@@ -122,11 +121,7 @@ pub(crate) fn parse_metacommand(input: &str) -> Result<Option<Metacommand>> {
 		result::parse,
 	))
 	.parse_next(&mut input_slice)
-	{
-		Ok(Some(cmd))
-	} else {
-		Ok(None)
-	}
+	.ok()
 }
 
 #[cfg(test)]
@@ -135,56 +130,56 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_not_metacommand() {
-		let result = parse_metacommand("SELECT * FROM users").unwrap();
+		let result = parse_metacommand("SELECT * FROM users");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_invalid_mushed() {
-		let result = parse_metacommand(r"\qx").unwrap();
+		let result = parse_metacommand(r"\qx");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_with_trailing_text() {
-		let result = parse_metacommand(r"\q extra").unwrap();
+		let result = parse_metacommand(r"\q extra");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_query_modifier() {
 		// \gx should not be parsed as metacommand
-		let result = parse_metacommand(r"\gx").unwrap();
+		let result = parse_metacommand(r"\gx");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_unknown() {
-		let result = parse_metacommand(r"\z").unwrap();
+		let result = parse_metacommand(r"\z");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_empty_backslash() {
-		let result = parse_metacommand(r"\").unwrap();
+		let result = parse_metacommand(r"\");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_mixed_case() {
-		let result = parse_metacommand(r"\qX").unwrap();
+		let result = parse_metacommand(r"\qX");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_no_backslash() {
-		let result = parse_metacommand("q").unwrap();
+		let result = parse_metacommand("q");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_empty_string() {
-		let result = parse_metacommand("").unwrap();
+		let result = parse_metacommand("");
 		assert_eq!(result, None);
 	}
 }

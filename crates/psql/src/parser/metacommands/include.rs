@@ -31,7 +31,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_include() {
-		let result = parse_metacommand(r"\i /path/to/file.sql").unwrap();
+		let result = parse_metacommand(r"\i /path/to/file.sql");
 		assert_eq!(
 			result,
 			Some(Metacommand::Include {
@@ -43,7 +43,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_include_with_whitespace() {
-		let result = parse_metacommand(r"  \i   /path/to/file.sql  ").unwrap();
+		let result = parse_metacommand(r"  \i   /path/to/file.sql  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::Include {
@@ -55,7 +55,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_include_relative_path() {
-		let result = parse_metacommand(r"\i ./queries/test.sql").unwrap();
+		let result = parse_metacommand(r"\i ./queries/test.sql");
 		assert_eq!(
 			result,
 			Some(Metacommand::Include {
@@ -67,19 +67,19 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_include_without_path() {
-		let result = parse_metacommand(r"\i").unwrap();
+		let result = parse_metacommand(r"\i");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_include_with_only_whitespace() {
-		let result = parse_metacommand(r"\i   ").unwrap();
+		let result = parse_metacommand(r"\i   ");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_include_with_vars() {
-		let cmd = parse_metacommand(r"\i /path/to/file foo=bar").unwrap();
+		let cmd = parse_metacommand(r"\i /path/to/file foo=bar");
 		if let Some(Metacommand::Include { file_path, vars }) = cmd {
 			assert_eq!(file_path, "/path/to/file");
 			assert_eq!(vars.len(), 1);
@@ -91,7 +91,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_include_with_multiple_vars() {
-		let cmd = parse_metacommand(r"\i file.sql a=1 b=2 c=3").unwrap();
+		let cmd = parse_metacommand(r"\i file.sql a=1 b=2 c=3");
 		if let Some(Metacommand::Include { file_path, vars }) = cmd {
 			assert_eq!(file_path, "file.sql");
 			assert_eq!(vars.len(), 3);

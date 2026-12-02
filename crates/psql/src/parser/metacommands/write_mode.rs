@@ -26,19 +26,19 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_write_mode() {
-		let result = parse_metacommand(r"\W").unwrap();
+		let result = parse_metacommand(r"\W");
 		assert_eq!(result, Some(Metacommand::WriteMode { ots: None }));
 	}
 
 	#[test]
 	fn test_parse_metacommand_write_mode_with_whitespace() {
-		let result = parse_metacommand(r"  \W  ").unwrap();
+		let result = parse_metacommand(r"  \W  ");
 		assert_eq!(result, Some(Metacommand::WriteMode { ots: None }));
 	}
 
 	#[test]
 	fn test_parse_metacommand_write_mode_with_trailing_text() {
-		let result = parse_metacommand(r"\W some text").unwrap();
+		let result = parse_metacommand(r"\W some text");
 		assert_eq!(
 			result,
 			Some(Metacommand::WriteMode {
@@ -49,7 +49,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_write_mode_with_arg() {
-		let result = parse_metacommand(r"\W bob").unwrap();
+		let result = parse_metacommand(r"\W bob");
 		assert_eq!(
 			result,
 			Some(Metacommand::WriteMode {

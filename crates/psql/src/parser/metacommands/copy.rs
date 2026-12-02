@@ -15,25 +15,25 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_copy() {
-		let result = parse_metacommand(r"\copy").unwrap();
+		let result = parse_metacommand(r"\copy");
 		assert_eq!(result, Some(Metacommand::Copy));
 	}
 
 	#[test]
 	fn test_parse_metacommand_copy_with_whitespace() {
-		let result = parse_metacommand(r"  \copy  ").unwrap();
+		let result = parse_metacommand(r"  \copy  ");
 		assert_eq!(result, Some(Metacommand::Copy));
 	}
 
 	#[test]
 	fn test_parse_metacommand_copy_with_args() {
-		let result = parse_metacommand(r"\copy (select from blah) with headers").unwrap();
+		let result = parse_metacommand(r"\copy (select from blah) with headers");
 		assert_eq!(result, Some(Metacommand::Copy));
 	}
 
 	#[test]
 	fn test_parse_metacommand_copy_with_complex_args() {
-		let result = parse_metacommand(r"\copy users to '/path/to/file.csv' csv header").unwrap();
+		let result = parse_metacommand(r"\copy users to '/path/to/file.csv' csv header");
 		assert_eq!(result, Some(Metacommand::Copy));
 	}
 }
