@@ -20,7 +20,7 @@ The diagnostic-specific features are used in very few places:
 - rpi-st7789v2-driver has an optional `miette` feature that adds `help` strings to its error enum; bestool turns it on.
 - No `miette!(help = …)` / `code = …` keyed macros anywhere.
 
-`crates/psql/src/error.rs` and `crates/psql/src/pool.rs` are not in psql's module tree: they are stale copies of the bestool-postgres modules and get deleted.
+`crates/psql/src/error.rs`, `crates/psql/src/pool.rs` and `crates/psql/src/pool/manager.rs` are not in psql's module tree: they are stale copies of the bestool-postgres modules and get deleted.
 
 ## Two separate choices
 
@@ -44,7 +44,40 @@ Figures are from crates.io and the source of each crate's latest release, as of 
 | snafu | 0.9.2, Jul 2026 | Context-selector derive, `Whatever` for stringly errors | A thiserror alternative more than a report type; `Whatever` needs explicit context on every std error, and the typed side would mean redesigning the existing thiserror enums. |
 | eyre / color-eyre | 0.6.14, Aug 2026 / 0.6.5, May 2025 | miette's ancestor | Source-compatible (`wrap_err` survives), `bail!` semicolon fixed in 0.6.14. color-eyre has not released since 2025, and span traces / panic hooks are unused here. |
 
-## Snippet renderer: candidates surveyed
+## anyhow, snafu and exn compared
+
+The workspace today is overwhelmingly stringly-contexted: about 590 `wrap_err` sites, about 650 bare `into_diagnostic()` conversions, and around 20 thiserror types in total (most in kopia's barman module).
+Each candidate is judged by what it does to those sites and to the seven published library APIs.
+
+### anyhow
+
+- Rewrite is mechanical: `wrap_err` becomes `context`, `into_diagnostic()` is deleted because `?` converts any std error.
+- Library APIs expose an opaque `anyhow::Error`; callers can only `downcast_ref`, as they can with miette today.
+- No call-site locations. Backtraces are the only position information, and release builds strip symbols, so in practice error output is messages only, as it is now.
+- `anyhow::Error` does not implement `std::error::Error`, so it cannot sit as a thiserror `#[source]` without wrapping.
+- 1.x and effectively frozen API; the lowest-risk type to put in published crates.
+
+### snafu
+
+- One crate for both halves: context-selector derives for typed errors (a thiserror replacement) and `Whatever` for stringly application errors.
+- `Whatever` has no blanket `From` for std errors, so every bare `?` that relies on `into_diagnostic()` today needs a message (`.whatever_context("...")`). That is about 650 messages to write: more work, but each one names what was being attempted, where miette and anyhow pass the bare cause through.
+- `Whatever` implements `std::error::Error`, so it nests inside typed error enums as a source.
+- Typed errors carry call-site locations through an implicit `Location` field, which survives symbol stripping. `Whatever` carries none.
+- `#[snafu::report]` on `main` renders the cause chain.
+- Pre-1.0 but slow-moving: 0.8 (January 2024) to 0.9 (March 2026), with an upgrade guide per release. Maintained mostly by one person.
+- The natural route to typed library errors later, with each library error enum written with context selectors.
+
+### exn
+
+- Every layer of context is an error type: `or_raise(|| SomeError { ... })`. There is no string context, so the ~590 `wrap_err("...")` sites each need a type, or a generic message type of our own, which turns exn into a worse anyhow.
+- `?` from a std error works only when the function's error type is that exact error; otherwise `or_raise` is needed.
+- Every frame records its call-site location automatically, and output is a tree, which also holds several child errors (useful for batch work such as alertd's checks).
+- `Exn<E>` does not implement `std::error::Error`; it converts into `Box<dyn Error>`.
+- Very young (first release 2025), breaking changes each minor (0.3 January 2026, 0.4 in RC with a type-erased bare `Exn`), small user base.
+
+## Snippet renderer: annotate-snippets (decided)
+
+Candidates surveyed:
 
 | Crate | Version / last release | Notes |
 |---|---|---|
@@ -62,7 +95,7 @@ Figures are from crates.io and the source of each crate's latest release, as of 
 ## SQL error rendering in psql
 
 `PgDatabaseError` loses its `Diagnostic` impl and renders the query snippet itself.
-Its `Display` already lists severity, code, detail, hint and the other server fields; the snippet with a caret under the error position (and the hint as a help line) joins them, through the chosen snippet renderer.
+Its `Display` already lists severity, code, detail, hint and the other server fields; the snippet with a caret under the error position (and the hint as a help line) joins them, rendered with annotate-snippets: the plain renderer for logs and non-terminal output, the styled one for an interactive terminal.
 `format_miette_error` becomes a plain formatter that downcasts to `PgDatabaseError` as it does today and otherwise prints the cause chain.
 
 ## Library crates and semver
@@ -84,7 +117,6 @@ Rather than build and then remove those bridges:
 
 ## Open questions
 
-- Report type: anyhow or rootcause (the two that fit; see the survey).
-- Snippet renderer for `PgDatabaseError`: annotate-snippets or ariadne.
+- Report type: anyhow, snafu or exn (see the comparison).
 - Library crates: the chosen report type in their public APIs for this card, or typed thiserror errors.
 - Sequencing: workspace-wide mechanical commit as proposed, or per-crate.
