@@ -33,6 +33,7 @@ use p256::{
 	},
 };
 use serde::{Deserialize, de::DeserializeOwned};
+use snafu::{OptionExt as _, ResultExt as _, Snafu, ensure};
 use tracing::debug;
 use url::Url;
 use uuid::Uuid;
@@ -41,7 +42,7 @@ pub use algae_cli::passphrases::{Passphrase, SecretString};
 
 use crate::{
 	ClientBuilderFactory,
-	machine_store::decrypt_bytes,
+	machine_store::{self, decrypt_bytes},
 	registration::Registration,
 	reqwest_transport::build_mtls_http,
 	schema::{BeginArgs, BeginResponse, CompleteArgs, CompleteResponse},
@@ -92,50 +93,40 @@ pub fn check_ticket(ticket: &str) -> Result<(), TicketError> {
 }
 
 /// Why an enrolment failed.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum EnrolError {
 	/// The ticket or its passphrase is not usable. Nothing was sent to Canopy.
-	#[error("invalid enrolment ticket")]
-	Ticket(#[from] TicketError),
+	#[snafu(context(false), display("invalid enrolment ticket"))]
+	Ticket { source: TicketError },
 
 	/// Canopy answered and refused the claim.
-	#[error("Canopy refused the enrolment: {0}")]
-	Refused(Refusal),
+	#[snafu(display("Canopy refused the enrolment: {refusal}"))]
+	Refused { refusal: Refusal },
 
 	/// Canopy could not be reached, or did not answer in time.
 	///
 	/// [`EnrolError::is_timeout`] tells a timeout apart. A request that timed
 	/// out may still have reached Canopy.
-	#[error("could not reach Canopy for {step}")]
-	Unreachable {
-		step: Step,
-		#[source]
-		source: reqwest::Error,
-	},
+	#[snafu(display("could not reach Canopy for {step}"))]
+	Unreachable { step: Step, source: reqwest::Error },
 
 	/// Canopy received the request and started answering, but the answer was
 	/// cut off. At [`Step::Begin`] the ticket's token may already be spent.
-	#[error("Canopy's answer to {step} was cut off")]
-	AnswerLost {
-		step: Step,
-		#[source]
-		source: reqwest::Error,
-	},
+	#[snafu(display("Canopy's answer to {step} was cut off"))]
+	AnswerLost { step: Step, source: reqwest::Error },
 
 	/// Canopy answered with success, but the answer could not be understood.
-	#[error("could not understand Canopy's answer to {step}")]
+	#[snafu(display("could not understand Canopy's answer to {step}"))]
 	BadResponse {
 		step: Step,
-		#[source]
 		source: Box<dyn std::error::Error + Send + Sync>,
 	},
 
 	/// The device key or the HTTP client could not be prepared.
-	#[error("{what}")]
+	#[snafu(display("{what}"))]
 	Setup {
 		what: &'static str,
-		#[source]
 		source: Box<dyn std::error::Error + Send + Sync>,
 	},
 }
@@ -153,36 +144,36 @@ impl EnrolError {
 }
 
 /// Which check an enrolment ticket failed.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum TicketError {
-	#[error("the ticket is not valid base64")]
+	#[snafu(display("the ticket is not valid base64"))]
 	NotBase64,
 
-	#[error("the ticket is not an encrypted Canopy enrolment ticket")]
+	#[snafu(display("the ticket is not an encrypted Canopy enrolment ticket"))]
 	NotEncrypted,
 
 	/// Most often a wrong passphrase.
-	#[error("the ticket could not be decrypted (wrong passphrase?)")]
-	Undecryptable(#[source] Box<dyn std::error::Error + Send + Sync>),
+	#[snafu(display("the ticket could not be decrypted (wrong passphrase?)"))]
+	Undecryptable { source: machine_store::Error },
 
-	#[error("the decrypted ticket is not an enrolment ticket")]
-	Malformed(#[source] serde_json::Error),
+	#[snafu(display("the decrypted ticket is not an enrolment ticket"))]
+	Malformed { source: serde_json::Error },
 
-	#[error("the ticket has no {0}")]
-	Missing(&'static str),
+	#[snafu(display("the ticket has no {field}"))]
+	Missing { field: &'static str },
 
-	#[error("unsupported ticket version {0:?} (expected {TICKET_VERSION:?})")]
-	UnsupportedVersion(String),
+	#[snafu(display("unsupported ticket version {version:?} (expected {TICKET_VERSION:?})"))]
+	UnsupportedVersion { version: String },
 
-	#[error("the ticket's server_id is not a UUID")]
-	ServerIdNotUuid(#[source] uuid::Error),
+	#[snafu(display("the ticket's server_id is not a UUID"))]
+	ServerIdNotUuid { source: uuid::Error },
 
-	#[error("the ticket's api_url is not a valid URL")]
-	ApiUrlInvalid(#[source] url::ParseError),
+	#[snafu(display("the ticket's api_url is not a valid URL"))]
+	ApiUrlInvalid { source: url::ParseError },
 
-	#[error("the ticket's api_url must be https, not {0}")]
-	ApiUrlNotHttps(String),
+	#[snafu(display("the ticket's api_url must be https, not {scheme}"))]
+	ApiUrlNotHttps { scheme: String },
 }
 
 /// How Canopy refused a claim.
@@ -273,38 +264,40 @@ fn decode_ticket(ticket: &str) -> Result<Vec<u8>, TicketError> {
 	let bytes = [&STANDARD, &STANDARD_NO_PAD, &URL_SAFE, &URL_SAFE_NO_PAD]
 		.into_iter()
 		.find_map(|engine| engine.decode(ticket).ok())
-		.ok_or(TicketError::NotBase64)?;
-	if !bytes.starts_with(AGE_HEADER) {
-		return Err(TicketError::NotEncrypted);
-	}
+		.context(NotBase64Snafu)?;
+	ensure!(bytes.starts_with(AGE_HEADER), NotEncryptedSnafu);
 	Ok(bytes)
 }
 
 /// Synchronous: the ticket is a small in-memory buffer, and age's async
 /// decryptor is not `Send`, so awaiting it would make [`enrol`] not `Send`.
 fn open_ticket(ticket: &str, passphrase: Passphrase) -> Result<Ticket, TicketError> {
-	let plaintext = decrypt_bytes(&decode_ticket(ticket)?, passphrase)
-		.map_err(|err| TicketError::Undecryptable(err.into()))?;
-	let raw: RawTicket = serde_json::from_slice(&plaintext).map_err(TicketError::Malformed)?;
+	let plaintext =
+		decrypt_bytes(&decode_ticket(ticket)?, passphrase).context(UndecryptableSnafu)?;
+	let raw: RawTicket = serde_json::from_slice(&plaintext).context(MalformedSnafu)?;
 
-	let present = |value: Option<String>, name| {
+	let present = |value: Option<String>, field| {
 		value
 			.filter(|v| !v.trim().is_empty())
-			.ok_or(TicketError::Missing(name))
+			.context(MissingSnafu { field })
 	};
 	let version = present(raw.v, "v")?;
-	if version != TICKET_VERSION {
-		return Err(TicketError::UnsupportedVersion(version));
-	}
+	ensure!(
+		version == TICKET_VERSION,
+		UnsupportedVersionSnafu { version }
+	);
 	let api_url = present(raw.api_url, "api_url")?;
 	let server_id = present(raw.server_id, "server_id")?;
 	let token = present(raw.token, "token")?;
 
-	let server_id = Uuid::parse_str(&server_id).map_err(TicketError::ServerIdNotUuid)?;
-	let api_url: Url = api_url.parse().map_err(TicketError::ApiUrlInvalid)?;
-	if api_url.scheme() != "https" {
-		return Err(TicketError::ApiUrlNotHttps(api_url.scheme().to_owned()));
-	}
+	let server_id = Uuid::parse_str(&server_id).context(ServerIdNotUuidSnafu)?;
+	let api_url: Url = api_url.parse().context(ApiUrlInvalidSnafu)?;
+	ensure!(
+		api_url.scheme() == "https",
+		ApiUrlNotHttpsSnafu {
+			scheme: api_url.scheme()
+		}
+	);
 
 	Ok(Ticket {
 		api_url,
@@ -328,17 +321,17 @@ impl DeviceKey {
 	fn from_secret(secret: SecretKey) -> Result<Self, EnrolError> {
 		let pem = secret
 			.to_pkcs8_pem(LineEnding::LF)
-			.map_err(|err| EnrolError::Setup {
+			.boxed()
+			.context(SetupSnafu {
 				what: "encoding the device key",
-				source: err.into(),
 			})?
 			.to_string();
 		let spki_der = secret
 			.public_key()
 			.to_public_key_der()
-			.map_err(|err| EnrolError::Setup {
+			.boxed()
+			.context(SetupSnafu {
 				what: "encoding the device public key",
-				source: err.into(),
 			})?
 			.as_bytes()
 			.to_vec();
@@ -394,10 +387,10 @@ impl Route {
 		}
 
 		debug!("enrolling over public mTLS");
-		let client =
-			build_mtls_http(make_builder, device_key_pem).map_err(|err| EnrolError::Setup {
+		let client = build_mtls_http(make_builder, device_key_pem)
+			.boxed()
+			.context(SetupSnafu {
 				what: "building the mTLS client",
-				source: err.into(),
 			})?;
 		Ok(Self {
 			client,
@@ -424,20 +417,19 @@ impl Route {
 			.json(body)
 			.send()
 			.await
-			.map_err(|source| EnrolError::Unreachable { step, source })?;
+			.context(UnreachableSnafu { step })?;
 		let status = resp.status();
-		let body = resp
-			.bytes()
-			.await
-			.map_err(|source| EnrolError::AnswerLost { step, source })?;
+		let body = resp.bytes().await.context(AnswerLostSnafu { step })?;
 
 		if status.is_success() {
-			return serde_json::from_slice(&body).map_err(|err| EnrolError::BadResponse {
-				step,
-				source: err.into(),
-			});
+			return serde_json::from_slice(&body)
+				.boxed()
+				.context(BadResponseSnafu { step });
 		}
-		Err(EnrolError::Refused(rejection(step, status, &body)))
+		RefusedSnafu {
+			refusal: rejection(step, status, &body),
+		}
+		.fail()
 	}
 }
 
@@ -490,15 +482,16 @@ async fn handshake(
 				.build(),
 		)
 		.await?;
-	if begin.channel_binding_required {
-		return Err(EnrolError::Refused(Refusal::ChannelBindingRequired));
-	}
+	ensure!(
+		!begin.channel_binding_required,
+		RefusedSnafu {
+			refusal: Refusal::ChannelBindingRequired
+		}
+	);
 	let nonce = STANDARD
 		.decode(begin.nonce.trim())
-		.map_err(|err| EnrolError::BadResponse {
-			step: Step::Begin,
-			source: err.into(),
-		})?;
+		.boxed()
+		.context(BadResponseSnafu { step: Step::Begin })?;
 
 	let transcript = build_transcript(&nonce, &ticket.server_id, &key.spki_der);
 	let signature: Signature = key.signing.sign(&transcript);
@@ -642,7 +635,7 @@ mod tests {
 		let err = open_ticket(&sealed, passphrase("wrong-passphrase-entirely"))
 			.err()
 			.unwrap();
-		assert!(matches!(err, TicketError::Undecryptable(_)), "{err:?}");
+		assert!(matches!(err, TicketError::Undecryptable { .. }), "{err:?}");
 		assert!(std::error::Error::source(&err).is_some(), "{err:?}");
 	}
 
@@ -650,7 +643,7 @@ mod tests {
 	fn rejects_payload_that_is_not_a_ticket() {
 		let sealed = seal(b"not json");
 		let err = open_ticket(&sealed, passphrase(PASSPHRASE)).err().unwrap();
-		assert!(matches!(err, TicketError::Malformed(_)), "{err:?}");
+		assert!(matches!(err, TicketError::Malformed { .. }), "{err:?}");
 	}
 
 	#[test]
@@ -659,7 +652,7 @@ mod tests {
 		payload["v"] = json!("enroll-2");
 		let err = open(payload).err().unwrap();
 		assert!(
-			matches!(&err, TicketError::UnsupportedVersion(v) if v == "enroll-2"),
+			matches!(&err, TicketError::UnsupportedVersion { version } if version == "enroll-2"),
 			"{err:?}"
 		);
 	}
@@ -681,7 +674,7 @@ mod tests {
 			}
 			let err = open(payload).err().unwrap();
 			assert!(
-				matches!(err, TicketError::Missing(name) if name == field),
+				matches!(err, TicketError::Missing { field: missing } if missing == field),
 				"{field}: {err:?}"
 			);
 		}
@@ -692,7 +685,10 @@ mod tests {
 		let mut payload = valid_payload();
 		payload["server_id"] = json!("server-one");
 		let err = open(payload).err().unwrap();
-		assert!(matches!(err, TicketError::ServerIdNotUuid(_)), "{err:?}");
+		assert!(
+			matches!(err, TicketError::ServerIdNotUuid { .. }),
+			"{err:?}"
+		);
 	}
 
 	#[test]
@@ -701,14 +697,14 @@ mod tests {
 		payload["api_url"] = json!("http://canopy.example");
 		let err = open(payload).err().unwrap();
 		assert!(
-			matches!(&err, TicketError::ApiUrlNotHttps(scheme) if scheme == "http"),
+			matches!(&err, TicketError::ApiUrlNotHttps { scheme } if scheme == "http"),
 			"{err:?}"
 		);
 
 		let mut payload = valid_payload();
 		payload["api_url"] = json!("canopy dot example");
 		let err = open(payload).err().unwrap();
-		assert!(matches!(err, TicketError::ApiUrlInvalid(_)), "{err:?}");
+		assert!(matches!(err, TicketError::ApiUrlInvalid { .. }), "{err:?}");
 	}
 
 	#[tokio::test]
@@ -723,7 +719,12 @@ mod tests {
 		.err()
 		.unwrap();
 		assert!(
-			matches!(err, EnrolError::Ticket(TicketError::UnsupportedVersion(_))),
+			matches!(
+				err,
+				EnrolError::Ticket {
+					source: TicketError::UnsupportedVersion { .. }
+				}
+			),
 			"{err:?}"
 		);
 	}
@@ -862,7 +863,12 @@ mod tests {
 		.err()
 		.unwrap();
 		assert!(
-			matches!(err, EnrolError::Refused(Refusal::ChannelBindingRequired)),
+			matches!(
+				err,
+				EnrolError::Refused {
+					refusal: Refusal::ChannelBindingRequired
+				}
+			),
 			"{err:?}"
 		);
 		assert_eq!(server.join().unwrap().len(), 1);
@@ -882,7 +888,7 @@ mod tests {
 		.await
 		.err()
 		.unwrap();
-		let EnrolError::Refused(refusal) = err else {
+		let EnrolError::Refused { refusal } = err else {
 			panic!("expected a refusal, got {err:?}");
 		};
 		assert_eq!(
@@ -910,7 +916,7 @@ mod tests {
 		.await
 		.err()
 		.unwrap();
-		let EnrolError::Refused(refusal) = err else {
+		let EnrolError::Refused { refusal } = err else {
 			panic!("expected a refusal, got {err:?}");
 		};
 		assert_eq!(
@@ -936,7 +942,7 @@ mod tests {
 		.await
 		.err()
 		.unwrap();
-		let EnrolError::Refused(refusal) = err else {
+		let EnrolError::Refused { refusal } = err else {
 			panic!("expected a refusal, got {err:?}");
 		};
 		assert_eq!(
