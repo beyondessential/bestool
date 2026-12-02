@@ -127,6 +127,7 @@ At the end: no `semicolon_in_expressions_from_non_local_macros` warnings anywher
 
 Library crates go bottom-up in dependency order, so each crate's call sites are written against its dependencies' final error types.
 Within a crate, one commit per module (or per small group of related modules).
+Conversions run as parallel agents; each works in its own worktree and its commits are cherry-picked onto the card branch, so Workhorse's end-of-turn commit never sweeps up half-done work from several crates.
 
 ### Foundations
 
@@ -140,32 +141,32 @@ Within a crate, one commit per module (or per small group of related modules).
 
 ### postgres
 
-- [ ] `src/pool/url.rs`, `src/pool.rs`: error enums; the rustls / `tokio_postgres::Error` downcasts in `pool.rs` stay as `source()` downcasts.
-- [ ] `src/pool/manager.rs`: thiserror + `Diagnostic` derive becomes a snafu enum.
-- [ ] `src/error.rs`: `PgDatabaseError` drops `Diagnostic`, `NamedSource` and `SourceSpan`, keeps the query and byte offset, and renders the snippet with annotate-snippets in `Display` (plain renderer by default, styled through an explicit terminal-facing formatter).
-- [ ] `src/error.rs`: `format_miette_error` replaced by a formatter over the crate's error type that finds a `PgDatabaseError` in the chain; `format_error` / `format_db_error` keep their callers.
-- [ ] `src/error.rs` tests: rewrite the tests that build `miette::Report`s to assert the rendered snippet for a single-line query, a multi-line query, and a position past the end of the query.
+- [x] `src/pool/url.rs`, `src/pool.rs`: error enums; the rustls / `tokio_postgres::Error` downcasts in `pool.rs` stay as `source()` downcasts.
+- [x] `src/pool/manager.rs`: thiserror + `Diagnostic` derive becomes a snafu enum.
+- [x] `src/error.rs`: `PgDatabaseError` drops `Diagnostic`, `NamedSource` and `SourceSpan`, keeps the query and byte offset, and renders the snippet with annotate-snippets in `Display` (plain renderer by default, styled through an explicit terminal-facing formatter).
+- [x] `src/error.rs`: `format_miette_error` replaced by a formatter over the crate's error type that finds a `PgDatabaseError` in the chain; `format_error` / `format_db_error` keep their callers.
+- [x] `src/error.rs` tests: rewrite the tests that build `miette::Report`s to assert the rendered snippet for a single-line query, a multi-line query, and a position past the end of the query.
 
 ### rpi-st7789v2-driver
 
-- [ ] `src/error.rs`: thiserror enum becomes snafu, `help` strings folded into display text where they add something; drop the `miette` feature and dependency; raise `rust-version`.
+- [x] `src/error.rs`: thiserror enum becomes snafu, `help` strings folded into display text where they add something; drop the `miette` feature and dependency; raise `rust-version`.
 
 ### improv-wifi
 
-- [ ] `src/error.rs`, `src/rpc/parse.rs`: thiserror enums become snafu.
+- [x] `src/error.rs`, `src/rpc/parse.rs`: thiserror enums become snafu.
 
 ### kopia
 
-- [ ] `src/barman/`: the thiserror types in `archive.rs`, `client.rs`, `client/error.rs`, `codec.rs`, `destination.rs`, `fetch.rs`, `history.rs`, `layout.rs`, `name.rs`, `reach.rs` become snafu; the `barman` feature's `dep:thiserror` goes.
-- [ ] `src/lib.rs`, `src/proxy/stream.rs`, `src/cache.rs`, `src/barman/client/list.rs`: error enums for the miette sites.
+- [x] `src/barman/`: the thiserror types in `archive.rs`, `client.rs`, `client/error.rs`, `codec.rs`, `destination.rs`, `fetch.rs`, `history.rs`, `layout.rs`, `name.rs`, `reach.rs` become snafu; the `barman` feature's `dep:thiserror` goes.
+- [x] `src/lib.rs`, `src/proxy/stream.rs`, `src/cache.rs`, `src/barman/client/list.rs`: error enums for the miette sites.
 
 ### algae-cli
 
-- [ ] `src/keys.rs`, `src/files.rs`, `src/streams.rs`, `src/passphrases.rs`, `src/lib.rs`: typed error enums.
-- [ ] `src/cli/{decrypt,encrypt,keygen,protect,reveal}.rs`: command entry points return `bes-errors`'s application type.
-- [ ] `src/main.rs`: `#[snafu::report]`; drop `miette`'s `fancy` feature.
-- [ ] `src/lib.rs` doc examples rewritten for the new API.
-- [ ] Raise `rust-version`.
+- [x] `src/keys.rs`, `src/files.rs`, `src/streams.rs`, `src/passphrases.rs`, `src/lib.rs`: typed error enums.
+- [x] `src/cli/{decrypt,encrypt,keygen,protect,reveal}.rs`: command entry points return `bes-errors`'s application type.
+- [x] `src/main.rs`: `#[snafu::report]`; drop `miette`'s `fancy` feature.
+- [x] `src/lib.rs` doc examples rewritten for the new API.
+- [x] Raise `rust-version`.
 
 ### canopy
 
