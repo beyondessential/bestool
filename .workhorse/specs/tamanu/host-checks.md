@@ -63,6 +63,7 @@ Each filesystem is one instance, keyed as [a filesystem mounted more than once](
 
 On Linux, a filesystem counts as encrypted when every device beneath it sits on a LUKS volume, whatever is stacked between them; one spanning an encrypted and a plain device does not.
 Its instance carries how that volume is unlocked at boot, as `unlock`: `tpm`, `keyfile`, or `empty` for an empty passphrase, where the machine's crypttab names one, else `unknown`.
+The `unlock` is what the crypttab declares; the volume's key slots are not read, so a key left enrolled beside the declared one is not seen.
 On Windows, a drive counts as encrypted when BitLocker protection is on; a drive whose protection is suspended, or a machine without BitLocker, counts as not encrypted.
 
 An encrypted filesystem passes, with `encryption` in its detail naming `luks` or `bitlocker`.
