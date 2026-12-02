@@ -1441,15 +1441,6 @@ mod tests {
 		assert!(!applied_without_stamping(&applied_key(&rebuilt)));
 	}
 
-	/// A loopback socket nothing is listening on, so the tailnet probe refuses
-	/// at once and the client takes the device credential's path.
-	fn closed_url() -> String {
-		let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback socket");
-		let addr = listener.local_addr().expect("the socket's address");
-		drop(listener);
-		format!("http://{addr}")
-	}
-
 	/// A canopy on loopback answering one request per connection, in order, and
 	/// recording the request lines it was asked. The answers are built against
 	/// the URL it ends up on, which is the origin an offer has to name.
@@ -2002,9 +1993,7 @@ mod tests {
 		const SQL: &str = "DROP SCHEMA IF EXISTS reporting CASCADE;\nCREATE SCHEMA reporting;\n";
 
 		let _turn = one_at_a_time().await;
-		let Some(ctx) = probe_ctx(database, "9.62.0").await else {
-			return None;
-		};
+		let ctx = probe_ctx(database, "9.62.0").await?;
 		let admin = admin_connection().await.expect("the probe database exists");
 		let roles = format!(
 			"DROP ROLE IF EXISTS \"{MONITOR}\"; DROP ROLE IF EXISTS \"{OWNER}\"; \
