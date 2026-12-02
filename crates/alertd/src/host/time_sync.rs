@@ -4,6 +4,7 @@
 
 use tokio::process::Command;
 
+use super::CommandError;
 use crate::check::Check;
 
 const NAME: &str = "time_sync";
@@ -73,11 +74,9 @@ pub fn grade(reading: Reading) -> Check {
 }
 
 async fn gather_linux() -> Result<Reading, Check> {
-	let output = match Command::new("timedatectl")
-		.args(["show", "-p", "NTPSynchronized", "--value"])
-		.output()
-		.await
-	{
+	let mut cmd = Command::new("timedatectl");
+	cmd.args(["show", "-p", "NTPSynchronized", "--value"]);
+	let output = match super::output(cmd).await {
 		Ok(o) if o.status.success() => o,
 		Ok(o) => {
 			return Err(Check::broken(
@@ -90,7 +89,14 @@ async fn gather_linux() -> Result<Reading, Check> {
 				),
 			));
 		}
-		Err(e) => {
+		Err(e @ CommandError::TimedOut(_)) => {
+			return Err(Check::broken(
+				NAME,
+				"timedatectl did not answer",
+				format!("`timedatectl show` {e}"),
+			));
+		}
+		Err(e @ CommandError::Io(_)) => {
 			return Err(Check::broken(
 				NAME,
 				"timedatectl unavailable",
@@ -133,11 +139,9 @@ fn parse_timedatectl(stdout: &str) -> Option<bool> {
 /// If neither line is present (older Windows builds, locked-down configs), the
 /// state cannot be told and the check is broken rather than guessing.
 async fn gather_windows() -> Result<Reading, Check> {
-	let output = match Command::new("w32tm")
-		.args(["/query", "/status"])
-		.output()
-		.await
-	{
+	let mut cmd = Command::new("w32tm");
+	cmd.args(["/query", "/status"]);
+	let output = match super::output(cmd).await {
 		Ok(o) if o.status.success() => o,
 		Ok(o) => {
 			return Err(Check::broken(
@@ -150,7 +154,14 @@ async fn gather_windows() -> Result<Reading, Check> {
 				),
 			));
 		}
-		Err(e) => {
+		Err(e @ CommandError::TimedOut(_)) => {
+			return Err(Check::broken(
+				NAME,
+				"w32tm did not answer",
+				format!("`w32tm /query /status` {e}"),
+			));
+		}
+		Err(e @ CommandError::Io(_)) => {
 			return Err(Check::broken(
 				NAME,
 				"w32tm unavailable",

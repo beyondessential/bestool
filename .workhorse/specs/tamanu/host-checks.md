@@ -23,7 +23,8 @@ A consumer supplies the inputs that depend on the software it runs, as each chec
 A host check that does not apply to the machine reports skipped: the platform is one it does not run on, or the thing it grades is not present, such as Tailscale not being installed or no BTRFS filesystem being mounted.
 
 A host check that applies but cannot determine its result reports broken, with a reason saying what could not be read.
-This includes a source it reads being missing, failing, refusing it for want of privilege, or returning output it cannot interpret.
+This includes a source it reads being missing, failing, refusing it for want of privilege, not answering in time, or returning output it cannot interpret.
+A command a host check runs that does not answer in time is stopped, so a command that hangs, such as one reading a stale network mount, holds neither the check nor the consumer that asked.
 
 A check that finds a problem in what it could read reports that problem, whatever else it could not read.
 One that finds no problem in what it could read, but could not read all it grades, reports broken rather than passed.
