@@ -1,7 +1,9 @@
 use bestool_postgres::{stringify::get_value, text_cast::CellRef};
 use comfy_table::{Attribute, Cell, ColumnConstraint, Table, Width};
-use miette::{IntoDiagnostic, Result};
+use snafu::ResultExt as _;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
+
+use super::{Result, WriteOutputSnafu};
 
 pub async fn display<W: AsyncWrite + Unpin>(ctx: &mut super::DisplayContext<'_, W>) -> Result<()> {
 	// Determine which columns to display
@@ -45,7 +47,7 @@ pub async fn display<W: AsyncWrite + Unpin>(ctx: &mut super::DisplayContext<'_, 
 		ctx.writer
 			.write_all(header.as_bytes())
 			.await
-			.into_diagnostic()?;
+			.context(WriteOutputSnafu)?;
 
 		let mut table = Table::new();
 		crate::table::configure(&mut table);
@@ -107,8 +109,8 @@ pub async fn display<W: AsyncWrite + Unpin>(ctx: &mut super::DisplayContext<'_, 
 		ctx.writer
 			.write_all(table_output.as_bytes())
 			.await
-			.into_diagnostic()?;
+			.context(WriteOutputSnafu)?;
 	}
-	ctx.writer.flush().await.into_diagnostic()?;
+	ctx.writer.flush().await.context(WriteOutputSnafu)?;
 	Ok(())
 }

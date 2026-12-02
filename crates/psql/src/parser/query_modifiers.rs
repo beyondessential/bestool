@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 
-use miette::Result;
 use winnow::{
 	Parser,
 	ascii::{space0, space1},
@@ -23,7 +22,7 @@ pub(crate) enum QueryModifier {
 
 pub(crate) type QueryModifiers = HashSet<QueryModifier>;
 
-pub(crate) fn parse_query_modifiers(input: &str) -> Result<Option<(String, QueryModifiers)>> {
+pub(crate) fn parse_query_modifiers(input: &str) -> Option<(String, QueryModifiers)> {
 	let input = input.trim();
 
 	fn backslash_g(
@@ -137,15 +136,15 @@ pub(crate) fn parse_query_modifiers(input: &str) -> Result<Option<(String, Query
 
 			// `set` and `o` would both claim the one argument.
 			if has_set && has_output {
-				return Ok(None);
+				return None;
 			}
 			if has_set {
 				modifiers.insert(QueryModifier::VarSet { prefix: arg });
 			}
 
-			Ok(Some((sql.trim().to_string(), modifiers)))
+			Some((sql.trim().to_string(), modifiers))
 		}
-		Ok((_, None)) | Err(_) => Ok(None),
+		Ok((_, None)) | Err(_) => None,
 	}
 }
 
@@ -155,12 +154,12 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_semicolon_is_not_a_modifier() {
-		assert_eq!(parse_query_modifiers("SELECT * FROM users;").unwrap(), None);
+		assert_eq!(parse_query_modifiers("SELECT * FROM users;"), None);
 	}
 
 	#[test]
 	fn test_parse_query_modifiers_backslash_no_space() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gj").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gj");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -175,7 +174,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_backslash_g() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \g").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \g");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -190,7 +189,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gx() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gx").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gx");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -205,7 +204,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gset() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gset").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gset");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -216,7 +215,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gset_with_prefix() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gset myprefix").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gset myprefix");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -229,7 +228,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gxset() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxset").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxset");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -240,7 +239,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gxset_with_prefix() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxset myprefix").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxset myprefix");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -253,7 +252,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_with_whitespace() {
-		let result = parse_query_modifiers(r"  SELECT * FROM users  \gx  ").unwrap();
+		let result = parse_query_modifiers(r"  SELECT * FROM users  \gx  ");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -268,8 +267,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_multiline() {
-		let result =
-			parse_query_modifiers("SELECT *\nFROM users\nWHERE id = 1 \\gset var").unwrap();
+		let result = parse_query_modifiers("SELECT *\nFROM users\nWHERE id = 1 \\gset var");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT *\nFROM users\nWHERE id = 1");
@@ -282,7 +280,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_prefix_with_underscore() {
-		let result = parse_query_modifiers(r"SELECT count(*) FROM users \gset my_prefix_").unwrap();
+		let result = parse_query_modifiers(r"SELECT count(*) FROM users \gset my_prefix_");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT count(*) FROM users");
@@ -295,7 +293,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_case_insensitive_gx() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \Gx").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \Gx");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -310,7 +308,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_case_insensitive_gset() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \Gset prefix").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \Gset prefix");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -323,13 +321,13 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gxset_prefix_no_space() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxsetprefix").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxsetprefix");
 		assert!(result.is_none());
 	}
 
 	#[test]
 	fn test_parse_query_modifiers_gj() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gj").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gj");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -344,7 +342,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gjx() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gjx").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gjx");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -359,7 +357,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gxj() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxj").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxj");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -374,7 +372,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gjset() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gjset").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gjset");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -385,7 +383,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gxjset() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxjset var").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxjset var");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -398,7 +396,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gjxset() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gjxset prefix").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gjxset prefix");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -411,13 +409,13 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_wrong_case() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \GJ").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \GJ");
 		assert!(result.is_none());
 	}
 
 	#[test]
 	fn test_parse_query_modifiers_duplicate_modifiers() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxx").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxx");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -432,7 +430,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_duplicate_mixed() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gjjx").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gjjx");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -447,7 +445,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_all_modifiers() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxjset myvar").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxjset myvar");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -466,19 +464,19 @@ mod tests {
 			r"SELECT 1 \g out.txt",
 			r"SELECT 1 \gx out.txt",
 		] {
-			assert_eq!(parse_query_modifiers(input).unwrap(), None, "{input}");
+			assert_eq!(parse_query_modifiers(input), None, "{input}");
 		}
 	}
 
 	#[test]
 	fn test_parse_query_modifiers_no_terminator() {
-		let result = parse_query_modifiers("SELECT * FROM users").unwrap();
+		let result = parse_query_modifiers("SELECT * FROM users");
 		assert!(result.is_none());
 	}
 
 	#[test]
 	fn test_parse_query_modifiers_go() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \go /tmp/output.txt").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \go /tmp/output.txt");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -489,7 +487,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_go_relative_path() {
-		let result = parse_query_modifiers(r"SELECT 1 \go ./output/result.txt").unwrap();
+		let result = parse_query_modifiers(r"SELECT 1 \go ./output/result.txt");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT 1");
@@ -500,13 +498,13 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_go_uppercase() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gO /tmp/output.txt").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gO /tmp/output.txt");
 		assert!(result.is_none());
 	}
 
 	#[test]
 	fn test_parse_query_modifiers_gxo() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxo /tmp/output.txt").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxo /tmp/output.txt");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -518,7 +516,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gjo() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gjo /tmp/output.json").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gjo /tmp/output.json");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -530,7 +528,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gxjo() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxjo /tmp/output.json").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxjo /tmp/output.json");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -543,7 +541,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_go_without_path() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \go").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \go");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -557,7 +555,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gv() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gv").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gv");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -566,7 +564,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gvx() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gvx").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gvx");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -576,7 +574,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gxv() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxv").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxv");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -586,7 +584,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gz() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gz").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gz");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -595,7 +593,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gzx() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gzx").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gzx");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
@@ -605,7 +603,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gp() {
-		let result = parse_query_modifiers(r"SELECT name FROM users \gp").unwrap();
+		let result = parse_query_modifiers(r"SELECT name FROM users \gp");
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT name FROM users");
 		assert!(mods.contains(&QueryModifier::Plain));
@@ -614,7 +612,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gs() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gs").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gs");
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
 		assert!(mods.contains(&QueryModifier::Sql));
@@ -623,7 +621,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gsx() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gsx").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gsx");
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
 		assert!(mods.contains(&QueryModifier::Sql));
@@ -632,7 +630,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gxs() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxs").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxs");
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
 		assert!(mods.contains(&QueryModifier::Sql));
@@ -642,7 +640,7 @@ mod tests {
 	#[test]
 	fn test_parse_query_modifiers_gset_not_sql() {
 		// `\gset` must still parse as the set keyword, not sql + leftover.
-		let result = parse_query_modifiers(r"SELECT * FROM users \gset").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gset");
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
 		assert!(!mods.contains(&QueryModifier::Sql));
@@ -652,7 +650,7 @@ mod tests {
 	#[test]
 	fn test_parse_query_modifiers_gsset() {
 		// sql modifier followed by the set keyword.
-		let result = parse_query_modifiers(r"SELECT * FROM users \gsset").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gsset");
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");
 		assert!(mods.contains(&QueryModifier::Sql));
@@ -661,7 +659,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_query_modifiers_gxz() {
-		let result = parse_query_modifiers(r"SELECT * FROM users \gxz").unwrap();
+		let result = parse_query_modifiers(r"SELECT * FROM users \gxz");
 		assert!(result.is_some());
 		let (sql, mods) = result.unwrap();
 		assert_eq!(sql, "SELECT * FROM users");

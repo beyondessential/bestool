@@ -1,7 +1,20 @@
-use std::process::Command;
+use std::{io, process::Command};
 
-use miette::{IntoDiagnostic as _, Result};
 use serde::{Deserialize, Serialize};
+use snafu::{ResultExt as _, Snafu, ensure};
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("running tailscale status"))]
+	RunTailscale { source: io::Error },
+	#[snafu(display("tailscale command failed"))]
+	TailscaleFailed,
+	#[snafu(display("parsing tailscale status"))]
+	ParseStatus { source: serde_json::Error },
+	#[snafu(display("no active tailscale peers found"))]
+	NoActivePeers,
+}
 
 /// Information about a Tailscale peer
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -13,18 +26,17 @@ pub struct TailscalePeer {
 }
 
 /// Get active Tailscale human peers
-pub fn get_active_peers() -> Result<Vec<TailscalePeer>> {
+pub fn get_active_peers() -> Result<Vec<TailscalePeer>, Error> {
 	let output = Command::new("tailscale")
 		.arg("status")
 		.arg("--json")
 		.output()
-		.into_diagnostic()?;
+		.context(RunTailscaleSnafu)?;
 
-	if !output.status.success() {
-		return Err(miette::miette!("tailscale command failed"));
-	}
+	ensure!(output.status.success(), TailscaleFailedSnafu);
 
-	let json: serde_json::Value = serde_json::from_slice(&output.stdout).into_diagnostic()?;
+	let json: serde_json::Value =
+		serde_json::from_slice(&output.stdout).context(ParseStatusSnafu)?;
 
 	let mut peers = Vec::new();
 
@@ -74,9 +86,6 @@ pub fn get_active_peers() -> Result<Vec<TailscalePeer>> {
 		}
 	}
 
-	if peers.is_empty() {
-		Err(miette::miette!("no active tailscale peers found"))
-	} else {
-		Ok(peers)
-	}
+	ensure!(!peers.is_empty(), NoActivePeersSnafu);
+	Ok(peers)
 }

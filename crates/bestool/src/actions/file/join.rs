@@ -1,24 +1,25 @@
 use std::{
-	io::{stderr, ErrorKind, IsTerminal},
+	io::{ErrorKind, IsTerminal, stderr},
 	path::{Path, PathBuf},
 	pin::Pin,
 	task::Poll,
 };
 
+use bes_errors::Result;
 use blake3::{Hash, Hasher};
 use bytes::Bytes;
 use clap::Parser;
-use futures::{future::join_all, stream, FutureExt, Stream, StreamExt as _, TryStreamExt as _};
+use futures::{FutureExt, Stream, StreamExt as _, TryStreamExt as _, future::join_all, stream};
 use indicatif::{ProgressBar, ProgressStyle};
-use miette::{bail, miette, IntoDiagnostic, Result, WrapErr};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tokio::{
-	fs::{self, remove_file, File},
-	io::{copy_buf, stdout, AsyncReadExt, AsyncWriteExt},
+	fs::{self, File, remove_file},
+	io::{AsyncReadExt, AsyncWriteExt, copy_buf, stdout},
 };
 use tokio_util::io::{ReaderStream, StreamReader};
 use tracing::{error, info, instrument};
 
-use super::{split::ChunkedMetadata, Context};
+use super::{Context, split::ChunkedMetadata};
 
 /// Join a split file.
 ///
@@ -54,14 +55,13 @@ pub async fn run(args: JoinArgs, _ctx: Context) -> Result<()> {
 	let full_sum = Hash::from_hex(
 		meta.full_sum
 			.strip_prefix("b3:")
-			.ok_or_else(|| miette!("full_sum has bad prefix"))?,
+			.whatever_context("full_sum has bad prefix")?,
 	)
-	.into_diagnostic()
-	.wrap_err("full_sum is in invalid format")?;
+	.whatever_context("full_sum is in invalid format")?;
 
 	let expected_bytes = meta.full_size;
 	if !verify_all_chunks_correct(&input, &meta).await {
-		bail!("some chunks missing or incomplete");
+		whatever!("some chunks missing or incomplete");
 	}
 
 	let pb = if stderr().is_terminal() {
@@ -86,7 +86,7 @@ pub async fn run(args: JoinArgs, _ctx: Context) -> Result<()> {
 			output.join(
 				input
 					.file_name()
-					.ok_or_else(|| miette!("input is not a filename"))?,
+					.whatever_context("input is not a filename")?,
 			)
 		} else {
 			output
@@ -94,12 +94,10 @@ pub async fn run(args: JoinArgs, _ctx: Context) -> Result<()> {
 
 		let mut file = File::create_new(&output)
 			.await
-			.into_diagnostic()
-			.wrap_err("opening output file")?;
+			.whatever_context("opening output file")?;
 		match copy_buf(&mut stream, &mut file)
 			.await
-			.into_diagnostic()
-			.wrap_err("writing to file")
+			.whatever_context("writing to file")
 		{
 			Err(err) => {
 				// best-effort cleanup
@@ -117,7 +115,7 @@ pub async fn run(args: JoinArgs, _ctx: Context) -> Result<()> {
 				let _ = remove_file(output).await;
 
 				pb.abandon();
-				bail!("expected {expected_bytes} bytes, got {bytes} bytes");
+				whatever!("expected {expected_bytes} bytes, got {bytes} bytes");
 			}
 			Ok(bytes) => {
 				pb.finish();
@@ -129,7 +127,7 @@ pub async fn run(args: JoinArgs, _ctx: Context) -> Result<()> {
 					drop(file);
 					let _ = remove_file(output).await;
 
-					bail!("bad checksum!\nexpected: {full_sum}\nobtained: {sum}");
+					whatever!("bad checksum!\nexpected: {full_sum}\nobtained: {sum}");
 				}
 
 				info!("wrote {bytes} bytes");
@@ -138,25 +136,25 @@ pub async fn run(args: JoinArgs, _ctx: Context) -> Result<()> {
 		}
 	} else if std::io::stdout().is_terminal() {
 		pb.finish_and_clear();
-		Err(miette!("stdout is a terminal, not writing data there")
-			.wrap_err("did you mean to write to a file? provide a second argument"))
+		whatever!(
+			"stdout is a terminal, not writing data there; did you mean to write to a file? provide a second argument"
+		)
 	} else {
 		let mut stdout = stdout();
 		let bytes = copy_buf(&mut stream, &mut stdout)
 			.await
-			.into_diagnostic()
-			.wrap_err("writing to file")?;
+			.whatever_context("writing to file")?;
 
 		if bytes != expected_bytes {
 			pb.abandon();
-			bail!("expected {expected_bytes} bytes, got {bytes} bytes");
+			whatever!("expected {expected_bytes} bytes, got {bytes} bytes");
 		}
 
 		pb.finish();
 
 		let sum = hasher.finalize();
 		if sum != full_sum {
-			bail!("bad checksum!\nexpected: {full_sum}\nobtained: {sum}");
+			whatever!("bad checksum!\nexpected: {full_sum}\nobtained: {sum}");
 		}
 
 		info!("wrote {bytes} bytes");
@@ -170,16 +168,14 @@ const MAX_METADATA_SIZE: u64 = 1024 * 1024; // 1 mibibyte, should be 100x more t
 async fn parse_metadata(input: &Path) -> Result<ChunkedMetadata> {
 	let mut file = File::open(input.join("metadata.json"))
 		.await
-		.into_diagnostic()
-		.wrap_err("open metadata.json")?;
+		.whatever_context("open metadata.json")?;
 	let file_size = file
 		.metadata()
 		.await
-		.into_diagnostic()
-		.wrap_err("read metadata.json size")?
+		.whatever_context("read metadata.json size")?
 		.len();
 	if file_size > MAX_METADATA_SIZE {
-		bail!("metadata.json is way too large, this is a trap / not a valid chunked file");
+		whatever!("metadata.json is way too large, this is a trap / not a valid chunked file");
 	}
 
 	// UNWRAP: MAX_METADATA_SIZE is always under a usize on supported archs
@@ -187,15 +183,12 @@ async fn parse_metadata(input: &Path) -> Result<ChunkedMetadata> {
 	let bytes = file
 		.read_to_end(&mut json)
 		.await
-		.into_diagnostic()
-		.wrap_err("read metadata.json")?;
+		.whatever_context("read metadata.json")?;
 	if file_size != u64::try_from(bytes).unwrap() {
 		// UNWRAP above: if we hit that unwrap we've read so much data we should have crashed
-		bail!("metadata.json read was interrupted, expected {file_size} bytes and got {bytes}");
+		whatever!("metadata.json read was interrupted, expected {file_size} bytes and got {bytes}");
 	}
-	serde_json::from_slice(&json)
-		.into_diagnostic()
-		.wrap_err("parse metadata.json")
+	serde_json::from_slice(&json).whatever_context("parse metadata.json")
 }
 
 /// Check all chunks for existence, size match, and checksum format (no checksum verification)
@@ -231,7 +224,13 @@ async fn verify_all_chunks_correct(input: &Path, meta: &ChunkedMetadata) -> bool
 					return false;
 				};
 				if let Err(err) = Hash::from_hex(sum) {
-					error!(n, filename, sum, "chunk sum not in right format: {err}");
+					error!(
+						n,
+						filename,
+						sum,
+						"chunk sum not in right format: {}",
+						bes_errors::one_line(&err)
+					);
 					return false;
 				}
 

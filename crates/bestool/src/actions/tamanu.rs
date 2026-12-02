@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 
+use bes_errors::Result;
 use clap::{Parser, Subcommand};
-use miette::Result;
-use node_semver::Version;
+use semver::Version;
+use snafu::ResultExt as _;
 
 use crate::args::Args;
 
@@ -101,11 +102,15 @@ super::subcommands! {
 }
 
 pub async fn find_tamanu(args: &TamanuArgs) -> Result<(Version, PathBuf)> {
-	_find_tamanu(args.root.as_deref()).await
+	_find_tamanu(args.root.as_deref())
+		.await
+		.whatever_context("finding the Tamanu install")
 }
 
 /// Like [`find_tamanu`], but `Ok(None)` when the host has no Tamanu at all,
 /// for callers that can do something useful anyway (e.g. the doctor).
 pub async fn try_find_tamanu(args: &TamanuArgs) -> Result<Option<(Version, PathBuf)>> {
-	bestool_tamanu::try_find_tamanu(args.root.as_deref()).await
+	bestool_tamanu::try_find_tamanu(args.root.as_deref())
+		.await
+		.whatever_context("looking for a Tamanu install")
 }

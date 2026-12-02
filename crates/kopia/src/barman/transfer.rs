@@ -169,9 +169,9 @@ pub(super) async fn decode<T: Send + 'static>(
 			chunk: Bytes::new(),
 		};
 		let mut decoded = decoder(compression, reader).map_err(|err| match err {
-			DecoderError::Io(err) => TransferError::Decode(err),
-			DecoderError::Unsupported(unsupported) => {
-				TransferError::Decode(io::Error::new(io::ErrorKind::Unsupported, unsupported))
+			DecoderError::Io { source } => TransferError::Decode(source),
+			DecoderError::Unsupported { source } => {
+				TransferError::Decode(io::Error::new(io::ErrorKind::Unsupported, source))
 			}
 		})?;
 		work(&mut decoded)
@@ -264,7 +264,9 @@ pub(super) mod tests {
 			.map(|chunk| Ok(Bytes::copy_from_slice(chunk)))
 			.collect();
 		if fail {
-			chunks.push_back(Err(Error::Transport("connection reset".into())));
+			chunks.push_back(Err(Error::Transport {
+				source: "connection reset".into(),
+			}));
 		}
 		Chunks(chunks).boxed()
 	}
@@ -340,7 +342,7 @@ pub(super) mod tests {
 		.await;
 		assert!(matches!(
 			result,
-			Err(TransferError::Request(Error::Transport(_)))
+			Err(TransferError::Request(Error::Transport { .. }))
 		));
 	}
 

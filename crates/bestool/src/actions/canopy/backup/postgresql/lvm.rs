@@ -11,8 +11,9 @@
 
 use std::path::{Path, PathBuf};
 
+use bes_errors::Result;
 use jiff::Timestamp;
-use miette::{Context as _, Result, bail, miette};
+use snafu::{ResultExt as _, whatever};
 use tracing::{info, warn};
 
 use super::{
@@ -53,7 +54,7 @@ fn parse_vg_lv(output: &str) -> Result<(String, String)> {
 	let mut fields = output.split_whitespace();
 	match (fields.next(), fields.next()) {
 		(Some(vg), Some(lv)) => Ok((vg.to_owned(), lv.to_owned())),
-		_ => bail!("could not parse vg/lv from lvs output: {output:?}"),
+		_ => whatever!("could not parse vg/lv from lvs output: {output:?}"),
 	}
 }
 
@@ -107,11 +108,7 @@ pub async fn prepare(
 	snapshot.lv = snapshot_lv.clone();
 
 	// Thin snapshots carry the activation-skip flag; -K overrides it.
-	sys::run_ok(
-		"lvchange",
-		&["-ay", "-K", &format!("{vg}/{snapshot_lv}")],
-	)
-	.await?;
+	sys::run_ok("lvchange", &["-ay", "-K", &format!("{vg}/{snapshot_lv}")]).await?;
 
 	sys::mkdir(&kopia_mount).await?;
 	if let Some(parent) = kopia_mount.parent() {
@@ -141,10 +138,12 @@ pub async fn teardown(snapshot: Snapshot) -> Result<()> {
 	if !snapshot.lv.is_empty() {
 		let target = format!("{}/{}", snapshot.vg, snapshot.lv);
 		let _ = sys::run_ok("lvchange", &["-an", &target]).await;
-		let _ = sys::run_ok("lvremove", &["-f", &target])
-			.await
-			.map_err(|err| miette!("removing snapshot LV {target}: {err}"))
-			.inspect_err(|err| warn!("{err}"));
+		if let Err(err) = sys::run_ok("lvremove", &["-f", &target]).await {
+			warn!(
+				"removing snapshot LV {target}: {}",
+				bes_errors::one_line(&err)
+			);
+		}
 	}
 	Ok(())
 }
@@ -156,7 +155,13 @@ pub async fn teardown(snapshot: Snapshot) -> Result<()> {
 fn held_snapshot_name(id: &str) -> String {
 	let sanitised: String = id
 		.chars()
-		.map(|c| if c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | '.' | '-') { c } else { '-' })
+		.map(|c| {
+			if c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | '.' | '-') {
+				c
+			} else {
+				'-'
+			}
+		})
 		.collect();
 	format!("{HELD_INFIX}{sanitised}")
 }
@@ -170,11 +175,15 @@ pub async fn hold(
 	snapshot: Snapshot,
 	id: &str,
 	source: &Path,
-) -> Result<(PathBuf, HeldCapture, Option<super::super::hold::DivergenceMark>)> {
+) -> Result<(
+	PathBuf,
+	HeldCapture,
+	Option<super::super::hold::DivergenceMark>,
+)> {
 	let rel = source
 		.strip_prefix(&snapshot.kopia_mount)
-		.map_err(|_| {
-			miette!(
+		.with_whatever_context(|_| {
+			format!(
 				"{} is not under the capture's mount {}",
 				source.display(),
 				snapshot.kopia_mount.display()
@@ -182,7 +191,7 @@ pub async fn hold(
 		})?
 		.to_path_buf();
 	if snapshot.lv.is_empty() {
-		bail!("the capture has no snapshot volume to hold");
+		whatever!("the capture has no snapshot volume to hold");
 	}
 
 	let held_lv = held_snapshot_name(id);
@@ -193,12 +202,11 @@ pub async fn hold(
 	sys::umount(&snapshot.kopia_mount).await;
 	sys::rmdir(&snapshot.kopia_mount).await;
 
-	sys::run_ok(
-		"lvrename",
-		&[&snapshot.vg, &snapshot.lv, &held_lv],
-	)
-	.await
-	.wrap_err_with(|| format!("renaming {}/{} to {held_lv}", snapshot.vg, snapshot.lv))?;
+	sys::run_ok("lvrename", &[&snapshot.vg, &snapshot.lv, &held_lv])
+		.await
+		.with_whatever_context(|_| {
+			format!("renaming {}/{} to {held_lv}", snapshot.vg, snapshot.lv)
+		})?;
 	info!(hold = %id, vg = %snapshot.vg, lv = %held_lv, "held thin-LVM snapshot");
 
 	let capture = HeldCapture::Lvm {
@@ -225,7 +233,7 @@ pub async fn hold(
 		// The capture itself survived the rename, so release what we can name and
 		// report the failure rather than stranding an LV nothing records.
 		let _ = release(&capture).await;
-		return Err(err).wrap_err("mounting the held snapshot");
+		return Err(err).whatever_context("mounting the held snapshot");
 	}
 
 	// Thin LVM keeps its change history as block mappings rather than as a
@@ -261,7 +269,7 @@ fn reattach_options(fstype: &str) -> String {
 /// never carried it.
 pub async fn reattach_held(vg: &str, lv: &str, mount: &Path) -> Result<()> {
 	if !held_present(vg, lv).await {
-		bail!(
+		whatever!(
 			"the held volume {vg}/{lv} is not there, so there is nothing to mount: \
 			 this hold is not a rollback point"
 		);
@@ -272,7 +280,7 @@ pub async fn reattach_held(vg: &str, lv: &str, mount: &Path) -> Result<()> {
 	// what is already active is not an error.
 	sys::run_ok("lvchange", &["-ay", "-K", &format!("{vg}/{lv}")])
 		.await
-		.wrap_err_with(|| format!("activating {vg}/{lv}"))?;
+		.with_whatever_context(|_| format!("activating {vg}/{lv}"))?;
 
 	if sys::is_mountpoint(mount).await {
 		return Ok(());
@@ -280,7 +288,7 @@ pub async fn reattach_held(vg: &str, lv: &str, mount: &Path) -> Result<()> {
 
 	let fstype = sys::capture("blkid", &["-o", "value", "-s", "TYPE", &device])
 		.await
-		.wrap_err_with(|| format!("reading the filesystem type of {device}"))?
+		.with_whatever_context(|_| format!("reading the filesystem type of {device}"))?
 		.trim()
 		.to_owned();
 
@@ -299,7 +307,7 @@ pub async fn reattach_held(vg: &str, lv: &str, mount: &Path) -> Result<()> {
 		],
 	)
 	.await
-	.wrap_err_with(|| format!("mounting {device} at {}", mount.display()))
+	.with_whatever_context(|_| format!("mounting {device} at {}", mount.display()))
 }
 
 /// Release a capture that was promoted to a hold: the same teardown, rebuilt from
@@ -323,7 +331,11 @@ async fn reap_stale(vg: &str, kopia_mount: &std::path::Path) {
 	let Ok(list) = sys::capture("lvs", &["--noheadings", "-o", "lv_name", vg]).await else {
 		return;
 	};
-	for name in list.lines().map(str::trim).filter(|n| n.starts_with(SNAPSHOT_INFIX)) {
+	for name in list
+		.lines()
+		.map(str::trim)
+		.filter(|n| n.starts_with(SNAPSHOT_INFIX))
+	{
 		let target = format!("{vg}/{name}");
 		let _ = sys::run_ok("lvchange", &["-an", &target]).await;
 		let _ = sys::run_ok("lvremove", &["-f", &target]).await;

@@ -11,12 +11,34 @@
 //! tamanu container, `podman cp` the file out, and parse it.
 
 use std::{
-	path::Path,
+	io,
+	path::{Path, PathBuf},
 	sync::{Mutex, OnceLock},
 };
 
-use miette::{IntoDiagnostic, Result, miette};
+use snafu::{ResultExt as _, Snafu};
 use tracing::{debug, instrument, trace};
+
+/// Why a config file bundled in the running container could not be read.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("creating a temporary directory"))]
+	TempDir { source: io::Error },
+	#[snafu(display("running podman cp {src}"))]
+	SpawnPodmanCp { src: String, source: io::Error },
+	#[snafu(display("podman cp {src} failed: {stderr}"))]
+	PodmanCp { src: String, stderr: String },
+	#[snafu(display("reading {}", path.display()))]
+	ReadCopied { path: PathBuf, source: io::Error },
+	#[snafu(display("bundled {file} is not utf-8"))]
+	NotUtf8 {
+		file: String,
+		source: std::str::Utf8Error,
+	},
+	#[snafu(display("parsing bundled {file}"))]
+	Parse { file: String, source: json5::Error },
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ContainerSource {
@@ -74,13 +96,13 @@ pub(super) fn package_from_container_name(name: &str) -> Option<&'static str> {
 ///
 /// Returns the raw bytes; the caller is responsible for parsing.
 #[instrument(level = "debug")]
-pub(super) fn copy_bundled_config(source: &ContainerSource, file: &str) -> Result<Vec<u8>> {
+pub(super) fn copy_bundled_config(source: &ContainerSource, file: &str) -> Result<Vec<u8>, Error> {
 	let src = format!(
 		"{}:/app/packages/{}/config/{}",
 		source.container, source.package, file
 	);
 
-	let tmp = tempfile::tempdir().into_diagnostic()?;
+	let tmp = tempfile::tempdir().context(TempDirSnafu)?;
 	let dest = tmp.path().join(file);
 
 	let output = duct::cmd!("podman", "cp", &src, &dest)
@@ -88,15 +110,15 @@ pub(super) fn copy_bundled_config(source: &ContainerSource, file: &str) -> Resul
 		.stdout_capture()
 		.unchecked()
 		.run()
-		.into_diagnostic()?;
+		.context(SpawnPodmanCpSnafu { src: &src })?;
 
 	if !output.status.success() {
 		let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
 		debug!(status = ?output.status, %stderr, "podman cp failed");
-		return Err(miette!("podman cp {src} failed: {stderr}"));
+		return PodmanCpSnafu { src, stderr }.fail();
 	}
 
-	std::fs::read(&dest).into_diagnostic()
+	std::fs::read(&dest).context(ReadCopiedSnafu { path: dest })
 }
 
 /// Best-effort fetch of `file` from the running tamanu container's bundled
@@ -106,7 +128,7 @@ pub(super) fn copy_bundled_config(source: &ContainerSource, file: &str) -> Resul
 pub(super) fn read_bundled_config(
 	package: Option<&str>,
 	file: &str,
-) -> Option<Result<serde_json::Value>> {
+) -> Option<Result<serde_json::Value, Error>> {
 	let source = detect_running()?;
 
 	if let Some(want) = package
@@ -119,17 +141,16 @@ pub(super) fn read_bundled_config(
 	let bytes = match copy_bundled_config(&source, file) {
 		Ok(bytes) => bytes,
 		Err(err) => {
-			debug!(%err, "failed to extract bundled config from container");
+			debug!(err = %bes_errors::one_line(&err), "failed to extract bundled config from container");
 			return None;
 		}
 	};
 
-	let text = match std::str::from_utf8(&bytes) {
-		Ok(text) => text,
-		Err(err) => return Some(Err(miette!("bundled {file} is not utf-8: {err}"))),
-	};
-
-	Some(json5::from_str(text).into_diagnostic())
+	Some(
+		std::str::from_utf8(&bytes)
+			.context(NotUtf8Snafu { file })
+			.and_then(|text| json5::from_str(text).context(ParseSnafu { file })),
+	)
 }
 
 /// Used by the loader so callers don't accidentally invoke the fallback on

@@ -1,6 +1,6 @@
 use std::future::Future;
 
-use crate::{Capabilities, Error};
+use crate::{Capabilities, Error, error::UnknownSnafu};
 
 /// Information returned by the Device Info command (`0x03`).
 ///
@@ -78,7 +78,7 @@ pub trait WifiConfigurator: Send + Sync + 'static {
 
 	/// Set the device name. Default: returns [`Error::Unknown`]; override if supported.
 	fn set_device_name(&self, _name: String) -> impl Future<Output = Result<(), Error>> + Send {
-		async { Err(Error::Unknown) }
+		async { UnknownSnafu.fail() }
 	}
 
 	/// Provision the device with the given Wi-Fi credentials.

@@ -2,11 +2,12 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Stdio;
 
+use bes_errors::Result;
 use bestool_kopia::{SnapshotSelectorArgs, short_id};
 use clap::Parser;
-use miette::{Context as _, IntoDiagnostic as _, Result};
+use snafu::ResultExt as _;
 #[cfg(not(unix))]
-use miette::bail;
+use snafu::whatever;
 
 use super::{
 	KopiaArgs,
@@ -40,7 +41,8 @@ pub async fn run(args: MountArgs, ctx: Context) -> Result<()> {
 
 	let chosen = args
 		.selector
-		.resolve(&bin, current_hostname(), "Choose a snapshot to mount")?;
+		.resolve(&bin, current_hostname(), "Choose a snapshot to mount")
+		.whatever_context("choosing a snapshot")?;
 
 	if args.background {
 		mount_background(&bin, &chosen.id, &args.mountpoint)
@@ -61,8 +63,7 @@ fn mount_foreground(bin: &Path, snapshot_id: &str, mountpoint: &Path) -> Result<
 		.arg(mountpoint)
 		.env("KOPIA_CHECK_FOR_UPDATES", "false")
 		.status()
-		.into_diagnostic()
-		.wrap_err_with(|| format!("invoking {}", bin.display()))?;
+		.with_whatever_context(|_| format!("invoking {}", bin.display()))?;
 	if !status.success() {
 		std::process::exit(status.code().unwrap_or(1));
 	}
@@ -86,8 +87,7 @@ fn mount_background(bin: &Path, snapshot_id: &str, mountpoint: &Path) -> Result<
 		.stdout(Stdio::null())
 		.stderr(Stdio::null())
 		.spawn()
-		.into_diagnostic()
-		.wrap_err("spawning `setsid --fork`; install util-linux if missing")?;
+		.whatever_context("spawning `setsid --fork`; install util-linux if missing")?;
 	println!(
 		"Mounted snapshot {} at {} in the background; the kopia process detached via setsid (parent setsid pid {})",
 		short_id(snapshot_id),
@@ -99,5 +99,5 @@ fn mount_background(bin: &Path, snapshot_id: &str, mountpoint: &Path) -> Result<
 
 #[cfg(not(unix))]
 fn mount_background(_bin: &Path, _snapshot_id: &str, _mountpoint: &Path) -> Result<()> {
-	bail!("--background mounts are only supported on Unix");
+	whatever!("--background mounts are only supported on Unix");
 }

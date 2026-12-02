@@ -163,7 +163,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_no_params() {
-		let result = parse_metacommand(r"\re show").unwrap();
+		let result = parse_metacommand(r"\re show");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -181,7 +181,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_with_n() {
-		let result = parse_metacommand(r"\re show n=5").unwrap();
+		let result = parse_metacommand(r"\re show n=5");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -199,7 +199,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_with_format() {
-		let result = parse_metacommand(r"\re show format=json").unwrap();
+		let result = parse_metacommand(r"\re show format=json");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -228,7 +228,7 @@ mod tests {
 		];
 
 		for (name, expected) in formats {
-			let result = parse_metacommand(&format!(r"\re show format={}", name)).unwrap();
+			let result = parse_metacommand(&format!(r"\re show format={}", name));
 			assert!(matches!(
 				result,
 				Some(Metacommand::Result {
@@ -252,7 +252,7 @@ mod tests {
 			("sql", ResultFormat::Sql),
 			("sql-expanded", ResultFormat::SqlExpanded),
 		] {
-			let result = parse_metacommand(&format!(r"\re show format={name}")).unwrap();
+			let result = parse_metacommand(&format!(r"\re show format={name}"));
 			assert!(
 				matches!(
 					result,
@@ -267,7 +267,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_with_to() {
-		let result = parse_metacommand(r"\re show to=output.json").unwrap();
+		let result = parse_metacommand(r"\re show to=output.json");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -285,7 +285,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_with_cols() {
-		let result = parse_metacommand(r"\re show cols=col1,col2,col3").unwrap();
+		let result = parse_metacommand(r"\re show cols=col1,col2,col3");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -303,7 +303,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_with_limit() {
-		let result = parse_metacommand(r"\re show limit=10").unwrap();
+		let result = parse_metacommand(r"\re show limit=10");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -321,7 +321,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_with_offset() {
-		let result = parse_metacommand(r"\re show offset=5").unwrap();
+		let result = parse_metacommand(r"\re show offset=5");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -339,7 +339,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_multiple_params_any_order() {
-		let result = parse_metacommand(r"\re show format=csv n=3 limit=100 offset=10").unwrap();
+		let result = parse_metacommand(r"\re show format=csv n=3 limit=100 offset=10");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -357,7 +357,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_different_order() {
-		let result = parse_metacommand(r"\re show limit=50 format=expanded n=2").unwrap();
+		let result = parse_metacommand(r"\re show limit=50 format=expanded n=2");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -377,8 +377,7 @@ mod tests {
 	fn test_parse_re_show_all_params() {
 		let result = parse_metacommand(
 			r"\re show n=1 format=json-pretty to=/tmp/out.json cols=id,name limit=20 offset=5",
-		)
-		.unwrap();
+		);
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -396,19 +395,19 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_show_invalid_format() {
-		let result = parse_metacommand(r"\re show format=invalid").unwrap();
+		let result = parse_metacommand(r"\re show format=invalid");
 		assert!(matches!(result, Some(Metacommand::Help)));
 	}
 
 	#[test]
 	fn test_parse_re_show_invalid_param() {
-		let result = parse_metacommand(r"\re show invalid=value").unwrap();
+		let result = parse_metacommand(r"\re show invalid=value");
 		assert!(matches!(result, Some(Metacommand::Help)));
 	}
 
 	#[test]
 	fn test_parse_re_list_no_limit() {
-		let result = parse_metacommand(r"\re list").unwrap();
+		let result = parse_metacommand(r"\re list");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -422,7 +421,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_list_with_limit() {
-		let result = parse_metacommand(r"\re list 10").unwrap();
+		let result = parse_metacommand(r"\re list 10");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -436,7 +435,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_list_plus() {
-		let result = parse_metacommand(r"\re list+").unwrap();
+		let result = parse_metacommand(r"\re list+");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -450,7 +449,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_list_plus_with_limit() {
-		let result = parse_metacommand(r"\re list+ 5").unwrap();
+		let result = parse_metacommand(r"\re list+ 5");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {
@@ -464,19 +463,19 @@ mod tests {
 
 	#[test]
 	fn test_parse_re_no_subcommand() {
-		let result = parse_metacommand(r"\re").unwrap();
+		let result = parse_metacommand(r"\re");
 		assert!(matches!(result, Some(Metacommand::Help)));
 	}
 
 	#[test]
 	fn test_parse_re_invalid_subcommand() {
-		let result = parse_metacommand(r"\re invalid").unwrap();
+		let result = parse_metacommand(r"\re invalid");
 		assert!(matches!(result, Some(Metacommand::Help)));
 	}
 
 	#[test]
 	fn test_parse_re_with_whitespace() {
-		let result = parse_metacommand(r"  \re show n=1 format=json  ").unwrap();
+		let result = parse_metacommand(r"  \re show n=1 format=json  ");
 		assert!(matches!(
 			result,
 			Some(Metacommand::Result {

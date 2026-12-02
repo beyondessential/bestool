@@ -4,9 +4,24 @@ use std::{
 	time::Duration,
 };
 
-use bestool_postgres::pool::PgPool;
-use miette::{IntoDiagnostic, Result};
+use bes_errors::one_line;
+use bestool_postgres::pool::{PgError, PgPool};
+use snafu::{ResultExt as _, Snafu};
 use tracing::{debug, warn};
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("getting a connection for the schema cache"))]
+	GetConnection { source: mobc::Error<PgError> },
+	#[snafu(display("querying {what} for the schema cache"))]
+	QueryCatalogue {
+		what: &'static str,
+		source: tokio_postgres::Error,
+	},
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// Cached database schema information
 #[derive(Debug, Clone, Default)]
@@ -88,7 +103,7 @@ impl SchemaCacheManager {
 	pub async fn refresh(&self) -> Result<()> {
 		debug!("refreshing schema cache");
 
-		let client = self.pool.get().await.into_diagnostic()?;
+		let client = self.pool.get().await.context(GetConnectionSnafu)?;
 
 		let mut new_cache = SchemaCache::new();
 
@@ -124,7 +139,7 @@ impl SchemaCacheManager {
 				new_cache.schemas = schemas;
 				debug!(count = new_cache.schemas.len(), "loaded schemas");
 			}
-			Ok(Err(e)) => warn!("failed to load schemas: {e}"),
+			Ok(Err(e)) => warn!(err = %one_line(&e), "failed to load schemas"),
 			Err(_) => warn!("schemas query timed out after 15s"),
 		}
 
@@ -135,7 +150,7 @@ impl SchemaCacheManager {
 				let total: usize = new_cache.tables.values().map(|v| v.len()).sum();
 				debug!(count = total, "loaded tables");
 			}
-			Ok(Err(e)) => warn!("failed to load tables: {e}"),
+			Ok(Err(e)) => warn!(err = %one_line(&e), "failed to load tables"),
 			Err(_) => warn!("tables query timed out after 15s"),
 		}
 
@@ -146,7 +161,7 @@ impl SchemaCacheManager {
 				let total: usize = new_cache.views.values().map(|v| v.len()).sum();
 				debug!(count = total, "loaded views");
 			}
-			Ok(Err(e)) => warn!("failed to load views: {e}"),
+			Ok(Err(e)) => warn!(err = %one_line(&e), "failed to load views"),
 			Err(_) => warn!("views query timed out after 15s"),
 		}
 
@@ -156,7 +171,7 @@ impl SchemaCacheManager {
 				new_cache.columns = columns;
 				debug!(count = new_cache.columns.len(), "loaded column mappings");
 			}
-			Ok(Err(e)) => warn!("failed to load columns: {e}"),
+			Ok(Err(e)) => warn!(err = %one_line(&e), "failed to load columns"),
 			Err(_) => warn!("columns query timed out after 15s"),
 		}
 
@@ -166,7 +181,7 @@ impl SchemaCacheManager {
 				new_cache.functions = functions;
 				debug!(count = new_cache.functions.len(), "loaded functions");
 			}
-			Ok(Err(e)) => warn!("failed to load functions: {e}"),
+			Ok(Err(e)) => warn!(err = %one_line(&e), "failed to load functions"),
 			Err(_) => warn!("functions query timed out after 15s"),
 		}
 
@@ -177,7 +192,7 @@ impl SchemaCacheManager {
 				let total: usize = new_cache.indexes.values().map(|v| v.len()).sum();
 				debug!(count = total, "loaded indexes");
 			}
-			Ok(Err(e)) => warn!("failed to load indexes: {e}"),
+			Ok(Err(e)) => warn!(err = %one_line(&e), "failed to load indexes"),
 			Err(_) => warn!("indexes query timed out after 15s"),
 		}
 
@@ -197,7 +212,7 @@ impl SchemaCacheManager {
 				&[],
 			)
 			.await
-			.into_diagnostic()?;
+			.context(QueryCatalogueSnafu { what: "schemas" })?;
 
 		Ok(rows.into_iter().map(|r| r.get(0)).collect())
 	}
@@ -215,7 +230,7 @@ impl SchemaCacheManager {
 				&[],
 			)
 			.await
-			.into_diagnostic()?;
+			.context(QueryCatalogueSnafu { what: "tables" })?;
 
 		let mut tables: HashMap<String, Vec<String>> = HashMap::new();
 		for row in rows {
@@ -243,7 +258,7 @@ impl SchemaCacheManager {
 				&[],
 			)
 			.await
-			.into_diagnostic()?;
+			.context(QueryCatalogueSnafu { what: "views" })?;
 
 		let mut views: HashMap<String, Vec<String>> = HashMap::new();
 		for row in rows {
@@ -269,7 +284,7 @@ impl SchemaCacheManager {
 				&[],
 			)
 			.await
-			.into_diagnostic()?;
+			.context(QueryCatalogueSnafu { what: "columns" })?;
 
 		let mut columns: HashMap<String, Vec<String>> = HashMap::new();
 		for row in rows {
@@ -305,7 +320,7 @@ impl SchemaCacheManager {
 				&[],
 			)
 			.await
-			.into_diagnostic()?;
+			.context(QueryCatalogueSnafu { what: "functions" })?;
 
 		Ok(rows.into_iter().map(|r| r.get(0)).collect())
 	}
@@ -323,7 +338,7 @@ impl SchemaCacheManager {
 				&[],
 			)
 			.await
-			.into_diagnostic()?;
+			.context(QueryCatalogueSnafu { what: "indexes" })?;
 
 		let mut indexes: HashMap<String, Vec<String>> = HashMap::new();
 		for row in rows {

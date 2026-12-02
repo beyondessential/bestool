@@ -12,15 +12,15 @@
 
 use std::path::{Path, PathBuf};
 
-use miette::{Context as _, IntoDiagnostic as _, Result, bail};
-use tracing::{debug, info};
-
+use bes_errors::Result;
 use bestool_tamanu::{
 	find_tamanu,
 	secret_key::{
 		SecretKeyLocation, locate, podman_secret_exists, read_podman_secret, write_podman_secret,
 	},
 };
+use snafu::{ResultExt as _, whatever};
+use tracing::{debug, info};
 
 /// The captured key, in the staged tree.
 const KEY_FILE_ENTRY: &str = "config-key";
@@ -32,14 +32,18 @@ pub(super) async fn location(
 	if let Some(path) = &config.path {
 		return classify_target(path);
 	}
-	let (_, root) = find_tamanu(config.root.as_deref()).await?;
-	locate(&root, config.package.as_deref()).await
+	let (_, root) = find_tamanu(config.root.as_deref())
+		.await
+		.whatever_context("finding the tamanu install")?;
+	locate(&root, config.package.as_deref())
+		.await
+		.whatever_context("locating the tamanu secret key")
 }
 
 /// An operator-given path names the key file to read or write.
 pub(super) fn classify_target(path: &Path) -> Result<SecretKeyLocation> {
 	if path.is_dir() {
-		bail!(
+		whatever!(
 			"{} is a directory; the capture is a single key value, so name the key file itself",
 			path.display()
 		);
@@ -63,29 +67,32 @@ pub(super) async fn stage(
 	}
 	tokio::fs::create_dir_all(&staged)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("creating {}", staged.display()))?;
+		.with_whatever_context(|_| format!("creating {}", staged.display()))?;
 
 	let into = staged.join(KEY_FILE_ENTRY);
 	match location {
 		SecretKeyLocation::KeyFile(key) => {
 			tokio::fs::copy(key, &into)
 				.await
-				.into_diagnostic()
-				.wrap_err_with(|| format!("copying {} to {}", key.display(), into.display()))?;
+				.with_whatever_context(|_| {
+					format!("copying {} to {}", key.display(), into.display())
+				})?;
 		}
 		SecretKeyLocation::PodmanSecret(name) => {
-			let value = read_podman_secret(name).await?;
+			let value = read_podman_secret(name)
+				.await
+				.with_whatever_context(|_| format!("reading podman secret {name}"))?;
 			tokio::fs::write(&into, &value)
 				.await
-				.into_diagnostic()
-				.wrap_err_with(|| format!("writing {}", into.display()))?;
+				.with_whatever_context(|_| format!("writing {}", into.display()))?;
 			#[cfg(unix)]
 			{
 				use std::os::unix::fs::PermissionsExt as _;
 				tokio::fs::set_permissions(&into, std::fs::Permissions::from_mode(0o600))
 					.await
-					.into_diagnostic()?;
+					.with_whatever_context(|_| {
+						format!("restricting {} to its owner", into.display())
+					})?;
 			}
 		}
 	}
@@ -132,7 +139,7 @@ fn staged_key(staging: &Path) -> Result<PathBuf> {
 	if key.is_file() {
 		return Ok(key);
 	}
-	bail!(
+	whatever!(
 		"the restored tree at {} does not hold {KEY_FILE_ENTRY}, \
 		 so it is not a tamanu_secret_key capture",
 		staging.display()
@@ -143,7 +150,7 @@ fn staged_key(staging: &Path) -> Result<PathBuf> {
 /// `<name>.old`. Same-directory rename, so the swap is atomic.
 async fn place_file(from: &Path, to: &Path, clobber: bool) -> Result<()> {
 	if to.exists() && !clobber {
-		bail!(
+		whatever!(
 			"{} already holds a key; refusing to overwrite without confirmation \
 			 (pass --clobber-existing-data-yes-i-am-sure, or confirm interactively)",
 			to.display()
@@ -156,13 +163,13 @@ async fn place_file(from: &Path, to: &Path, clobber: bool) -> Result<()> {
 		let aside = super::method::with_extension_suffix(to, "old");
 		tokio::fs::rename(to, &aside)
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("moving {} aside to {}", to.display(), aside.display()))?;
+			.with_whatever_context(|_| {
+				format!("moving {} aside to {}", to.display(), aside.display())
+			})?;
 	}
 	tokio::fs::rename(from, to)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("moving the restored key into {}", to.display()))?;
+		.with_whatever_context(|_| format!("moving the restored key into {}", to.display()))?;
 	info!(key = %to.display(), "restored the tamanu config key");
 	Ok(())
 }
@@ -172,20 +179,28 @@ async fn place_file(from: &Path, to: &Path, clobber: bool) -> Result<()> {
 async fn place_secret(from: &Path, name: &str, clobber: bool) -> Result<()> {
 	let value = tokio::fs::read(from)
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("reading the restored key at {}", from.display()))?;
-	if podman_secret_exists(name).await? {
+		.with_whatever_context(|_| format!("reading the restored key at {}", from.display()))?;
+	if podman_secret_exists(name)
+		.await
+		.with_whatever_context(|_| format!("checking for podman secret {name}"))?
+	{
 		if !clobber {
-			bail!(
+			whatever!(
 				"podman secret {name} already holds a key; refusing to overwrite without \
 				 confirmation (pass --clobber-existing-data-yes-i-am-sure, or confirm \
 				 interactively)"
 			);
 		}
-		let displaced = read_podman_secret(name).await?;
-		write_podman_secret(&format!("{name}.old"), &displaced).await?;
+		let displaced = read_podman_secret(name)
+			.await
+			.with_whatever_context(|_| format!("reading podman secret {name}"))?;
+		write_podman_secret(&format!("{name}.old"), &displaced)
+			.await
+			.with_whatever_context(|_| format!("writing podman secret {name}.old"))?;
 	}
-	write_podman_secret(name, &value).await?;
+	write_podman_secret(name, &value)
+		.await
+		.with_whatever_context(|_| format!("writing podman secret {name}"))?;
 	info!(secret = name, "restored the tamanu config key");
 	Ok(())
 }
@@ -240,7 +255,11 @@ mod tests {
 		{
 			use std::os::unix::fs::PermissionsExt as _;
 			let mode = std::fs::metadata(&entry).unwrap().permissions().mode();
-			assert_eq!(mode & 0o777, 0o600, "a staged key is readable by root alone");
+			assert_eq!(
+				mode & 0o777,
+				0o600,
+				"a staged key is readable by root alone"
+			);
 		}
 
 		// The host's key moves on after the capture: a restore puts the captured
@@ -253,7 +272,9 @@ mod tests {
 			.expect("restore the captured key");
 
 		assert_eq!(
-			read_podman_secret(&name).await.expect("read the restored secret"),
+			read_podman_secret(&name)
+				.await
+				.expect("read the restored secret"),
 			b"captured-key"
 		);
 		assert_eq!(
@@ -291,7 +312,9 @@ mod tests {
 		assert!(refused.is_err(), "a live key is displaced only on request");
 
 		assert_eq!(
-			read_podman_secret(&name).await.expect("read the live secret"),
+			read_podman_secret(&name)
+				.await
+				.expect("read the live secret"),
 			b"live-key",
 			"the refused restore left the live key alone"
 		);

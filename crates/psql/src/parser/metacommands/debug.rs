@@ -48,7 +48,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_debug_state() {
-		let result = parse_metacommand("\\debug state").unwrap();
+		let result = parse_metacommand("\\debug state");
 		assert_eq!(
 			result,
 			Some(Metacommand::Debug {
@@ -59,7 +59,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_debug_no_argument() {
-		let result = parse_metacommand("\\debug").unwrap();
+		let result = parse_metacommand("\\debug");
 		assert_eq!(
 			result,
 			Some(Metacommand::Debug {
@@ -70,7 +70,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_debug_state_with_whitespace() {
-		let result = parse_metacommand("  \\debug state  ").unwrap();
+		let result = parse_metacommand("  \\debug state  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::Debug {
@@ -81,7 +81,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_debug_state_with_extra_whitespace() {
-		let result = parse_metacommand("\\debug  state").unwrap();
+		let result = parse_metacommand("\\debug  state");
 		assert_eq!(
 			result,
 			Some(Metacommand::Debug {
@@ -92,7 +92,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_debug_unknown_argument() {
-		let result = parse_metacommand("\\debug unknown").unwrap();
+		let result = parse_metacommand("\\debug unknown");
 		assert_eq!(
 			result,
 			Some(Metacommand::Debug {
@@ -103,7 +103,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_debug_refresh_schema() {
-		let result = parse_metacommand("\\debug refresh-schema").unwrap();
+		let result = parse_metacommand("\\debug refresh-schema");
 		assert_eq!(
 			result,
 			Some(Metacommand::Debug {
@@ -114,7 +114,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_debug_refresh_schema_with_whitespace() {
-		let result = parse_metacommand("  \\debug refresh-schema  ").unwrap();
+		let result = parse_metacommand("  \\debug refresh-schema  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::Debug {
@@ -125,7 +125,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_debug_redactions() {
-		let result = parse_metacommand("\\debug redactions").unwrap();
+		let result = parse_metacommand("\\debug redactions");
 		assert_eq!(
 			result,
 			Some(Metacommand::Debug {

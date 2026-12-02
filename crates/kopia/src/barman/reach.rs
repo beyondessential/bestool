@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, btree_map::Entry};
 
 use jiff::Timestamp;
-use thiserror::Error;
+use snafu::{OptionExt as _, Snafu, ensure};
 
 use super::{
 	history::{PathStep, TimelineHistory},
@@ -47,16 +47,19 @@ pub struct Gap {
 	pub count: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[non_exhaustive]
 pub enum ReachError {
-	#[error("start {position} on timeline {timeline} is not on the path to the target")]
+	#[snafu(display("start {position} on timeline {timeline} is not on the path to the target"))]
 	StartOffPath {
 		timeline: Timeline,
 		position: WalPosition,
 	},
-	#[error("the history of timeline {0} is needed but not available")]
-	MissingHistory(Timeline),
-	#[error("the history given is for timeline {given}, not the target timeline {target}")]
+	#[snafu(display("the history of timeline {timeline} is needed but not available"))]
+	MissingHistory { timeline: Timeline },
+	#[snafu(display(
+		"the history given is for timeline {given}, not the target timeline {target}"
+	))]
 	HistoryMismatch { target: Timeline, given: Timeline },
 }
 
@@ -129,10 +132,11 @@ fn path(
 	if let Some(history) = history
 		&& history.timeline() != target
 	{
-		return Err(ReachError::HistoryMismatch {
+		return HistoryMismatchSnafu {
 			target,
 			given: history.timeline(),
-		});
+		}
+		.fail();
 	}
 
 	if target != start.timeline {
@@ -145,9 +149,10 @@ fn path(
 				} if timeline == target && compression.is_supported()
 			)
 		});
-		if history.is_none() || !archived {
-			return Err(ReachError::MissingHistory(target));
-		}
+		ensure!(
+			history.is_some() && archived,
+			MissingHistorySnafu { timeline: target }
+		);
 	}
 
 	let mut path = history.map_or_else(
@@ -161,20 +166,20 @@ fn path(
 		TimelineHistory::path,
 	);
 
-	let off_path = ReachError::StartOffPath {
+	let off_path = StartOffPathSnafu {
 		timeline: start.timeline,
 		position: start.position,
 	};
 	let index = path
 		.iter()
 		.position(|step| step.timeline == start.timeline)
-		.ok_or_else(|| off_path.clone())?;
+		.context(off_path)?;
 	let step = path[index];
-	if step.enters_at.is_some_and(|enters| start.position < enters)
-		|| step.leaves_at.is_some_and(|leaves| start.position > leaves)
-	{
-		return Err(off_path);
-	}
+	ensure!(
+		!step.enters_at.is_some_and(|enters| start.position < enters)
+			&& !step.leaves_at.is_some_and(|leaves| start.position > leaves),
+		off_path
+	);
 
 	Ok(path.split_off(index))
 }
@@ -734,7 +739,7 @@ mod tests {
 				None,
 				SegmentSize::DEFAULT,
 			),
-			Err(ReachError::MissingHistory(tl(2)))
+			Err(ReachError::MissingHistory { timeline: tl(2) })
 		);
 		assert_eq!(
 			reachability(
@@ -744,7 +749,7 @@ mod tests {
 				Some(&tl2()),
 				SegmentSize::DEFAULT,
 			),
-			Err(ReachError::MissingHistory(tl(2)))
+			Err(ReachError::MissingHistory { timeline: tl(2) })
 		);
 
 		let mut listing = listing;
@@ -761,7 +766,7 @@ mod tests {
 				Some(&tl2()),
 				SegmentSize::DEFAULT,
 			),
-			Err(ReachError::MissingHistory(tl(2)))
+			Err(ReachError::MissingHistory { timeline: tl(2) })
 		);
 
 		listing.push(history_object(3));

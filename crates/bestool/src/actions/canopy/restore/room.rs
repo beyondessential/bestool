@@ -22,7 +22,8 @@
 
 use std::path::Path;
 
-use miette::{Result, bail};
+use bes_errors::Result;
+use snafu::whatever;
 use tracing::{debug, info, warn};
 
 use super::sync::Delta;
@@ -141,8 +142,7 @@ pub async fn ensure_room(
 	let written = delta.written_bytes().max(cow_bytes.unwrap_or(0));
 	info!(
 		growth,
-		written,
-		"sized the divergence between the capture and the live tree"
+		written, "sized the divergence between the capture and the live tree"
 	);
 
 	// Where the copy-on-write store is the filesystem itself, the two demands are
@@ -166,7 +166,7 @@ pub async fn ensure_room(
 			return check_cow_store(store, written);
 		};
 		if available < required {
-			bail!(
+			whatever!(
 				"restoring in place needs about {} free on {} but only {} is available; \
 				 free up space and retry",
 				fmt_bytes(required),
@@ -174,7 +174,10 @@ pub async fn ensure_room(
 				fmt_bytes(available),
 			);
 		}
-		debug!(required, available, "the live filesystem has room for the divergence");
+		debug!(
+			required,
+			available, "the live filesystem has room for the divergence"
+		);
 	}
 
 	check_cow_store(store, written)
@@ -190,7 +193,7 @@ fn check_cow_store(store: &CowStore, written: u64) -> Result<()> {
 	{
 		let required = with_headroom(written);
 		match available {
-			Some(available) if *available < required => bail!(
+			Some(available) if *available < required => whatever!(
 				"restoring in place writes about {} over blocks the capture still \
 				 references, which {name} has to hold, but only {} of it is free; \
 				 {remedy}",
@@ -198,7 +201,11 @@ fn check_cow_store(store: &CowStore, written: u64) -> Result<()> {
 				fmt_bytes(*available),
 			),
 			Some(available) => {
-				debug!(required, available = *available, "{name} has room for the divergence");
+				debug!(
+					required,
+					available = *available,
+					"{name} has room for the divergence"
+				);
 			}
 			// Not knowing is not a reason to refuse, but it is a reason to say so:
 			// this store filling is what deletes the capture mid-restore.
@@ -265,7 +272,9 @@ async fn thin_pool_store(pool: &super::blockdev::ThinPool) -> CowStore {
 	CowStore::Separate {
 		name: format!("the thin pool {qualified}"),
 		available,
-		remedy: format!("extend it with `lvextend --poolmetadatasize` / `lvextend {qualified}` first"),
+		remedy: format!(
+			"extend it with `lvextend --poolmetadatasize` / `lvextend {qualified}` first"
+		),
 	}
 }
 
@@ -329,9 +338,9 @@ async fn shadow_storage(record: &HoldRecord) -> CowStore {
 #[cfg(windows)]
 fn shadowed_volume(record: &HoldRecord) -> Option<String> {
 	match &record.diverged_since {
-		Some(crate::actions::canopy::backup::hold::DivergenceMark::UsnJournal { volume, .. }) => {
-			Some(volume.to_str()?.to_owned())
-		}
+		Some(crate::actions::canopy::backup::hold::DivergenceMark::UsnJournal {
+			volume, ..
+		}) => Some(volume.to_str()?.to_owned()),
 		_ => None,
 	}
 }
@@ -442,7 +451,10 @@ mod tests {
 			available: Some(1024),
 			remedy: "extend it first".into(),
 		};
-		let err = ensure_room(tmp.path(), &delta, &store, None).await.unwrap_err().to_string();
+		let err = ensure_room(tmp.path(), &delta, &store, None)
+			.await
+			.unwrap_err()
+			.to_string();
 		assert!(err.contains("the thin pool vg0/pool"), "got: {err}");
 		assert!(err.contains("extend it first"), "got: {err}");
 	}
@@ -483,7 +495,10 @@ mod tests {
 	#[cfg(windows)]
 	#[test]
 	fn unrecognised_output_yields_nothing_rather_than_a_wrong_number() {
-		assert_eq!(parse_shadow_headroom("No items found that satisfy the query."), None);
+		assert_eq!(
+			parse_shadow_headroom("No items found that satisfy the query."),
+			None
+		);
 	}
 
 	#[cfg(windows)]

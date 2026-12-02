@@ -4,10 +4,11 @@ use std::{
 	path::{Path, PathBuf},
 };
 
+use bes_errors::{Result, one_line};
 use blake3::Hasher;
 use clap::Parser;
-use merkle_hash::{bytes_to_hex, Algorithm, MerkleTree};
-use miette::{bail, miette, Context as _, IntoDiagnostic, Result};
+use merkle_hash::{Algorithm, MerkleTree, bytes_to_hex};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::{debug, instrument};
 
 use super::Context;
@@ -49,7 +50,7 @@ pub async fn run(args: HashArgs, _ctx: Context) -> Result<()> {
 	{
 		debug!(?path, ?check, "process a path");
 
-		let is_file = match path.metadata().into_diagnostic() {
+		let is_file = match path.metadata() {
 			Ok(metadata) => match metadata.file_type() {
 				ft if ft.is_file() => true,
 				ft if ft.is_dir() => false,
@@ -59,7 +60,7 @@ pub async fn run(args: HashArgs, _ctx: Context) -> Result<()> {
 				}
 			},
 			Err(err) => {
-				eprintln!("{path:?}\tcannot open path: {err:?}");
+				eprintln!("{path:?}\tcannot open path: {}", one_line(&err));
 				continue;
 			}
 		};
@@ -70,8 +71,7 @@ pub async fn run(args: HashArgs, _ctx: Context) -> Result<()> {
 			hash_folder(&path)
 		} {
 			Err(err) => {
-				let err = err.wrap_err(format!("hashing {path:?}"));
-				eprintln!("{path:?}\t{err:?}");
+				eprintln!("{path:?}\thashing {path:?}: {}", one_line(&err));
 				mismatches += 1;
 			}
 			Ok(hash) => {
@@ -96,7 +96,7 @@ pub async fn run(args: HashArgs, _ctx: Context) -> Result<()> {
 	}
 
 	if mismatches > 0 {
-		bail!("one or more mismatches");
+		whatever!("one or more mismatches");
 	}
 
 	Ok(())
@@ -105,24 +105,22 @@ pub async fn run(args: HashArgs, _ctx: Context) -> Result<()> {
 #[instrument(level = "debug")]
 fn hash_folder(path: &Path) -> Result<String> {
 	debug!(?path, "computing checksum for dir");
-	let tree = MerkleTree::builder(path.to_str().ok_or_else(|| miette!("bad path: {path:?}"))?)
-		.algorithm(Algorithm::Blake3)
-		.hash_names(true)
-		.build()
-		.map_err(|err| miette!("merkletree error: {err}"))?;
+	let tree = MerkleTree::builder(
+		path.to_str()
+			.with_whatever_context(|| format!("bad path: {path:?}"))?,
+	)
+	.algorithm(Algorithm::Blake3)
+	.hash_names(true)
+	.build()
+	.whatever_context("merkletree error")?;
 	Ok(format!("b3:{}", bytes_to_hex(tree.root.item.hash)))
 }
 
 #[instrument(level = "debug")]
 fn hash_file(path: &Path) -> Result<String> {
-	let file = File::open(path)
-		.into_diagnostic()
-		.wrap_err("opening file")?;
+	let file = File::open(path).whatever_context("opening file")?;
 	let mut hasher = Hasher::new();
-	hasher
-		.update_reader(file)
-		.into_diagnostic()
-		.wrap_err("in blake3")?;
+	hasher.update_reader(file).whatever_context("in blake3")?;
 	let hash = hasher.finalize();
 	Ok(format!("b3:{}", hash.to_hex()))
 }

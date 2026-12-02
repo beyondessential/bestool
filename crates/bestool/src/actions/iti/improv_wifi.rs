@@ -1,12 +1,13 @@
 use std::time::{Duration, Instant};
 
+use bes_errors::Result;
 use clap::Parser;
 use improv_wifi::{
 	AuthHandle, AuthorizeMode, Connection, ImprovWifi, ImprovWifiConfig, OwnedObjectPath,
 	find_adapter, networkmanager::NetworkManagerBackend, power_on_adapter,
 };
-use miette::{IntoDiagnostic, Result, WrapErr};
 use rppal::gpio::{Gpio, InputPin, Trigger};
+use snafu::ResultExt as _;
 use tokio::{
 	io::{AsyncBufReadExt, BufReader},
 	sync::{broadcast, mpsc},
@@ -100,21 +101,17 @@ pub struct ImprovWifiArgs {
 }
 
 pub async fn run(args: ImprovWifiArgs, _ctx: Context) -> Result<()> {
-
 	let connection = Connection::system()
 		.await
-		.into_diagnostic()
-		.wrap_err("zbus: connect to system bus")?;
+		.whatever_context("zbus: connect to system bus")?;
 
 	let adapter_path = find_adapter(&connection, args.adapter.as_deref())
 		.await
-		.into_diagnostic()
-		.wrap_err("BlueZ: locate adapter")?;
+		.whatever_context("BlueZ: locate adapter")?;
 
 	power_on_adapter(&connection, &adapter_path)
 		.await
-		.into_diagnostic()
-		.wrap_err("BlueZ: power on adapter")?;
+		.whatever_context("BlueZ: power on adapter")?;
 
 	let hostname = read_hostname();
 	let device_name = args.device_name.clone().unwrap_or_else(|| hostname.clone());
@@ -122,8 +119,7 @@ pub async fn run(args: ImprovWifiArgs, _ctx: Context) -> Result<()> {
 
 	let backend = NetworkManagerBackend::new(device_name)
 		.await
-		.into_diagnostic()
-		.wrap_err("improv-wifi: connect to NetworkManager")?;
+		.whatever_context("improv-wifi: connect to NetworkManager")?;
 
 	let config = ImprovWifiConfig {
 		authorize: if args.no_auth {
@@ -153,27 +149,29 @@ async fn run_one_shot(
 		&& backend
 			.is_connected()
 			.await
-			.into_diagnostic()
-			.wrap_err("improv-wifi: query NetworkManager state")?
+			.whatever_context("improv-wifi: query NetworkManager state")?
 	{
-		info!("Wi-Fi already connected; skipping Improv-Wi-Fi provisioning. Pass --always to override.");
+		info!(
+			"Wi-Fi already connected; skipping Improv-Wi-Fi provisioning. Pass --always to override."
+		);
 		return Ok(());
 	}
 
 	info!("starting Improv-Wi-Fi service");
 	let service = ImprovWifi::install(connection, adapter_path, backend, config)
 		.await
-		.into_diagnostic()
-		.wrap_err("improv-wifi: install GATT service")?;
+		.whatever_context("improv-wifi: install GATT service")?;
 
 	let auth_handle = service.auth_handle();
 
-	let stdin_task = args.auth_stdin.then(|| spawn_stdin_authoriser(auth_handle.clone()));
+	let stdin_task = args
+		.auth_stdin
+		.then(|| spawn_stdin_authoriser(auth_handle.clone()));
 
 	let _gpio_pin = if let Some(pin) = args.auth_gpio {
 		Some(
 			install_short_press_authoriser(pin, args.auth_gpio_debounce, auth_handle)
-			.wrap_err_with(|| format!("auth-gpio: configure BCM pin {pin}"))?,
+				.with_whatever_context(|_| format!("auth-gpio: configure BCM pin {pin}"))?,
 		)
 	} else {
 		None
@@ -182,8 +180,7 @@ async fn run_one_shot(
 	let result = service
 		.run()
 		.await
-		.into_diagnostic()
-		.wrap_err("improv-wifi: service loop");
+		.whatever_context("improv-wifi: service loop");
 
 	if let Some(handle) = stdin_task {
 		handle.abort();
@@ -206,18 +203,14 @@ async fn run_watch(
 		.auth_gpio
 		.expect("--watch requires --auth-gpio (clap should enforce)");
 
-	let mut classifier = install_press_classifier(
-		pin_num,
-		args.auth_gpio_debounce,
-		args.auth_gpio_long_press,
-	)
-	.wrap_err_with(|| format!("auth-gpio: configure BCM pin {pin_num}"))?;
+	let mut classifier =
+		install_press_classifier(pin_num, args.auth_gpio_debounce, args.auth_gpio_long_press)
+			.with_whatever_context(|_| format!("auth-gpio: configure BCM pin {pin_num}"))?;
 
 	let configured = backend
 		.is_configured()
 		.await
-		.into_diagnostic()
-		.wrap_err("improv-wifi: query NetworkManager configured-connections")?;
+		.whatever_context("improv-wifi: query NetworkManager configured-connections")?;
 
 	let mut should_advertise = !configured;
 
@@ -265,8 +258,7 @@ async fn run_advertising_session(
 	info!("starting Improv-Wi-Fi advertising session");
 	let service = ImprovWifi::install(connection, adapter_path, backend, config)
 		.await
-		.into_diagnostic()
-		.wrap_err("improv-wifi: install GATT service")?;
+		.whatever_context("improv-wifi: install GATT service")?;
 
 	let auth_handle = service.auth_handle();
 	let press_task = tokio::spawn(async move {
@@ -285,8 +277,7 @@ async fn run_advertising_session(
 	let result = service
 		.run()
 		.await
-		.into_diagnostic()
-		.wrap_err("improv-wifi: service loop");
+		.whatever_context("improv-wifi: service loop");
 	press_task.abort();
 	result
 }
@@ -313,7 +304,7 @@ fn spawn_stdin_authoriser(auth: AuthHandle) -> tokio::task::JoinHandle<()> {
 					break;
 				}
 				Err(err) => {
-					warn!(?err, "stdin read error, ending stdin authoriser");
+					warn!(err = %bes_errors::one_line(&err), "stdin read error, ending stdin authoriser");
 					break;
 				}
 			}
@@ -326,19 +317,17 @@ fn install_short_press_authoriser(
 	debounce: Duration,
 	auth: AuthHandle,
 ) -> Result<InputPin> {
-	let gpio = Gpio::new().into_diagnostic().wrap_err("gpio: init")?;
+	let gpio = Gpio::new().whatever_context("gpio: init")?;
 	let mut input = gpio
 		.get(pin)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("gpio: open BCM pin {pin}"))?
+		.with_whatever_context(|_| format!("gpio: open BCM pin {pin}"))?
 		.into_input_pullup();
 	input
 		.set_async_interrupt(Trigger::FallingEdge, Some(debounce), move |_event| {
 			info!(pin, "gpio button press, authorising");
 			auth.authorize();
 		})
-		.into_diagnostic()
-		.wrap_err_with(|| format!("gpio: register interrupt on BCM pin {pin}"))?;
+		.with_whatever_context(|_| format!("gpio: register interrupt on BCM pin {pin}"))?;
 	Ok(input)
 }
 
@@ -361,11 +350,10 @@ fn install_press_classifier(
 	debounce: Duration,
 	long_press_window: Duration,
 ) -> Result<PressClassifier> {
-	let gpio = Gpio::new().into_diagnostic().wrap_err("gpio: init")?;
+	let gpio = Gpio::new().whatever_context("gpio: init")?;
 	let mut input = gpio
 		.get(pin)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("gpio: open BCM pin {pin}"))?
+		.with_whatever_context(|_| format!("gpio: open BCM pin {pin}"))?
 		.into_input_pullup();
 
 	let (edge_tx, mut edge_rx) = mpsc::unbounded_channel::<Edge>();
@@ -381,8 +369,7 @@ fn install_press_classifier(
 			};
 			let _ = edge_tx.send(kind);
 		})
-		.into_diagnostic()
-		.wrap_err_with(|| format!("gpio: register interrupt on BCM pin {pin}"))?;
+		.with_whatever_context(|_| format!("gpio: register interrupt on BCM pin {pin}"))?;
 
 	let short_press_tx_clone = short_press_tx.clone();
 	let classifier_task = tokio::spawn(async move {

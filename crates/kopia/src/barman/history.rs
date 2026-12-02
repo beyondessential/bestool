@@ -3,7 +3,7 @@
 
 // spec: WAL
 
-use thiserror::Error;
+use snafu::Snafu;
 use winnow::{
 	ModalResult, Parser,
 	ascii::{digit1, space1},
@@ -45,8 +45,8 @@ pub struct PathStep {
 	pub leaves_at: Option<WalPosition>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("timeline history file {file}: line {line}: {problem}")]
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[snafu(display("timeline history file {file}: line {line}: {problem}"))]
 pub struct HistoryError {
 	/// The history file's name, e.g. `00000003.history`.
 	pub file: String,
@@ -55,14 +55,17 @@ pub struct HistoryError {
 	pub problem: HistoryProblem,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Snafu)]
+#[non_exhaustive]
 pub enum HistoryProblem {
-	#[error("expected `<timeline> <position> <reason>`")]
+	#[snafu(display("expected `<timeline> <position> <reason>`"))]
 	Syntax,
-	#[error("timeline {0} is not above the previous line's and below the file's own")]
-	TimelineOrder(Timeline),
-	#[error("switch point {0} comes before the previous line's")]
-	PositionOrder(WalPosition),
+	#[snafu(display(
+		"timeline {timeline} is not above the previous line's and below the file's own"
+	))]
+	TimelineOrder { timeline: Timeline },
+	#[snafu(display("switch point {position} comes before the previous line's"))]
+	PositionOrder { position: WalPosition },
 }
 
 impl TimelineHistory {
@@ -74,10 +77,13 @@ impl TimelineHistory {
 	/// The ancestors must increase and stay below `timeline`, and the switch
 	/// points must not go backwards.
 	pub fn parse(timeline: Timeline, content: &str) -> Result<Self, HistoryError> {
-		let error = |line: usize, problem| HistoryError {
-			file: WalFile::TimelineHistory(timeline).to_string(),
-			line: line + 1,
-			problem,
+		let error = |line: usize, problem| {
+			HistorySnafu {
+				file: WalFile::TimelineHistory(timeline).to_string(),
+				line: line + 1,
+				problem,
+			}
+			.build()
 		};
 
 		let mut switch_points: Vec<SwitchPoint> = Vec::new();
@@ -89,16 +95,28 @@ impl TimelineHistory {
 
 			let point = history_line
 				.parse(text)
-				.map_err(|_| error(line, HistoryProblem::Syntax))?;
+				.map_err(|_| error(line, SyntaxSnafu.build()))?;
 
 			let previous = switch_points.last();
 			if point.timeline >= timeline
 				|| previous.is_some_and(|previous| point.timeline <= previous.timeline)
 			{
-				return Err(error(line, HistoryProblem::TimelineOrder(point.timeline)));
+				return Err(error(
+					line,
+					TimelineOrderSnafu {
+						timeline: point.timeline,
+					}
+					.build(),
+				));
 			}
 			if previous.is_some_and(|previous| point.position < previous.position) {
-				return Err(error(line, HistoryProblem::PositionOrder(point.position)));
+				return Err(error(
+					line,
+					PositionOrderSnafu {
+						position: point.position,
+					}
+					.build(),
+				));
 			}
 			switch_points.push(point);
 		}
@@ -238,17 +256,19 @@ mod tests {
 			(
 				"2\t0/3000000\ta\n1\t0/4000000\tb\n",
 				2,
-				HistoryProblem::TimelineOrder(tl(1)),
+				HistoryProblem::TimelineOrder { timeline: tl(1) },
 			),
 			(
 				"\n\n3\t0/3000000\treason\n",
 				3,
-				HistoryProblem::TimelineOrder(tl(3)),
+				HistoryProblem::TimelineOrder { timeline: tl(3) },
 			),
 			(
 				"1\t0/4000000\ta\n2\t0/3000000\tb\n",
 				2,
-				HistoryProblem::PositionOrder(pos("0/3000000")),
+				HistoryProblem::PositionOrder {
+					position: pos("0/3000000"),
+				},
 			),
 		] {
 			let error = TimelineHistory::parse(tl(3), content).unwrap_err();

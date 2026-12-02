@@ -10,8 +10,8 @@
 
 use std::net::SocketAddr;
 
+use bes_errors::Result;
 use clap::{Parser, Subcommand};
-use miette::Result;
 use serde_json::Value;
 
 use super::names::{ask, joined, list, tell, text};
@@ -66,10 +66,7 @@ pub async fn run(args: CertsArgs, _ctx: Context) -> Result<()> {
 		Command::Request {
 			name,
 			application_type,
-		} => (
-			"request",
-			vec![("name", name), ("type", application_type)],
-		),
+		} => ("request", vec![("name", name), ("type", application_type)]),
 	};
 
 	// Requesting and collecting spend orders at the authority, so they go as a
@@ -80,7 +77,10 @@ pub async fn run(args: CertsArgs, _ctx: Context) -> Result<()> {
 		tell(&args.server_addr, endpoint, &query).await?
 	};
 	if args.json {
-		println!("{}", serde_json::to_string_pretty(&answer).unwrap_or_default());
+		println!(
+			"{}",
+			serde_json::to_string_pretty(&answer).unwrap_or_default()
+		);
 		return Ok(());
 	}
 
@@ -94,7 +94,11 @@ fn report(answer: &Value) {
 	println!(
 		"TLS grant: {}{}",
 		if entitled { "held" } else { "not held" },
-		if paused { " (canopy reports this server paused)" } else { "" },
+		if paused {
+			" (canopy reports this server paused)"
+		} else {
+			""
+		},
 	);
 	println!("Domains: {}", joined(answer, "domains"));
 
@@ -124,7 +128,8 @@ fn report(answer: &Value) {
 		.map(|rows| {
 			rows.iter()
 				.map(|row| {
-					let mut line = format!("{} — expires {}", text(row, "name"), text(row, "notAfter"));
+					let mut line =
+						format!("{} — expires {}", text(row, "name"), text(row, "notAfter"));
 					if row["revoked"].as_bool().unwrap_or(false) {
 						line.push_str(" (revoked)");
 					}

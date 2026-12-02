@@ -5,7 +5,7 @@
 use std::io::{self, BufReader, Read};
 
 use flate2::read::MultiGzDecoder;
-use thiserror::Error;
+use snafu::Snafu;
 
 use super::layout::{Compression, UnsupportedCompression};
 
@@ -29,12 +29,13 @@ pub fn zstd_encoder<R: Read>(source: R) -> io::Result<impl Read> {
 	Ok(encoder)
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum DecoderError {
-	#[error(transparent)]
-	Unsupported(#[from] UnsupportedCompression),
-	#[error("starting decompression: {0}")]
-	Io(#[from] io::Error),
+	#[snafu(transparent)]
+	Unsupported { source: UnsupportedCompression },
+	#[snafu(display("starting decompression"), context(false))]
+	Io { source: io::Error },
 }
 
 /// Decompress `source`, stored under `compression`, yielding the original
@@ -147,7 +148,9 @@ mod tests {
 		};
 		assert!(matches!(
 			error,
-			DecoderError::Unsupported(UnsupportedCompression::Lz4)
+			DecoderError::Unsupported {
+				source: UnsupportedCompression::Lz4
+			}
 		));
 	}
 

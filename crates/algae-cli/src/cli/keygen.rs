@@ -4,9 +4,10 @@ use age::{
 	secrecy::{ExposeSecret, SecretString},
 	x25519,
 };
+use bes_errors::Result;
 use clap::Parser;
 use itertools::Itertools;
-use miette::{Context as _, IntoDiagnostic as _, Result};
+use snafu::ResultExt as _;
 use tokio::{fs::File, io::AsyncWriteExt};
 
 use crate::passphrases::{Passphrase, PassphraseArgs};
@@ -117,30 +118,33 @@ pub async fn run(
 
 			Passphrase::new(phrase.into())
 		} else {
-			key.require_with_confirmation().await?
+			key.require_with_confirmation()
+				.await
+				.whatever_context("obtaining the passphrase")?
 		};
-		age::encrypt(&key, identity.expose_secret().as_bytes()).into_diagnostic()?
+		age::encrypt(&key, identity.expose_secret().as_bytes())
+			.whatever_context("protecting the identity with the passphrase")?
 	};
 
 	File::create_new(&output)
 		.await
-		.into_diagnostic()
-		.wrap_err("opening the identity file")?
+		.with_whatever_context(|_| format!("creating the identity file {}", output.display()))?
 		.write_all(&identity)
 		.await
-		.into_diagnostic()
-		.wrap_err("writing the identity")?;
+		.with_whatever_context(|_| format!("writing the identity to {}", output.display()))?;
 
 	println!("public key: {public}");
 	if public_path.to_string_lossy() != "-" {
 		File::create_new(&public_path)
 			.await
-			.into_diagnostic()
-			.wrap_err("opening the public key file")?
+			.with_whatever_context(|_| {
+				format!("creating the public key file {}", public_path.display())
+			})?
 			.write_all(public.to_string().as_bytes())
 			.await
-			.into_diagnostic()
-			.wrap_err("writing the public key")?;
+			.with_whatever_context(|_| {
+				format!("writing the public key to {}", public_path.display())
+			})?;
 	}
 
 	Ok(())

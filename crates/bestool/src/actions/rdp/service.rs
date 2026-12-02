@@ -1,7 +1,5 @@
+use bes_errors::Result;
 use clap::{Parser, Subcommand};
-use miette::Result;
-#[cfg(not(windows))]
-use miette::miette;
 
 use crate::actions::Context;
 
@@ -66,9 +64,7 @@ pub async fn run(args: ServiceArgs, _ctx: Context) -> Result<()> {
 	#[cfg(not(windows))]
 	{
 		let _ = args;
-		Err(miette!(
-			"rdp service management is only available on Windows"
-		))
+		snafu::whatever!("rdp service management is only available on Windows")
 	}
 }
 
@@ -79,14 +75,16 @@ pub use imp::dispatch_service_mode;
 mod imp {
 	use std::{ffi::OsString, sync::Mutex, time::Duration};
 
-	use miette::{IntoDiagnostic, Result, WrapErr, miette};
+	use bes_errors::Result;
+	use snafu::{OptionExt as _, ResultExt as _, whatever};
 	use tokio::sync::watch;
 	use tracing::{debug, info, warn};
 	use windows_service::{
 		define_windows_service,
 		service::{
 			ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl,
-			ServiceExitCode, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
+			ServiceExitCode, ServiceInfo, ServiceStartType, ServiceState, ServiceStatus,
+			ServiceType,
 		},
 		service_control_handler::{self, ServiceControlHandlerResult},
 		service_dispatcher,
@@ -105,25 +103,20 @@ mod imp {
 
 	fn require_admin() -> Result<()> {
 		if !privilege::user::privileged() {
-			return Err(miette!(
-				"this command requires Administrator privileges (open an elevated shell)"
-			));
+			whatever!("this command requires Administrator privileges (open an elevated shell)");
 		}
 		Ok(())
 	}
 
 	fn manager(access: ServiceManagerAccess) -> Result<ServiceManager> {
 		ServiceManager::local_computer(None::<&str>, access)
-			.into_diagnostic()
-			.wrap_err("connecting to the Service Control Manager")
+			.whatever_context("connecting to the Service Control Manager")
 	}
 
 	pub fn install(args: InstallArgs) -> Result<()> {
 		require_admin()?;
 
-		let exe = std::env::current_exe()
-			.into_diagnostic()
-			.wrap_err("resolving current exe path")?;
+		let exe = std::env::current_exe().whatever_context("resolving current exe path")?;
 
 		let mut launch: Vec<OsString> = vec!["rdp".into(), "monitor".into(), "--service".into()];
 		if let Some(p) = &args.audit_log {
@@ -154,11 +147,9 @@ mod imp {
 		};
 		let svc = m
 			.create_service(&info, ServiceAccess::CHANGE_CONFIG)
-			.into_diagnostic()
-			.wrap_err("creating service")?;
+			.whatever_context("creating service")?;
 		svc.set_description(SERVICE_DESCRIPTION)
-			.into_diagnostic()
-			.wrap_err("setting service description")?;
+			.whatever_context("setting service description")?;
 
 		info!(service = SERVICE_NAME, "installed");
 		Ok(())
@@ -169,12 +160,9 @@ mod imp {
 		let m = manager(ServiceManagerAccess::CONNECT)?;
 		let svc = m
 			.open_service(SERVICE_NAME, ServiceAccess::DELETE | ServiceAccess::STOP)
-			.into_diagnostic()
-			.wrap_err("opening service")?;
+			.whatever_context("opening service")?;
 		let _ = svc.stop();
-		svc.delete()
-			.into_diagnostic()
-			.wrap_err("deleting service")?;
+		svc.delete().whatever_context("deleting service")?;
 		info!(service = SERVICE_NAME, "uninstalled");
 		Ok(())
 	}
@@ -184,11 +172,9 @@ mod imp {
 		let m = manager(ServiceManagerAccess::CONNECT)?;
 		let svc = m
 			.open_service(SERVICE_NAME, ServiceAccess::START)
-			.into_diagnostic()
-			.wrap_err("opening service")?;
+			.whatever_context("opening service")?;
 		svc.start::<&str>(&[])
-			.into_diagnostic()
-			.wrap_err("starting service")?;
+			.whatever_context("starting service")?;
 		info!(service = SERVICE_NAME, "start requested");
 		Ok(())
 	}
@@ -198,12 +184,8 @@ mod imp {
 		let m = manager(ServiceManagerAccess::CONNECT)?;
 		let svc = m
 			.open_service(SERVICE_NAME, ServiceAccess::STOP)
-			.into_diagnostic()
-			.wrap_err("opening service")?;
-		let status = svc
-			.stop()
-			.into_diagnostic()
-			.wrap_err("stopping service")?;
+			.whatever_context("opening service")?;
+		let status = svc.stop().whatever_context("stopping service")?;
 		info!(service = SERVICE_NAME, state = ?status.current_state, "stop requested");
 		Ok(())
 	}
@@ -212,12 +194,8 @@ mod imp {
 		let m = manager(ServiceManagerAccess::CONNECT)?;
 		let svc = m
 			.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS)
-			.into_diagnostic()
-			.wrap_err("opening service")?;
-		let status = svc
-			.query_status()
-			.into_diagnostic()
-			.wrap_err("querying status")?;
+			.whatever_context("opening service")?;
+		let status = svc.query_status().whatever_context("querying status")?;
 		let state = match status.current_state {
 			ServiceState::Stopped => "stopped",
 			ServiceState::StartPending => "start-pending",
@@ -237,7 +215,7 @@ mod imp {
 
 	fn service_main(_args: Vec<OsString>) {
 		if let Err(err) = run_as_service() {
-			warn!(?err, "service main exited with error");
+			warn!(err = %bes_errors::one_line(&err), "service main exited with error");
 		}
 	}
 
@@ -246,7 +224,7 @@ mod imp {
 			.lock()
 			.unwrap()
 			.take()
-			.ok_or_else(|| miette!("service args were not set before dispatch"))?;
+			.whatever_context("service args were not set before dispatch")?;
 
 		let (shutdown_tx, shutdown_rx) = watch::channel(false);
 		let handler = move |event| -> ServiceControlHandlerResult {
@@ -261,18 +239,16 @@ mod imp {
 		};
 
 		let status_handle = service_control_handler::register(SERVICE_NAME, handler)
-			.into_diagnostic()
-			.wrap_err("registering service control handler")?;
+			.whatever_context("registering service control handler")?;
 
 		status_handle
 			.set_service_status(running_status())
-			.into_diagnostic()?;
+			.whatever_context("reporting the service as running")?;
 
 		let runtime = tokio::runtime::Builder::new_current_thread()
 			.enable_all()
 			.build()
-			.into_diagnostic()
-			.wrap_err("building service-mode tokio runtime")?;
+			.whatever_context("building service-mode tokio runtime")?;
 
 		let result = runtime.block_on(service_loop(args, shutdown_rx));
 
@@ -282,7 +258,7 @@ mod imp {
 		};
 		status_handle
 			.set_service_status(stopped_status(exit))
-			.into_diagnostic()?;
+			.whatever_context("reporting the service as stopped")?;
 
 		result
 	}
@@ -290,7 +266,7 @@ mod imp {
 	async fn service_loop(args: MonitorArgs, mut shutdown: watch::Receiver<bool>) -> Result<()> {
 		let mut audit = AuditLog::open(&args.audit_log)
 			.await
-			.wrap_err("opening audit log")?;
+			.whatever_context("opening audit log")?;
 		let mut tracker = Tracker::new(Duration::from_secs(args.kick_window));
 		let mut since =
 			jiff::Timestamp::now() - jiff::SignedDuration::from_secs(args.poll_interval as i64);
@@ -313,11 +289,11 @@ mod imp {
 								handle_event(ev, &mut tracker, &mut audit).await;
 							}
 						}
-						Err(err) => warn!(?err, "failed to poll event log; will retry"),
+						Err(err) => warn!(err = %bes_errors::one_line(&err), "failed to poll event log; will retry"),
 					}
 				}
 				changed = shutdown.changed() => {
-					changed.into_diagnostic().wrap_err("shutdown channel closed")?;
+					changed.whatever_context("shutdown channel closed")?;
 					if *shutdown.borrow() {
 						debug!("shutdown signalled; exiting monitor loop");
 						break;
@@ -358,7 +334,6 @@ mod imp {
 	pub fn dispatch_service_mode(args: MonitorArgs) -> Result<()> {
 		*SERVICE_ARGS.lock().unwrap() = Some(args);
 		service_dispatcher::start(SERVICE_NAME, ffi_service_main)
-			.into_diagnostic()
-			.wrap_err("service dispatcher failed")
+			.whatever_context("service dispatcher failed")
 	}
 }

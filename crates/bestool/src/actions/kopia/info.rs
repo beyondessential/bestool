@@ -1,7 +1,8 @@
 use std::process::Stdio;
 
+use bes_errors::Result;
 use clap::Parser;
-use miette::{Context as _, IntoDiagnostic as _, Result};
+use snafu::ResultExt as _;
 
 use super::{KopiaArgs, common::kopia_binary};
 use crate::actions::Context;
@@ -24,8 +25,7 @@ pub async fn run(_args: InfoArgs, ctx: Context) -> Result<()> {
 		.stdout(Stdio::inherit())
 		.stderr(Stdio::inherit())
 		.status()
-		.into_diagnostic()
-		.wrap_err_with(|| format!("invoking {}", bin.display()))?;
+		.with_whatever_context(|_| format!("invoking {}", bin.display()))?;
 
 	if !status.success() {
 		std::process::exit(status.code().unwrap_or(1));

@@ -1,7 +1,8 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-fn main() -> miette::Result<()> {
+#[snafu::report]
+fn main() -> bes_errors::Result<()> {
 	tokio::runtime::Builder::new_multi_thread()
 		.enable_all()
 		.build()

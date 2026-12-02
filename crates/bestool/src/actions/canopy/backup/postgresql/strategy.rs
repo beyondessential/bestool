@@ -7,7 +7,8 @@
 
 use std::{path::Path, process::Command};
 
-use miette::{Result, bail};
+use bes_errors::Result;
+use snafu::{ResultExt as _, whatever};
 
 /// How a cluster's data directory is captured for backup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +30,7 @@ impl Strategy {
 			"thin-lvm" | "thinlvm" | "lvm" => Strategy::ThinLvm,
 			"vss" => Strategy::Vss,
 			"basebackup" | "base-backup" | "pg_basebackup" => Strategy::BaseBackup,
-			other => bail!("unknown backup strategy override '{other}'"),
+			other => whatever!("unknown backup strategy override '{other}'"),
 		})
 	}
 }
@@ -82,9 +83,9 @@ fn findmnt_field(field: &str, path: &Path) -> Result<String> {
 		.args(["-no", field, "--target"])
 		.arg(path)
 		.output()
-		.map_err(|e| miette::miette!("running findmnt for {}: {e}", path.display()))?;
+		.with_whatever_context(|_| format!("running findmnt for {}", path.display()))?;
 	if !output.status.success() {
-		bail!(
+		whatever!(
 			"findmnt {field} failed for {}: {}",
 			path.display(),
 			String::from_utf8_lossy(&output.stderr).trim()

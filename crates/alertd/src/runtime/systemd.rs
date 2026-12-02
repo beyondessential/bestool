@@ -14,6 +14,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use bes_errors::one_line;
 use bestool_tamanu::{
 	ApiServerKind,
 	services::parse_systemd_unit,
@@ -85,7 +86,7 @@ impl SystemdRuntime {
 		*cell
 			.get_or_init(|| async {
 				systemd::unit_resources(unit).await.unwrap_or_else(|err| {
-					tracing::debug!(unit, %err, "could not read unit resources");
+					tracing::debug!(unit, err = %one_line(&err), "could not read unit resources");
 					Default::default()
 				})
 			})
@@ -95,9 +96,9 @@ impl SystemdRuntime {
 	async fn units(&self) -> Result<&[UnitState], Unavailable> {
 		self.units
 			.get_or_init(|| async {
-				systemd::list_units(&[UNIT_PATTERN])
-					.await
-					.map_err(|err| Unavailable::new(format!("could not list systemd units: {err}")))
+				systemd::list_units(&[UNIT_PATTERN]).await.map_err(|err| {
+					Unavailable::new(format!("could not list systemd units: {}", one_line(&err)))
+				})
 			})
 			.await
 			.as_deref()
@@ -118,7 +119,7 @@ impl SystemdRuntime {
 						.map(|file| (file.name.clone(), file.enabled()))
 						.collect(),
 					Err(err) => {
-						tracing::debug!(%err, "could not list systemd unit files");
+						tracing::debug!(err = %one_line(&err), "could not list systemd unit files");
 						HashMap::new()
 					}
 				}

@@ -111,7 +111,9 @@ mod tests {
 		let names: Vec<&str> = results.iter().map(|o| o.check.name).collect();
 		assert_eq!(
 			names,
-			vec!["charlie", "delta", "gamma", "alpha", "yak", "beta", "apple", "zebra"]
+			vec![
+				"charlie", "delta", "gamma", "alpha", "yak", "beta", "apple", "zebra"
+			]
 		);
 	}
 

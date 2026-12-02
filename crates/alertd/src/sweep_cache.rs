@@ -21,6 +21,7 @@ use std::{
 	sync::Arc,
 };
 
+use bes_errors::one_line;
 use bestool_canopy::{
 	CanopyClient,
 	certificates::StoredRefusal,
@@ -31,7 +32,6 @@ use tokio::sync::OnceCell;
 use tracing::debug;
 
 use crate::{
-	checks::fmt_chain,
 	ownership::{CaddySites, HostApplication, Ownership},
 	runtime::{Certificate, Unavailable, caddy},
 };
@@ -218,7 +218,7 @@ impl SweepCache {
 				bestool_canopy::certificates::read_refusals(&self.store_dir())
 					.await
 					.map(|stored| Arc::new(RefusalRecord::from_stored(stored)))
-					.map_err(|err| format!("{err}"))
+					.map_err(|err| one_line(&err).to_string())
 			})
 			.await
 			.clone()
@@ -240,7 +240,7 @@ impl SweepCache {
 				bestool_canopy::certificates::load_chains(&self.store_dir())
 					.await
 					.map(Arc::new)
-					.map_err(|err| format!("{err}"))
+					.map_err(|err| one_line(&err).to_string())
 			})
 			.await
 			.clone()
@@ -317,7 +317,7 @@ impl SweepCache {
 					.names_entitlements()
 					.await
 					.map(|wire| Entitlement::from_wire(&wire))
-					.map_err(|err| fmt_chain(&err))
+					.map_err(|err| one_line(&err).to_string())
 			})
 			.await
 			.clone()

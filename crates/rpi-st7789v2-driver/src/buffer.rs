@@ -21,7 +21,9 @@ impl crate::Driver {
 			n *= 2;
 			match result {
 				Ok(_) => {}
-				Err(Error::Spi(rppal::spi::Error::Io(_))) => {
+				Err(Error::Spi {
+					source: rppal::spi::Error::Io(_),
+				}) => {
 					break;
 				}
 				Err(e) => {
@@ -40,7 +42,9 @@ impl crate::Driver {
 				Ok(_) => {
 					break;
 				}
-				Err(Error::Spi(rppal::spi::Error::Io(_))) => {
+				Err(Error::Spi {
+					source: rppal::spi::Error::Io(_),
+				}) => {
 					continue;
 				}
 				Err(e) => {

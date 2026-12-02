@@ -1,17 +1,21 @@
 use std::{collections::VecDeque, time::Duration};
 
+use bes_errors::Result;
 use clap::Parser;
-use miette::{IntoDiagnostic, Result, WrapErr};
 use rppal::{gpio::Gpio, i2c::I2c};
+use snafu::ResultExt as _;
 use tokio::time::sleep;
 use tracing::instrument;
 
 use crate::actions::{
-	iti::{lcd::{
-		json::{Item, Screen},
-		send,
-	}, parse_friendly_duration},
 	Context,
+	iti::{
+		lcd::{
+			json::{Item, Screen},
+			send,
+		},
+		parse_friendly_duration,
+	},
 };
 
 /// Format a duration in the most useful unit(s) for the battery readout.
@@ -93,18 +97,16 @@ pub async fn run(args: BatteryArgs, _ctx: Context) -> Result<()> {
 }
 
 pub async fn once(args: &BatteryArgs, rolling: Option<&mut VecDeque<f64>>) -> Result<f64> {
-	let gpio = Gpio::new().into_diagnostic().wrap_err("gpio: init")?;
+	let gpio = Gpio::new().whatever_context("gpio: init")?;
 	let powered = gpio
 		.get(6)
-		.into_diagnostic()
-		.wrap_err("gpio: read pin=6")?
+		.whatever_context("gpio: read pin=6")?
 		.into_input()
 		.is_high();
 
-	let mut i2c = I2c::new().into_diagnostic().wrap_err("i2c: init")?;
+	let mut i2c = I2c::new().whatever_context("i2c: init")?;
 	i2c.set_slave_address(0x36)
-		.into_diagnostic()
-		.wrap_err("i2c: set address")?;
+		.whatever_context("i2c: set address")?;
 
 	// https://www.analog.com/media/en/technical-documentation/data-sheets/MAX17048-MAX17049.pdf
 	let vcell = (read(&mut i2c, 0x2)? as f64) * 1.25 / 1000.0 / 16.0;
@@ -314,7 +316,6 @@ pub async fn once(args: &BatteryArgs, rolling: Option<&mut VecDeque<f64>>) -> Re
 fn read(i2c: &mut I2c, addr: u8) -> Result<u16> {
 	let data = i2c
 		.smbus_read_word(addr)
-		.into_diagnostic()
-		.wrap_err(format!("i2c: read {addr:2X?}"))?;
+		.with_whatever_context(|_| format!("i2c: read {addr:2X?}"))?;
 	Ok(u16::from_le_bytes(data.to_be_bytes()))
 }

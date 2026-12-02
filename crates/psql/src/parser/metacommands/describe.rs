@@ -58,7 +58,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_describe() {
-		let result = parse_metacommand("\\d users").unwrap();
+		let result = parse_metacommand("\\d users");
 		assert_eq!(
 			result,
 			Some(Metacommand::Describe {
@@ -71,7 +71,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_describe_plus() {
-		let result = parse_metacommand("\\d+ users").unwrap();
+		let result = parse_metacommand("\\d+ users");
 		assert_eq!(
 			result,
 			Some(Metacommand::Describe {
@@ -84,7 +84,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_describe_sameconn() {
-		let result = parse_metacommand("\\d! users").unwrap();
+		let result = parse_metacommand("\\d! users");
 		assert_eq!(
 			result,
 			Some(Metacommand::Describe {
@@ -97,7 +97,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_describe_plus_sameconn() {
-		let result = parse_metacommand("\\d+! users").unwrap();
+		let result = parse_metacommand("\\d+! users");
 		assert_eq!(
 			result,
 			Some(Metacommand::Describe {
@@ -110,7 +110,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_describe_sameconn_plus() {
-		let result = parse_metacommand("\\d!+ users").unwrap();
+		let result = parse_metacommand("\\d!+ users");
 		assert_eq!(
 			result,
 			Some(Metacommand::Describe {
@@ -123,7 +123,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_describe_qualified() {
-		let result = parse_metacommand("\\d public.users").unwrap();
+		let result = parse_metacommand("\\d public.users");
 		assert_eq!(
 			result,
 			Some(Metacommand::Describe {
@@ -136,7 +136,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_describe_long_form() {
-		let result = parse_metacommand("\\describe users").unwrap();
+		let result = parse_metacommand("\\describe users");
 		assert_eq!(
 			result,
 			Some(Metacommand::Describe {
@@ -149,7 +149,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_describe_long_form_plus() {
-		let result = parse_metacommand("\\describe+ users").unwrap();
+		let result = parse_metacommand("\\describe+ users");
 		assert_eq!(
 			result,
 			Some(Metacommand::Describe {

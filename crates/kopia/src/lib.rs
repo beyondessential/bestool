@@ -21,15 +21,16 @@
 
 use std::{
 	collections::BTreeMap,
+	io,
 	path::{Path, PathBuf},
-	process::Command,
+	process::{Command, ExitStatus},
 };
 
 use jiff::{Span, Timestamp};
-use miette::{Context as _, IntoDiagnostic as _, Result, miette};
 use serde::{Deserialize, Serialize};
+use snafu::{OptionExt as _, ResultExt as _, Snafu, ensure};
 
-pub use self::cache::*;
+pub use self::cache::{Error as CacheError, *};
 
 #[cfg(feature = "barman")]
 pub mod barman;
@@ -37,6 +38,31 @@ mod cache;
 pub mod progress;
 #[cfg(feature = "proxy")]
 pub mod proxy;
+
+/// Why a kopia helper failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("cannot run kopia as the {LINUX_KOPIA_USER} user: {reason}"))]
+	Elevate { reason: String },
+	#[snafu(display("invalid --tag"))]
+	ParseTag { source: InvalidTag },
+	#[snafu(display("invalid --since duration `{since}`"))]
+	ParseSince { since: String, source: jiff::Error },
+	#[snafu(display("invoking {}", bin.display()))]
+	InvokeKopia { bin: PathBuf, source: io::Error },
+	#[snafu(display("kopia snapshot list exited {status}: {stderr}"))]
+	SnapshotList { status: ExitStatus, stderr: String },
+	#[snafu(display("decoding kopia snapshot list JSON"))]
+	DecodeSnapshotList { source: serde_json::Error },
+}
+
+/// A tag spec that is not `KEY:VALUE` with both sides non-empty.
+#[derive(Debug, Clone, PartialEq, Eq, Snafu)]
+#[snafu(display("expected KEY:VALUE, got `{spec}`"))]
+pub struct InvalidTag {
+	pub spec: String,
+}
 
 /// System user that owns the Linux kopia install.
 pub const LINUX_KOPIA_USER: &str = "kopia";
@@ -313,12 +339,12 @@ fn sudo_as_kopia(program: &Path, preserve_env: Option<&str>) -> Command {
 
 /// Build the base kopia command for a given elevation (Linux).
 #[cfg(target_os = "linux")]
-fn command_for(kopia: &Path, elevation: Elevation) -> Result<Command, String> {
+fn command_for(kopia: &Path, elevation: Elevation) -> Result<Command, Error> {
 	Ok(match elevation {
 		Elevation::Direct => Command::new(kopia),
 		Elevation::SetPriv => setpriv_as_kopia(kopia),
 		Elevation::Sudo => sudo_as_kopia(kopia, None),
-		Elevation::Skip(reason) => return Err(reason),
+		Elevation::Skip(reason) => return ElevateSnafu { reason }.fail(),
 	})
 }
 
@@ -326,14 +352,14 @@ fn command_for(kopia: &Path, elevation: Elevation) -> Result<Command, String> {
 /// if the current platform/user requires it (Linux only).
 ///
 /// On non-Linux platforms this is just `Command::new(kopia)`. [`Elevation::Skip`]
-/// is propagated as an `Err` whose message is the Skip reason.
+/// is propagated as [`Error::Elevate`] carrying the Skip reason.
 #[cfg(target_os = "linux")]
-pub fn build_kopia_command(kopia: &Path) -> Result<Command, String> {
+pub fn build_kopia_command(kopia: &Path) -> Result<Command, Error> {
 	command_for(kopia, linux_elevation())
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn build_kopia_command(kopia: &Path) -> Result<Command, String> {
+pub fn build_kopia_command(kopia: &Path) -> Result<Command, Error> {
 	Ok(Command::new(kopia))
 }
 
@@ -408,7 +434,7 @@ fn command_for_s3(
 	kopia: &Path,
 	env: &S3KopiaEnv<'_>,
 	elevation: Elevation,
-) -> Result<Command, String> {
+) -> Result<Command, Error> {
 	let mut cmd = match elevation {
 		Elevation::Direct => {
 			// Even unelevated, pin kopia's home to the kopia user's so its cache
@@ -422,7 +448,7 @@ fn command_for_s3(
 		}
 		Elevation::SetPriv => setpriv_as_kopia(kopia),
 		Elevation::Sudo => sudo_as_kopia(kopia, Some(&env.preserve_env_keys())),
-		Elevation::Skip(reason) => return Err(reason),
+		Elevation::Skip(reason) => return ElevateSnafu { reason }.fail(),
 	};
 	apply_s3_env(&mut cmd, env);
 	Ok(cmd)
@@ -448,7 +474,7 @@ pub fn build_kopia_command_with_s3(
 	kopia: &Path,
 	env: &S3KopiaEnv<'_>,
 	run_as: RunAs,
-) -> Result<Command, String> {
+) -> Result<Command, Error> {
 	let elevation = match run_as {
 		RunAs::KopiaUser => canopy_elevation(),
 		RunAs::CurrentUser => Elevation::Direct,
@@ -461,7 +487,7 @@ pub fn build_kopia_command_with_s3(
 	kopia: &Path,
 	env: &S3KopiaEnv<'_>,
 	_run_as: RunAs,
-) -> Result<Command, String> {
+) -> Result<Command, Error> {
 	let mut cmd = Command::new(kopia);
 	apply_s3_env(&mut cmd, env);
 	Ok(cmd)
@@ -692,18 +718,18 @@ impl SnapshotFilter {
 }
 
 /// Parse a `key:value` tag spec from a `--tag` flag.
-pub fn parse_tag_kv(s: &str) -> Result<(String, String), String> {
+pub fn parse_tag_kv(s: &str) -> Result<(String, String), InvalidTag> {
 	s.split_once(':')
 		.map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
 		.filter(|(k, v)| !k.is_empty() && !v.is_empty())
-		.ok_or_else(|| format!("expected KEY:VALUE, got `{s}`"))
+		.context(InvalidTagSnafu { spec: s })
 }
 
 /// Parse repeated `--tag KEY:VALUE` flags into a map for [`fetch_snapshots`].
-pub fn parse_tags(tags: &[String]) -> Result<BTreeMap<String, String>> {
+pub fn parse_tags(tags: &[String]) -> Result<BTreeMap<String, String>, Error> {
 	let mut map = BTreeMap::new();
 	for raw in tags {
-		let (k, v) = parse_tag_kv(raw).map_err(|e| miette!("invalid --tag: {e}"))?;
+		let (k, v) = parse_tag_kv(raw).context(ParseTagSnafu)?;
 		map.insert(k, v);
 	}
 	Ok(map)
@@ -718,7 +744,7 @@ pub fn build_filter(
 	path: Option<String>,
 	since: Option<&str>,
 	limit: Option<usize>,
-) -> Result<SnapshotFilter> {
+) -> Result<SnapshotFilter, Error> {
 	let source_host = if all {
 		None
 	} else {
@@ -726,10 +752,7 @@ pub fn build_filter(
 	};
 
 	let since = since
-		.map(|s| {
-			s.parse::<Span>()
-				.map_err(|e| miette!("invalid --since duration `{s}`: {e}"))
-		})
+		.map(|s| s.parse::<Span>().context(ParseSinceSnafu { since: s }))
 		.transpose()?;
 
 	Ok(SnapshotFilter {
@@ -761,22 +784,21 @@ fn snapshot_list_command(bin: &Path, tags: &BTreeMap<String, String>) -> Command
 /// `bin` is expected to already be wrapped by [`build_kopia_command`] if
 /// elevation was needed — callers typically run that first and pass the
 /// resulting binary path here.
-pub fn fetch_snapshots(bin: &Path, tags: &BTreeMap<String, String>) -> Result<Vec<Snapshot>> {
+pub fn fetch_snapshots(
+	bin: &Path,
+	tags: &BTreeMap<String, String>,
+) -> Result<Vec<Snapshot>, Error> {
 	let output = snapshot_list_command(bin, tags)
 		.output()
-		.into_diagnostic()
-		.wrap_err_with(|| format!("invoking {}", bin.display()))?;
-	if !output.status.success() {
-		let stderr = String::from_utf8_lossy(&output.stderr);
-		return Err(miette!(
-			"kopia snapshot list exited {}: {}",
-			output.status,
-			stderr.trim()
-		));
-	}
-	serde_json::from_slice(&output.stdout)
-		.into_diagnostic()
-		.wrap_err("decoding kopia snapshot list JSON")
+		.context(InvokeKopiaSnafu { bin })?;
+	ensure!(
+		output.status.success(),
+		SnapshotListSnafu {
+			status: output.status,
+			stderr: String::from_utf8_lossy(&output.stderr).trim(),
+		}
+	);
+	serde_json::from_slice(&output.stdout).context(DecodeSnapshotListSnafu)
 }
 
 /// Kopia's manifest IDs are long hex. The short prefix is enough to identify
@@ -848,15 +870,38 @@ pub fn human_bytes(b: i64) -> String {
 }
 
 #[cfg(feature = "cli")]
-pub use cli::*;
+pub use cli::{Error as SelectSnapshotError, SnapshotSelectorArgs, select_snapshot};
 
 #[cfg(feature = "cli")]
 mod cli {
 	use clap::Args;
 	use dialoguer::Select;
-	use miette::{Context as _, IntoDiagnostic as _, Result, bail};
 
 	use super::*;
+
+	/// Why a single snapshot could not be selected.
+	#[derive(Debug, Snafu)]
+	#[non_exhaustive]
+	pub enum Error {
+		#[snafu(display(
+			"--latest requires --tag or --path: a kopia repo has many kinds of snapshots, and the newest unfiltered one would pick an arbitrary type. Narrow with --tag (e.g. --tag area:postgres) or --path."
+		))]
+		LatestUnfiltered,
+		#[snafu(transparent)]
+		Snapshots { source: super::Error },
+		#[snafu(display("no snapshots match the given filters"))]
+		NoMatches,
+		#[snafu(display(
+			"no snapshot specified and stdin/stdout isn't a TTY — pass --snapshot, or --latest (with --tag/--path) to pick the newest match"
+		))]
+		NotInteractive,
+		#[snafu(display("no snapshot found with id starting `{id}`"))]
+		IdNotFound { id: String },
+		#[snafu(display("snapshot id `{id}` is ambiguous ({count} matches); use a longer prefix"))]
+		IdAmbiguous { id: String, count: usize },
+		#[snafu(display("interactive picker failed"))]
+		Pick { source: dialoguer::Error },
+	}
 
 	/// Shared snapshot-selection flags for commands that operate on a single
 	/// snapshot (`restore`, `mount`, …). Flatten into each command's args
@@ -898,7 +943,7 @@ mod cli {
 		pub since: Option<String>,
 	}
 
-	fn parse_tag_arg(s: &str) -> Result<String, String> {
+	fn parse_tag_arg(s: &str) -> Result<String, InvalidTag> {
 		parse_tag_kv(s).map(|_| s.to_string())
 	}
 
@@ -912,18 +957,17 @@ mod cli {
 			bin: &std::path::Path,
 			default_host: Option<String>,
 			picker_prompt: &str,
-		) -> Result<Snapshot> {
+		) -> Result<Snapshot, Error> {
 			use std::io::IsTerminal as _;
 
 			if let Some(id) = &self.snapshot {
 				return resolve_by_id(bin, id);
 			}
 
-			if self.latest && self.tags.is_empty() && self.path.is_none() {
-				bail!(
-					"--latest requires --tag or --path: a kopia repo has many kinds of snapshots, and the newest unfiltered one would pick an arbitrary type. Narrow with --tag (e.g. --tag area:postgres) or --path."
-				);
-			}
+			ensure!(
+				!self.latest || !self.tags.is_empty() || self.path.is_some(),
+				LatestUnfilteredSnafu
+			);
 
 			let snapshots = fetch_snapshots(bin, &parse_tags(&self.tags)?)?;
 			let filter = build_filter(
@@ -936,49 +980,46 @@ mod cli {
 			)?;
 			let matches = filter.apply(&snapshots, Timestamp::now());
 
-			if matches.is_empty() {
-				bail!("no snapshots match the given filters");
-			}
+			ensure!(!matches.is_empty(), NoMatchesSnafu);
 
 			if self.latest {
 				return Ok(matches.into_iter().next().expect("non-empty"));
 			}
 
 			let interactive = std::io::stdout().is_terminal() && std::io::stdin().is_terminal();
-			if !interactive {
-				bail!(
-					"no snapshot specified and stdin/stdout isn't a TTY — pass --snapshot, or --latest (with --tag/--path) to pick the newest match"
-				);
-			}
+			ensure!(interactive, NotInteractiveSnafu);
 
 			select_snapshot(&matches, picker_prompt)
 		}
 	}
 
-	fn resolve_by_id(bin: &std::path::Path, id_query: &str) -> Result<Snapshot> {
+	fn resolve_by_id(bin: &std::path::Path, id_query: &str) -> Result<Snapshot, Error> {
 		let snapshots = fetch_snapshots(bin, &BTreeMap::new())?;
 		let matches: Vec<&Snapshot> = snapshots
 			.iter()
 			.filter(|s| s.id.starts_with(id_query))
 			.collect();
 		match matches.len() {
-			0 => bail!("no snapshot found with id starting `{id_query}`"),
+			0 => IdNotFoundSnafu { id: id_query }.fail(),
 			1 => Ok(matches[0].clone()),
-			n => bail!("snapshot id `{id_query}` is ambiguous ({n} matches); use a longer prefix"),
+			count => IdAmbiguousSnafu {
+				id: id_query,
+				count,
+			}
+			.fail(),
 		}
 	}
 
 	/// Open an interactive picker over a list of snapshots, returning the
 	/// chosen one. Defaults to the first (newest) entry.
-	pub fn select_snapshot(snapshots: &[Snapshot], prompt: &str) -> Result<Snapshot> {
+	pub fn select_snapshot(snapshots: &[Snapshot], prompt: &str) -> Result<Snapshot, Error> {
 		let items: Vec<String> = snapshots.iter().map(format_snapshot_line).collect();
 		let selection = Select::new()
 			.with_prompt(prompt)
 			.items(&items)
 			.default(0)
 			.interact()
-			.into_diagnostic()
-			.wrap_err("interactive picker failed")?;
+			.context(PickSnafu)?;
 		Ok(snapshots[selection].clone())
 	}
 }
@@ -1142,6 +1183,17 @@ mod tests {
 		let cmd = command_for(Path::new("/usr/bin/kopia"), Elevation::Direct).unwrap();
 		assert_eq!(cmd.get_program(), "/usr/bin/kopia");
 		assert!(args_of(&cmd).is_empty());
+	}
+
+	#[cfg(target_os = "linux")]
+	#[test]
+	fn skip_is_an_elevation_error_carrying_the_reason() {
+		let err =
+			command_for(Path::new("/usr/bin/kopia"), Elevation::Skip("boom".into())).unwrap_err();
+		assert!(
+			matches!(&err, Error::Elevate { reason } if reason == "boom"),
+			"{err:?}"
+		);
 	}
 
 	#[cfg(target_os = "linux")]
@@ -1515,7 +1567,21 @@ mod tests {
 
 	#[test]
 	fn parse_tag_kv_rejects_no_colon() {
-		assert!(parse_tag_kv("area-postgres").is_err());
+		assert_eq!(
+			parse_tag_kv("area-postgres"),
+			Err(InvalidTag {
+				spec: "area-postgres".into()
+			})
+		);
+	}
+
+	#[test]
+	fn parse_tags_names_the_bad_tag() {
+		let err = parse_tags(&["area:postgres".into(), "nope".into()]).unwrap_err();
+		assert!(
+			matches!(&err, Error::ParseTag { source } if source.spec == "nope"),
+			"{err:?}"
+		);
 	}
 
 	#[test]
@@ -1560,6 +1626,10 @@ mod tests {
 	#[test]
 	fn build_filter_rejects_bad_since() {
 		let err = build_filter(false, None, None, None, Some("not-a-duration"), None).unwrap_err();
+		assert!(
+			matches!(&err, Error::ParseSince { since, .. } if since == "not-a-duration"),
+			"{err:?}"
+		);
 		assert!(format!("{err}").contains("--since"));
 	}
 

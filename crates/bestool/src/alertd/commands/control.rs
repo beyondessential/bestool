@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
-use miette::miette;
+use snafu::{ResultExt as _, whatever};
 use tracing::info;
+
+use bes_errors::{Result, one_line};
 
 use super::try_connect_daemon;
 
@@ -19,7 +21,10 @@ async fn reprint_status(addrs: &[std::net::SocketAddr], attempts: u32) {
 		match super::get_status(addrs, None).await {
 			Ok(()) => return,
 			Err(err) if attempt == attempts => {
-				println!("(daemon status not available yet: {err})");
+				println!(
+					"(daemon status not available yet: {})",
+					one_line(&err).without_locations()
+				);
 			}
 			// Not back yet — keep waiting.
 			Err(_) => {}
@@ -29,15 +34,15 @@ async fn reprint_status(addrs: &[std::net::SocketAddr], attempts: u32) {
 
 /// Ask a running daemon to reload (re-register backup capabilities, pick up
 /// `/etc/bestool/backups` changes) without restarting.
-pub async fn reload(addrs: &[std::net::SocketAddr]) -> miette::Result<()> {
+pub async fn reload(addrs: &[std::net::SocketAddr]) -> Result<()> {
 	let (client, url) = try_connect_daemon(addrs).await?;
 	let response = client
 		.post(format!("{url}/reload"))
 		.send()
 		.await
-		.map_err(|e| miette!("failed to request reload: {e}"))?;
+		.whatever_context("failed to request reload")?;
 	if !response.status().is_success() {
-		return Err(miette!("reload endpoint returned {}", response.status()));
+		whatever!("reload endpoint returned {}", response.status());
 	}
 	info!("connected to daemon at {url}");
 	println!("Reload requested.");
@@ -48,15 +53,15 @@ pub async fn reload(addrs: &[std::net::SocketAddr]) -> miette::Result<()> {
 
 /// Ask a running daemon to exit so the service manager restarts it (e.g. to pick
 /// up a freshly-installed binary).
-pub async fn restart(addrs: &[std::net::SocketAddr]) -> miette::Result<()> {
+pub async fn restart(addrs: &[std::net::SocketAddr]) -> Result<()> {
 	let (client, url) = try_connect_daemon(addrs).await?;
 	let response = client
 		.post(format!("{url}/restart"))
 		.send()
 		.await
-		.map_err(|e| miette!("failed to request restart: {e}"))?;
+		.whatever_context("failed to request restart")?;
 	if !response.status().is_success() {
-		return Err(miette!("restart endpoint returned {}", response.status()));
+		whatever!("restart endpoint returned {}", response.status());
 	}
 	info!("connected to daemon at {url}");
 	println!("Restart requested; the service manager will bring the daemon back.");

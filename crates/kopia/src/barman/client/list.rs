@@ -2,8 +2,11 @@
 
 // spec: WAL
 
+use std::str::Utf8Error;
+
 use jiff::Timestamp;
 use serde::Deserialize;
+use snafu::{ResultExt as _, Snafu};
 
 /// Every object under a prefix, and the common prefixes when listed with a
 /// delimiter.
@@ -54,34 +57,53 @@ struct CommonPrefix {
 	prefix: String,
 }
 
-/// Parse a `ListBucketResult` page, or describe why it does not parse.
-pub(super) fn parse_page(body: &[u8]) -> Result<Page, String> {
-	let text = std::str::from_utf8(body).map_err(|err| format!("listing is not UTF-8: {err}"))?;
-	let result: ListBucketResult =
-		quick_xml::de::from_str(text).map_err(|err| format!("listing does not parse: {err}"))?;
+/// Why a listing page does not parse.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("listing is not UTF-8"))]
+	DecodeUtf8 { source: Utf8Error },
+	#[snafu(display("listing does not parse"))]
+	ParseXml { source: quick_xml::DeError },
+	#[snafu(display("LastModified {value:?} of {key:?}"))]
+	ParseLastModified {
+		key: String,
+		value: String,
+		source: jiff::Error,
+	},
+	#[snafu(display("truncated listing without a continuation token"))]
+	MissingContinuationToken,
+}
+
+/// Parse a `ListBucketResult` page.
+pub(super) fn parse_page(body: &[u8]) -> Result<Page, Error> {
+	let text = std::str::from_utf8(body).context(DecodeUtf8Snafu)?;
+	let result: ListBucketResult = quick_xml::de::from_str(text).context(ParseXmlSnafu)?;
 
 	let objects = result
 		.contents
 		.into_iter()
 		.map(|contents| {
-			let last_modified = contents.last_modified.parse().map_err(|err| {
-				format!(
-					"LastModified {:?} of {:?}: {err}",
-					contents.last_modified, contents.key
-				)
-			})?;
+			let last_modified =
+				contents
+					.last_modified
+					.parse()
+					.with_context(|_| ParseLastModifiedSnafu {
+						key: &contents.key,
+						value: &contents.last_modified,
+					})?;
 			Ok(ListedObject {
 				key: contents.key,
 				size: contents.size,
 				last_modified,
 			})
 		})
-		.collect::<Result<_, String>>()?;
+		.collect::<Result<_, Error>>()?;
 
 	let next = match (result.is_truncated, result.next_continuation_token) {
 		(false, _) => None,
 		(true, Some(token)) if !token.is_empty() => Some(token),
-		(true, _) => return Err("truncated listing without a continuation token".into()),
+		(true, _) => return MissingContinuationTokenSnafu.fail(),
 	};
 
 	Ok(Page {
@@ -184,7 +206,10 @@ mod tests {
 	#[test]
 	fn refuses_truncation_without_token() {
 		let body = br#"<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>"#;
-		assert!(parse_page(body).is_err());
+		assert!(matches!(
+			parse_page(body),
+			Err(Error::MissingContinuationToken)
+		));
 	}
 
 	#[test]
@@ -192,7 +217,17 @@ mod tests {
 		let body = br#"<ListBucketResult><IsTruncated>false</IsTruncated>
 <Contents><Key>k</Key><LastModified>yesterday</LastModified><Size>1</Size></Contents>
 </ListBucketResult>"#;
-		assert!(parse_page(body).unwrap_err().contains("yesterday"));
-		assert!(parse_page(b"not xml at all").is_err());
+		assert!(matches!(
+			parse_page(body),
+			Err(Error::ParseLastModified { key, value, .. }) if key == "k" && value == "yesterday"
+		));
+		assert!(matches!(
+			parse_page(b"not xml at all"),
+			Err(Error::ParseXml { .. })
+		));
+		assert!(matches!(
+			parse_page(b"\xff\xfe"),
+			Err(Error::DecodeUtf8 { .. })
+		));
 	}
 }

@@ -19,8 +19,9 @@ use hyper_util::{
 	rt::TokioExecutor,
 };
 use jiff::{Timestamp, fmt::rfc2822};
-use thiserror::Error;
+use snafu::{IntoError as _, OptionExt as _, ResultExt as _, Snafu, ensure};
 
+use self::error::{CredentialsSnafu, TransportSnafu};
 use super::Destination;
 use crate::proxy::{BoxError, CredentialProvider, Credentials, sigv4};
 
@@ -69,17 +70,18 @@ impl fmt::Debug for Client {
 }
 
 /// Why a [`Client`] could not be set up.
-#[derive(Debug, Error)]
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum SetupError {
-	#[error("endpoint {endpoint:?} {problem}")]
+	#[snafu(display("endpoint {endpoint:?} {problem}"))]
 	Endpoint {
 		endpoint: String,
 		problem: &'static str,
 	},
-	#[error("signed host {0:?} is not a valid Host header")]
-	Host(String),
-	#[error("could not set up TLS")]
-	Tls(#[source] rustls::Error),
+	#[snafu(display("signed host {host:?} is not a valid Host header"))]
+	Host { host: String },
+	#[snafu(display("could not set up TLS"))]
+	Tls { source: rustls::Error },
 }
 
 /// What a conditional PUT declares about the body it streams.
@@ -159,37 +161,39 @@ impl Client {
 		provider: Arc<dyn CredentialProvider>,
 		stall_timeout: Duration,
 	) -> Result<Self, SetupError> {
-		let endpoint_error = |problem| SetupError::Endpoint {
-			endpoint: destination.endpoint.clone(),
+		let endpoint_error = |problem| EndpointSnafu {
+			endpoint: &destination.endpoint,
 			problem,
 		};
 		let uri: Uri = destination
 			.endpoint
 			.parse()
-			.map_err(|_| endpoint_error("is not a URL"))?;
+			.map_err(|_| endpoint_error("is not a URL").build())?;
 		let plaintext = match uri.scheme_str() {
 			Some("https") => false,
 			Some("http") => true,
-			_ => return Err(endpoint_error("must start with https:// or http://")),
+			_ => return endpoint_error("must start with https:// or http://").fail(),
 		};
-		let authority = uri
-			.authority()
-			.ok_or_else(|| endpoint_error("has no host"))?;
-		if !matches!(uri.path(), "" | "/") || uri.query().is_some() {
-			return Err(endpoint_error("must not have a path or query"));
-		}
+		let authority = uri.authority().context(endpoint_error("has no host"))?;
+		ensure!(
+			matches!(uri.path(), "" | "/") && uri.query().is_none(),
+			endpoint_error("must not have a path or query")
+		);
 		let base = format!("{}://{authority}", uri.scheme_str().unwrap_or_default());
 
-		if destination.host.is_empty() || HeaderValue::from_str(&destination.host).is_err() {
-			return Err(SetupError::Host(destination.host.clone()));
-		}
+		ensure!(
+			!destination.host.is_empty() && HeaderValue::from_str(&destination.host).is_ok(),
+			HostSnafu {
+				host: &destination.host
+			}
+		);
 
 		let mut http = HttpConnector::new();
 		http.enforce_http(false);
 		http.set_connect_timeout(Some(CONNECT_TIMEOUT));
 		let tls = hyper_rustls::HttpsConnectorBuilder::new()
 			.with_provider_and_webpki_roots(rustls::crypto::aws_lc_rs::default_provider())
-			.map_err(SetupError::Tls)?;
+			.context(TlsSnafu)?;
 		let tls = if plaintext {
 			tls.https_or_http()
 		} else {
@@ -309,10 +313,10 @@ impl Client {
 			let body = Limited::new(response.into_body(), LIST_PAGE_LIMIT)
 				.collect()
 				.await
-				.map_err(Error::Transport)?
+				.context(TransportSnafu)?
 				.to_bytes();
-			let page =
-				list::parse_page(&body).map_err(|problem| Error::malformed(status, problem))?;
+			let page = list::parse_page(&body)
+				.map_err(|problem| Error::malformed(status, bes_errors::one_line(&problem)))?;
 			listing.objects.extend(page.listing.objects);
 			listing.common_prefixes.extend(page.listing.common_prefixes);
 			match page.next {
@@ -327,7 +331,7 @@ impl Client {
 			.provider
 			.credentials()
 			.await
-			.map_err(Error::Credentials)?;
+			.context(CredentialsSnafu)?;
 		let method = call.method.clone();
 		let request = self.build(call, &credentials, Timestamp::now())?;
 		let response = self.http.request(request).await.map_err(Error::transport)?;
@@ -400,7 +404,7 @@ impl Client {
 }
 
 fn unsendable_credentials() -> Error {
-	Error::Credentials("credentials hold characters not allowed in an HTTP header".into())
+	CredentialsSnafu.into_error("credentials hold characters not allowed in an HTTP header".into())
 }
 
 fn put_headers(upload: &Upload) -> Vec<(String, String)> {
@@ -716,7 +720,7 @@ mod tests {
 				bad_host,
 				Arc::new(StaticCredentialProvider(credentials(None)))
 			),
-			Err(SetupError::Host(_))
+			Err(SetupError::Host { .. })
 		));
 	}
 
@@ -737,7 +741,7 @@ mod tests {
 		let result = tokio::time::timeout(Duration::from_secs(10), client.head("k"))
 			.await
 			.expect("the stall timeout ends the request");
-		assert!(matches!(result, Err(Error::Transport(_))), "{result:?}");
+		assert!(matches!(result, Err(Error::Transport { .. })), "{result:?}");
 		silent.abort();
 	}
 
@@ -752,7 +756,7 @@ mod tests {
 				Timestamp::UNIX_EPOCH,
 			)
 			.unwrap_err();
-		assert!(matches!(err, Error::Credentials(_)), "{err:?}");
+		assert!(matches!(err, Error::Credentials { .. }), "{err:?}");
 	}
 
 	#[test]
@@ -792,7 +796,7 @@ mod tests {
 	fn debug_output_carries_no_key_material() {
 		let client = client("https://s3.amazonaws.com").unwrap();
 		let errors = [
-			Error::Credentials("provider failed".into()),
+			CredentialsSnafu.into_error("provider failed".into()),
 			Error::transport("connection reset"),
 			Error::from_response(
 				StatusCode::FORBIDDEN,

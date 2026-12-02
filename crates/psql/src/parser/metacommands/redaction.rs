@@ -16,25 +16,25 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_toggle_redaction() {
-		let result = parse_metacommand(r"\R").unwrap();
+		let result = parse_metacommand(r"\R");
 		assert_eq!(result, Some(Metacommand::ToggleRedaction));
 	}
 
 	#[test]
 	fn test_parse_metacommand_toggle_redaction_with_whitespace() {
-		let result = parse_metacommand(r"  \R  ").unwrap();
+		let result = parse_metacommand(r"  \R  ");
 		assert_eq!(result, Some(Metacommand::ToggleRedaction));
 	}
 
 	#[test]
 	fn test_parse_metacommand_toggle_redaction_with_text_after() {
-		let result = parse_metacommand(r"\R on").unwrap();
+		let result = parse_metacommand(r"\R on");
 		assert_eq!(result, None);
 	}
 
 	#[test]
 	fn test_parse_metacommand_lowercase_r_not_matched() {
-		let result = parse_metacommand(r"\r").unwrap();
+		let result = parse_metacommand(r"\r");
 		assert_eq!(result, None);
 	}
 }

@@ -1,11 +1,15 @@
-use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc};
+use std::{
+	collections::BTreeMap,
+	ops::ControlFlow,
+	sync::{Arc, Mutex},
+};
 
+use bes_errors::{Result, one_line};
 use bestool_postgres::pool::PgPool;
-use miette::{IntoDiagnostic, Result, bail, miette};
 use rustyline::{
 	Cmd, Editor, EventHandler, KeyEvent, config::CompletionType, error::ReadlineError,
 };
-use std::sync::Mutex;
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::{debug, warn};
 
 use crate::{
@@ -135,37 +139,41 @@ impl ReplAction {
 
 /// Record a line the operator typed, once, whatever it parses into.
 fn record_line(ctx: &mut ReplContext<'_>, line: &str) {
-	let history = ctx.rl.history_mut();
-	if let Err(e) = history.add_entry(line.into()) {
-		debug!("failed to add to history: {e}");
-	}
+	ctx.rl.history_mut().add_entry(line.into());
 }
 
 pub async fn run(pool: PgPool, config: Arc<Config>) -> Result<()> {
 	debug!("getting connection from pool");
-	let client = Arc::new(pool.get().await.into_diagnostic()?);
+	let client = Arc::new(
+		pool.get()
+			.await
+			.whatever_context("getting a connection from the pool")?,
+	);
 
 	if config.write {
 		debug!("setting session to read-write mode");
 		client
 			.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ WRITE", &[])
 			.await
-			.into_diagnostic()?;
+			.whatever_context("setting the session to read-write")?;
 		debug!("opening transaction");
-		client.execute("BEGIN", &[]).await.into_diagnostic()?;
+		client
+			.execute("BEGIN", &[])
+			.await
+			.whatever_context("opening a transaction")?;
 	} else {
 		debug!("setting session to read-only mode");
 		client
 			.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY", &[])
 			.await
-			.into_diagnostic()?;
+			.whatever_context("setting the session to read-only")?;
 	}
 
 	debug!("executing version query");
 	let rows = client
 		.query("SELECT version();", &[])
 		.await
-		.into_diagnostic()?;
+		.whatever_context("querying the server version")?;
 
 	if let Some(row) = rows.first()
 		&& let Ok(version) = row.try_get::<_, String>(0)
@@ -180,22 +188,26 @@ pub async fn run(pool: PgPool, config: Arc<Config>) -> Result<()> {
 				&[],
 			)
 			.await
-			.into_diagnostic()?;
+			.whatever_context("querying connection information")?;
 		let info = info_res
 			.first()
-			.ok_or_else(|| miette!("Unable to fetch connection information"))?;
+			.whatever_context("unable to fetch connection information")?;
 		(info.get(0), info.get(1), info.get(2))
 	};
 
 	let backend_pid: i32 = client
 		.query_one("SELECT pg_backend_pid()", &[])
 		.await
-		.into_diagnostic()?
+		.whatever_context("querying the backend PID")?
 		.get(0);
 	debug!(pid=%backend_pid, "main connection backend PID");
 
 	debug!("getting monitor connection from pool");
-	let monitor_client = Arc::new(pool.get().await.into_diagnostic()?);
+	let monitor_client = Arc::new(
+		pool.get()
+			.await
+			.whatever_context("getting a monitor connection from the pool")?,
+	);
 	debug!("monitor connection established");
 
 	let sys_user = std::env::var("USER")
@@ -222,7 +234,7 @@ pub async fn run(pool: PgPool, config: Arc<Config>) -> Result<()> {
 	};
 
 	let repl_state = Arc::new(Mutex::new(repl_state));
-	let audit = Audit::open(config.audit_path.as_ref().unwrap(), Arc::clone(&repl_state))?;
+	let audit = Audit::open(config.audit_path.as_ref().unwrap(), Arc::clone(&repl_state));
 
 	debug!("initializing schema cache");
 	let schema_cache_manager = SchemaCacheManager::new(pool.clone());
@@ -231,7 +243,7 @@ pub async fn run(pool: PgPool, config: Arc<Config>) -> Result<()> {
 	let schema_cache_manager_clone = schema_cache_manager.clone();
 	tokio::spawn(async move {
 		if let Err(e) = schema_cache_manager_clone.refresh().await {
-			warn!("failed to refresh schema cache on startup: {}", e);
+			warn!(err = %one_line(&e), "failed to refresh schema cache on startup");
 		}
 	});
 
@@ -248,7 +260,7 @@ pub async fn run(pool: PgPool, config: Arc<Config>) -> Result<()> {
 			.build(),
 		audit,
 	)
-	.into_diagnostic()?;
+	.whatever_context("setting up the line editor")?;
 	rl.set_helper(Some(completer));
 
 	// Bind Alt+Enter to insert a literal newline
@@ -286,7 +298,7 @@ pub async fn run(pool: PgPool, config: Arc<Config>) -> Result<()> {
 			.await
 			.is_break()
 		{
-			bail!("Write mode aborted");
+			whatever!("write mode aborted");
 		}
 	}
 

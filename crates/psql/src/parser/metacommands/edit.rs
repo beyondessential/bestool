@@ -16,13 +16,13 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_edit() {
-		let result = parse_metacommand("\\e").unwrap();
+		let result = parse_metacommand("\\e");
 		assert_eq!(result, Some(Metacommand::Edit));
 	}
 
 	#[test]
 	fn test_parse_metacommand_edit_with_whitespace() {
-		let result = parse_metacommand("\\e   ").unwrap();
+		let result = parse_metacommand("\\e   ");
 		assert_eq!(result, Some(Metacommand::Edit));
 	}
 }

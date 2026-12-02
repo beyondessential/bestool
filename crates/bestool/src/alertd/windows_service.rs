@@ -13,7 +13,7 @@ use std::{
 	time::Duration,
 };
 
-use miette::{IntoDiagnostic, Result, bail, miette};
+use snafu::{FromString as _, OptionExt as _, ResultExt as _, whatever};
 use tracing::{error, info};
 use windows_service::{
 	define_windows_service,
@@ -26,6 +26,8 @@ use windows_service::{
 	service_dispatcher,
 	service_manager::{ServiceManager, ServiceManagerAccess},
 };
+
+use bes_errors::{AppError, Result, one_line};
 
 use crate::alertd::DaemonConfig;
 
@@ -60,7 +62,8 @@ pub fn run_service(config: DaemonConfig) -> Result<()> {
 		*guard = Some(config);
 	}
 
-	service_dispatcher::start(SERVICE_NAME, ffi_service_main).into_diagnostic()?;
+	service_dispatcher::start(SERVICE_NAME, ffi_service_main)
+		.whatever_context("starting the service dispatcher")?;
 	Ok(())
 }
 
@@ -69,7 +72,7 @@ pub fn run_service(config: DaemonConfig) -> Result<()> {
 /// This is the FFI-safe entry point defined by `define_windows_service!` macro.
 fn service_main(_arguments: Vec<OsString>) {
 	if let Err(e) = run_service_main() {
-		error!("service main error: {e:?}");
+		error!("service main error: {}", one_line(&e));
 	}
 }
 
@@ -88,9 +91,7 @@ fn service_main(_arguments: Vec<OsString>) {
 fn run_service_main() -> Result<()> {
 	let config = {
 		let mut guard = SERVICE_CONFIG.lock().unwrap();
-		guard
-			.take()
-			.ok_or_else(|| miette::miette!("service config not set"))?
+		guard.take().whatever_context("service config not set")?
 	};
 
 	// Create shutdown channel for communicating with daemon
@@ -115,8 +116,8 @@ fn run_service_main() -> Result<()> {
 		}
 	};
 
-	let status_handle =
-		service_control_handler::register(SERVICE_NAME, event_handler).into_diagnostic()?;
+	let status_handle = service_control_handler::register(SERVICE_NAME, event_handler)
+		.whatever_context("registering the service control handler")?;
 
 	// Tell Windows that we're starting
 	status_handle
@@ -129,10 +130,10 @@ fn run_service_main() -> Result<()> {
 			wait_hint: Duration::from_secs(10),
 			process_id: None,
 		})
-		.into_diagnostic()?;
+		.whatever_context("reporting the service as starting")?;
 
 	// Start the daemon in a new tokio runtime
-	let runtime = tokio::runtime::Runtime::new().into_diagnostic()?;
+	let runtime = tokio::runtime::Runtime::new().whatever_context("starting the async runtime")?;
 
 	// Run the daemon (which handles its own startup)
 	let result = runtime.block_on(async move {
@@ -187,7 +188,18 @@ fn run_service_main() -> Result<()> {
 	});
 
 	// Tell Windows we're stopping
-	let final_state = if result.is_ok() {
+	let final_state = if let Err(err) = &result {
+		error!("service stopping with error: {}", one_line(err));
+		ServiceStatus {
+			service_type: SERVICE_TYPE,
+			current_state: ServiceState::Stopped,
+			controls_accepted: ServiceControlAccept::empty(),
+			exit_code: ServiceExitCode::Win32(1),
+			checkpoint: 0,
+			wait_hint: Duration::default(),
+			process_id: None,
+		}
+	} else {
 		info!("service stopping normally");
 		ServiceStatus {
 			service_type: SERVICE_TYPE,
@@ -198,22 +210,11 @@ fn run_service_main() -> Result<()> {
 			wait_hint: Duration::default(),
 			process_id: None,
 		}
-	} else {
-		error!("service stopping with error: {result:?}");
-		ServiceStatus {
-			service_type: SERVICE_TYPE,
-			current_state: ServiceState::Stopped,
-			controls_accepted: ServiceControlAccept::empty(),
-			exit_code: ServiceExitCode::Win32(1),
-			checkpoint: 0,
-			wait_hint: Duration::default(),
-			process_id: None,
-		}
 	};
 
 	status_handle
 		.set_service_status(final_state)
-		.into_diagnostic()?;
+		.whatever_context("reporting the service as stopped")?;
 
 	result
 }
@@ -314,14 +315,14 @@ pub fn install_service_with_args(launch_arguments: &[OsString]) -> Result<()> {
 	let service_manager = ServiceManager::local_computer(None::<&str>, manager_access)
 		.map_err(|e| {
 			if is_access_denied(&e) {
-				miette!("Failed to connect to service manager: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", describe(&e))
+				AppError::without_source(format!("Failed to connect to service manager: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", describe(&e)))
 			} else {
-				miette!("Failed to connect to service manager: {}\n\nTroubleshoot:\n  - Ensure you have administrator privileges\n  - Check that Windows Service Control Manager is running\n  - Try running this command in an Administrator command prompt", describe(&e))
+				AppError::without_source(format!("Failed to connect to service manager: {}\n\nTroubleshoot:\n  - Ensure you have administrator privileges\n  - Check that Windows Service Control Manager is running\n  - Try running this command in an Administrator command prompt", describe(&e)))
 			}
 		})?;
 
 	let service_binary_path = std::env::current_exe()
-		.map_err(|e| miette!("Failed to get current executable path: {}\n\nTroubleshoot:\n  - Ensure the bestool executable is accessible\n  - Check that the path is readable and not corrupted", e))?;
+		.map_err(|e| AppError::without_source(format!("Failed to get current executable path: {}\n\nTroubleshoot:\n  - Ensure the bestool executable is accessible\n  - Check that the path is readable and not corrupted", e)))?;
 
 	let log_path = get_service_log_path()?;
 	let service_info = desired_service_info(
@@ -342,13 +343,13 @@ pub fn install_service_with_args(launch_arguments: &[OsString]) -> Result<()> {
 		}
 		Err(err) if is_service_absent(&err) => create_service(&service_manager, &service_info)?,
 		Err(err) if is_access_denied(&err) => {
-			bail!(
+			whatever!(
 				"Failed to open the existing service: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.",
 				describe(&err)
 			);
 		}
 		Err(err) => {
-			bail!("Failed to open the existing service: {}", describe(&err));
+			whatever!("Failed to open the existing service: {}", describe(&err));
 		}
 	};
 
@@ -356,7 +357,7 @@ pub fn install_service_with_args(launch_arguments: &[OsString]) -> Result<()> {
 	// (re)apply them explicitly; both are idempotent.
 	service
 		.set_description(SERVICE_DESCRIPTION)
-		.map_err(|e| miette!("Failed to set service description: {e}"))?;
+		.whatever_context("Failed to set service description")?;
 	apply_failure_actions(&service)?;
 
 	ensure_running(&service)?;
@@ -471,12 +472,12 @@ fn create_service(
 	manager.create_service(info, access).map_err(|e| {
 		match winapi_os_code(&e) {
 			Some(ERROR_SERVICE_MARKED_FOR_DELETE) => {
-				miette!("The service is marked for deletion (a previous removal hasn't completed). Run `sc.exe delete {SERVICE_NAME}`, restart Windows, then try again.")
+				AppError::without_source(format!("The service is marked for deletion (a previous removal hasn't completed). Run `sc.exe delete {SERVICE_NAME}`, restart Windows, then try again."))
 			}
 			Some(ERROR_ACCESS_DENIED) => {
-				miette!("Failed to create service: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", describe(&e))
+				AppError::without_source(format!("Failed to create service: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", describe(&e)))
 			}
-			_ => miette!("Failed to create service: {}", describe(&e)),
+			_ => AppError::without_source(format!("Failed to create service: {}", describe(&e))),
 		}
 	})
 }
@@ -501,7 +502,7 @@ fn reconcile_service(
 	}
 	service
 		.change_config(desired)
-		.map_err(|e| miette!("Failed to update the existing service configuration: {e}"))?;
+		.whatever_context("Failed to update the existing service configuration")?;
 	Ok(())
 }
 
@@ -521,11 +522,11 @@ fn ensure_running(service: &windows_service::service::Service) -> Result<()> {
 		} else if msg.contains("marked for deletion")
 			|| msg.contains("ERROR_SERVICE_MARKED_FOR_DELETE")
 		{
-			bail!(
+			whatever!(
 				"Failed to start service: the service is marked for deletion. Please restart Windows and try again."
 			);
 		} else {
-			bail!(
+			whatever!(
 				"Failed to start service: {msg}\n\nTroubleshoot:\n  - Check Windows Event Viewer under Windows Logs > System\n  - Verify the bestool executable path is correct and accessible"
 			);
 		}
@@ -546,12 +547,13 @@ fn ensure_running(service: &windows_service::service::Service) -> Result<()> {
 			Ok(_) => {}
 			Err(e) => {
 				println!();
-				bail!("Failed to query service status while waiting for startup: {e}");
+				return Err(e)
+					.whatever_context("Failed to query service status while waiting for startup");
 			}
 		}
 		if start.elapsed() > max_wait {
 			println!();
-			bail!(
+			whatever!(
 				"Service failed to reach Running state within 30 seconds. Check Windows Event Viewer for details."
 			);
 		}
@@ -571,9 +573,9 @@ pub fn uninstall_service() -> Result<()> {
 		.map_err(|e| {
 			let error_msg = e.to_string();
 			if error_msg.contains("Access is denied") || error_msg.contains("ERROR_ACCESS_DENIED") {
-				miette!("Failed to connect to service manager: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", error_msg)
+				AppError::without_source(format!("Failed to connect to service manager: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", error_msg))
 			} else {
-				miette!("Failed to connect to service manager: {}\n\nTroubleshoot:\n  - Ensure you have administrator privileges\n  - Check that Windows Service Control Manager is running", error_msg)
+				AppError::without_source(format!("Failed to connect to service manager: {}\n\nTroubleshoot:\n  - Ensure you have administrator privileges\n  - Check that Windows Service Control Manager is running", error_msg))
 			}
 		})?;
 
@@ -583,11 +585,11 @@ pub fn uninstall_service() -> Result<()> {
 		.map_err(|e| {
 			let error_msg = e.to_string();
 			if error_msg.contains("not found") || error_msg.contains("ERROR_SERVICE_DOES_NOT_EXIST") {
-				miette!("Service 'bestool-alertd' not found.\n\nThe service doesn't appear to be installed. No action needed.")
+				AppError::without_source("Service 'bestool-alertd' not found.\n\nThe service doesn't appear to be installed. No action needed.".into())
 			} else if error_msg.contains("Access is denied") || error_msg.contains("ERROR_ACCESS_DENIED") {
-				miette!("Failed to open service: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", error_msg)
+				AppError::without_source(format!("Failed to open service: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", error_msg))
 			} else {
-				miette!("Failed to open service: {}\n\nTroubleshoot:\n  - Ensure you have administrator privileges\n  - Verify the service 'bestool-alertd' is installed", error_msg)
+				AppError::without_source(format!("Failed to open service: {}\n\nTroubleshoot:\n  - Ensure you have administrator privileges\n  - Verify the service 'bestool-alertd' is installed", error_msg))
 			}
 		})?;
 
@@ -623,9 +625,9 @@ pub fn uninstall_service() -> Result<()> {
 		.map_err(|e| {
 			let error_msg = e.to_string();
 			if error_msg.contains("marked for deletion") || error_msg.contains("ERROR_SERVICE_MARKED_FOR_DELETE") {
-				miette!("Service is already marked for deletion. It will be removed after the next restart.")
+				AppError::without_source("Service is already marked for deletion. It will be removed after the next restart.".into())
 			} else {
-				miette!("Failed to delete service: {}\n\nTroubleshoot:\n  - Ensure no processes are using this service\n  - The service may need to be restarted first\n  - Check Windows Event Viewer for more details\n  - You may need to restart Windows and try again", error_msg)
+				AppError::without_source(format!("Failed to delete service: {}\n\nTroubleshoot:\n  - Ensure no processes are using this service\n  - The service may need to be restarted first\n  - Check Windows Event Viewer for more details\n  - You may need to restart Windows and try again", error_msg))
 			}
 		})?;
 
@@ -647,9 +649,9 @@ pub fn configure_recovery() -> Result<()> {
 		.map_err(|e| {
 			let error_msg = e.to_string();
 			if error_msg.contains("Access is denied") || error_msg.contains("ERROR_ACCESS_DENIED") {
-				miette!("Failed to connect to service manager: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", error_msg)
+				AppError::without_source(format!("Failed to connect to service manager: {}\n\nThis requires administrator privileges. Please run this command in an Administrator command prompt or PowerShell.", error_msg))
 			} else {
-				miette!("Failed to connect to service manager: {}", error_msg)
+				AppError::without_source(format!("Failed to connect to service manager: {}", error_msg))
 			}
 		})?;
 
@@ -660,18 +662,18 @@ pub fn configure_recovery() -> Result<()> {
 			let error_msg = e.to_string();
 			if error_msg.contains("not found") || error_msg.contains("ERROR_SERVICE_DOES_NOT_EXIST")
 			{
-				miette!(
-					"Service 'bestool-alertd' not found.\n\nInstall the service first with: bestool-alertd install"
+				AppError::without_source(
+					"Service 'bestool-alertd' not found.\n\nInstall the service first with: bestool-alertd install".into()
 				)
 			} else if error_msg.contains("Access is denied")
 				|| error_msg.contains("ERROR_ACCESS_DENIED")
 			{
-				miette!(
+				AppError::without_source(format!(
 					"Failed to open service: {}\n\nThis requires administrator privileges.",
 					error_msg
-				)
+				))
 			} else {
-				miette!("Failed to open service: {}", error_msg)
+				AppError::without_source(format!("Failed to open service: {}", error_msg))
 			}
 		})?;
 
@@ -697,7 +699,7 @@ pub fn configure_recovery() -> Result<()> {
 pub fn is_recovery_configured() -> Result<bool> {
 	let manager_access = ServiceManagerAccess::CONNECT;
 	let service_manager = ServiceManager::local_computer(None::<&str>, manager_access)
-		.map_err(|e| miette!("Failed to connect to service manager: {}", e))?;
+		.whatever_context("Failed to connect to service manager")?;
 
 	let service_access = ServiceAccess::QUERY_CONFIG;
 	let service = service_manager
@@ -706,15 +708,15 @@ pub fn is_recovery_configured() -> Result<bool> {
 			let error_msg = e.to_string();
 			if error_msg.contains("not found") || error_msg.contains("ERROR_SERVICE_DOES_NOT_EXIST")
 			{
-				miette!("Service 'bestool-alertd' not found.")
+				AppError::without_source("Service 'bestool-alertd' not found.".into())
 			} else {
-				miette!("Failed to open service: {}", error_msg)
+				AppError::without_source(format!("Failed to open service: {}", error_msg))
 			}
 		})?;
 
 	let actions = service
 		.get_failure_actions()
-		.map_err(|e| miette!("Failed to query failure actions: {}", e))?;
+		.whatever_context("Failed to query failure actions")?;
 
 	let has_restart_action = actions.actions.as_ref().is_some_and(|a| {
 		a.iter()
@@ -750,16 +752,11 @@ fn apply_failure_actions(service: &windows_service::service::Service) -> Result<
 	};
 	service
 		.update_failure_actions(failure_actions)
-		.map_err(|e| miette!("Failed to configure failure recovery actions: {}", e))?;
+		.whatever_context("Failed to configure failure recovery actions")?;
 
 	service
 		.set_failure_actions_on_non_crash_failures(true)
-		.map_err(|e| {
-			miette!(
-				"Failed to enable failure actions on non-crash failures: {}",
-				e
-			)
-		})?;
+		.whatever_context("Failed to enable failure actions on non-crash failures")?;
 
 	Ok(())
 }

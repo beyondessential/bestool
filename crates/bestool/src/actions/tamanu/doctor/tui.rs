@@ -3,6 +3,7 @@ use std::{
 	time::Duration,
 };
 
+use bes_errors::Result;
 use crossterm::{
 	cursor::{Hide, MoveTo, Show},
 	event::{self, Event, KeyCode, KeyEvent, KeyModifiers},
@@ -13,7 +14,7 @@ use crossterm::{
 		enable_raw_mode, size,
 	},
 };
-use miette::{IntoDiagnostic, Result};
+use snafu::ResultExt as _;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use bestool_alertd::{
@@ -23,16 +24,14 @@ use bestool_alertd::{
 
 use super::{SweepSource, order};
 
-const SPINNER_FRAMES: &[&str] = &[
-	"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏",
-];
+const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const TICK: Duration = Duration::from_millis(80);
 
 /// State of a single row in the TUI.
 #[derive(Clone)]
 enum RowState {
 	Running,
-	Completed(CheckOutcome),
+	Completed(Box<CheckOutcome>),
 }
 
 struct TuiRow {
@@ -60,7 +59,9 @@ struct Scroll {
 
 impl Scroll {
 	fn by(&mut self, delta: i64) {
-		let next = (self.offset as i64).saturating_add(delta).clamp(0, self.max as i64);
+		let next = (self.offset as i64)
+			.saturating_add(delta)
+			.clamp(0, self.max as i64);
 		self.offset = next as usize;
 	}
 }
@@ -146,7 +147,7 @@ pub fn run_tui(
 	let interrupted;
 	let mut scroll = Scroll::default();
 
-	let mut guard = TerminalGuard::new().into_diagnostic()?;
+	let mut guard = TerminalGuard::new().whatever_context("setting up the terminal")?;
 
 	loop {
 		drain_progress(&mut progress_rx, &mut rows);
@@ -163,7 +164,7 @@ pub fn run_tui(
 			finalising,
 			&mut scroll,
 		)
-		.into_diagnostic()?;
+		.whatever_context("drawing the live display")?;
 
 		// The sweep keeps working after the last check reports (gathering server
 		// facts and probing connectivity); its progress sender drops only when it
@@ -176,7 +177,7 @@ pub fn run_tui(
 			break;
 		}
 
-		if poll_input(TICK, &mut scroll).into_diagnostic()? {
+		if poll_input(TICK, &mut scroll).whatever_context("reading terminal input")? {
 			interrupted = true;
 			break;
 		}
@@ -189,7 +190,7 @@ pub fn run_tui(
 	let results: Vec<CheckOutcome> = rows
 		.into_iter()
 		.filter_map(|row| match row.state {
-			RowState::Completed(outcome) => Some(outcome),
+			RowState::Completed(outcome) => Some(*outcome),
 			RowState::Running => None,
 		})
 		.collect();
@@ -217,12 +218,12 @@ fn drain_progress(rx: &mut UnboundedReceiver<DoctorEvent>, rows: &mut Vec<TuiRow
 			DoctorEvent::Completed(outcome) => {
 				let name = outcome.row_id();
 				match rows.iter_mut().find(|r| r.name == name) {
-					Some(row) => row.state = RowState::Completed(outcome),
+					Some(row) => row.state = RowState::Completed(Box::new(outcome)),
 					// A result for a check the plan did not mention: keep it rather
 					// than dropping it on the floor.
 					None => rows.push(TuiRow {
 						name,
-						state: RowState::Completed(outcome),
+						state: RowState::Completed(Box::new(outcome)),
 					}),
 				}
 			}
@@ -231,7 +232,8 @@ fn drain_progress(rx: &mut UnboundedReceiver<DoctorEvent>, rows: &mut Vec<TuiRow
 }
 
 fn all_completed(rows: &[TuiRow]) -> bool {
-	rows.iter().all(|r| matches!(r.state, RowState::Completed(_)))
+	rows.iter()
+		.all(|r| matches!(r.state, RowState::Completed(_)))
 }
 
 /// Poll keyboard events for up to `timeout`, applying scroll keys to `scroll`.
@@ -356,7 +358,11 @@ fn build_rows(rows: &[TuiRow], spinner: usize) -> Vec<StyledLine> {
 			RowState::Completed(o) => !matches!(o.check.status, CheckStatus::Skip(_)),
 		})
 		.collect();
-	ordered.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)).then_with(|| a.name.cmp(&b.name)));
+	ordered.sort_by(|a, b| {
+		sort_key(a)
+			.cmp(&sort_key(b))
+			.then_with(|| a.name.cmp(&b.name))
+	});
 
 	let mut lines = Vec::with_capacity(ordered.len());
 	for row in ordered {
@@ -459,9 +465,7 @@ fn footer_line(
 	if scroll.max > 0 {
 		let above = scroll.offset;
 		let below = scroll.max - scroll.offset;
-		line.push(dim(format!(
-			"   ↑/↓ scroll ({above} above, {below} below)"
-		)));
+		line.push(dim(format!("   ↑/↓ scroll ({above} above, {below} below)")));
 	}
 	line
 }
@@ -475,11 +479,11 @@ mod tests {
 	fn done(check: Check) -> TuiRow {
 		TuiRow {
 			name: Subject::Machine.qualify(check.name),
-			state: RowState::Completed(CheckOutcome {
+			state: RowState::Completed(Box::new(CheckOutcome {
 				subject: Subject::Machine,
 				check,
 				on_wire: true,
-			}),
+			})),
 		}
 	}
 
@@ -559,7 +563,10 @@ mod tests {
 			],
 		);
 		assert_eq!(rows.len(), 2, "one row per cluster");
-		assert!(rows.iter().all(|r| matches!(r.state, RowState::Completed(_))));
+		assert!(
+			rows.iter()
+				.all(|r| matches!(r.state, RowState::Completed(_)))
+		);
 	}
 
 	#[test]

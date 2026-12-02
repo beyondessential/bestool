@@ -1,17 +1,20 @@
-use bestool_postgres::{stringify::get_value, text_cast::CellRef};
-use miette::{IntoDiagnostic, Result};
-use rust_xlsxwriter::Workbook;
 use std::path::Path;
 
+use bestool_postgres::{stringify::get_value, text_cast::CellRef};
+use rust_xlsxwriter::Workbook;
+use snafu::{ResultExt as _, ensure};
+
+use super::{FileExistsSnafu, Result, SaveExcelSnafu, WriteExcelSnafu};
 use crate::colors::REDACTED_VALUE;
 
 pub async fn display(
 	ctx: &mut super::DisplayContext<'_, impl tokio::io::AsyncWrite + Unpin>,
 	file_path: &str,
 ) -> Result<()> {
-	if Path::new(file_path).exists() {
-		return Err(miette::miette!("File already exists"));
-	}
+	ensure!(
+		!Path::new(file_path).exists(),
+		FileExistsSnafu { path: file_path }
+	);
 
 	// Determine which columns to display
 	let column_indices: Vec<usize> = if let Some(indices) = ctx.column_indices {
@@ -22,14 +25,14 @@ pub async fn display(
 
 	let mut workbook = Workbook::new();
 	let worksheet = workbook.add_worksheet();
-	worksheet.set_name("Results").into_diagnostic()?;
+	worksheet.set_name("Results").context(WriteExcelSnafu)?;
 
 	// Write header row
 	for (col_idx, &i) in column_indices.iter().enumerate() {
 		let column_name = ctx.columns[i].name();
 		worksheet
 			.write_string(0, col_idx as u16, column_name)
-			.into_diagnostic()?;
+			.context(WriteExcelSnafu)?;
 	}
 
 	// Collect all unprintable cells first (excluding redacted ones)
@@ -94,23 +97,23 @@ pub async fn display(
 			} else if let Ok(num) = value_str.parse::<f64>() {
 				worksheet
 					.write_number(excel_row, excel_col, num)
-					.into_diagnostic()?;
+					.context(WriteExcelSnafu)?;
 			} else if let Ok(num) = value_str.parse::<i64>() {
 				worksheet
 					.write_number(excel_row, excel_col, num as f64)
-					.into_diagnostic()?;
+					.context(WriteExcelSnafu)?;
 			} else if value_str == "true" {
 				worksheet
 					.write_boolean(excel_row, excel_col, true)
-					.into_diagnostic()?;
+					.context(WriteExcelSnafu)?;
 			} else if value_str == "false" {
 				worksheet
 					.write_boolean(excel_row, excel_col, false)
-					.into_diagnostic()?;
+					.context(WriteExcelSnafu)?;
 			} else {
 				worksheet
 					.write_string(excel_row, excel_col, &value_str)
-					.into_diagnostic()?;
+					.context(WriteExcelSnafu)?;
 			}
 		}
 	}
@@ -118,7 +121,9 @@ pub async fn display(
 	// Auto-fit columns for better readability
 	worksheet.autofit();
 
-	workbook.save(Path::new(file_path)).into_diagnostic()?;
+	workbook
+		.save(Path::new(file_path))
+		.context(SaveExcelSnafu { path: file_path })?;
 
 	Ok(())
 }

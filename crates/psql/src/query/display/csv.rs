@@ -1,7 +1,8 @@
 use bestool_postgres::{stringify::get_value, text_cast::CellRef};
-use miette::{IntoDiagnostic, Result};
+use snafu::ResultExt as _;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use super::{Result, WriteCsvSnafu, WriteOutputSnafu};
 use crate::colors::REDACTED_VALUE;
 
 pub async fn display<W: AsyncWrite + Unpin>(ctx: &mut super::DisplayContext<'_, W>) -> Result<()> {
@@ -21,7 +22,7 @@ pub async fn display<W: AsyncWrite + Unpin>(ctx: &mut super::DisplayContext<'_, 
 		.iter()
 		.map(|&i| ctx.columns[i].name())
 		.collect();
-	writer.write_record(&headers).into_diagnostic()?;
+	writer.write_record(&headers).context(WriteCsvSnafu)?;
 
 	// Collect all unprintable cells first (excluding redacted ones)
 	let mut unprintable_cells = Vec::new();
@@ -73,15 +74,18 @@ pub async fn display<W: AsyncWrite + Unpin>(ctx: &mut super::DisplayContext<'_, 
 			};
 			record.push(value_str);
 		}
-		writer.write_record(&record).into_diagnostic()?;
+		writer.write_record(&record).context(WriteCsvSnafu)?;
 	}
 
-	writer.flush().into_diagnostic()?;
+	writer.flush().context(WriteOutputSnafu)?;
 	drop(writer);
 
 	// Write the buffer to the async writer
-	ctx.writer.write_all(&buffer).await.into_diagnostic()?;
-	ctx.writer.flush().await.into_diagnostic()?;
+	ctx.writer
+		.write_all(&buffer)
+		.await
+		.context(WriteOutputSnafu)?;
+	ctx.writer.flush().await.context(WriteOutputSnafu)?;
 
 	Ok(())
 }

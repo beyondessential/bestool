@@ -1,9 +1,10 @@
 use std::io::Read;
 
+use bes_errors::{Result, one_line};
 use clap::{Parser, Subcommand};
 use embedded_graphics::Drawable;
-use miette::{miette, IntoDiagnostic, Result, WrapErr};
-use rpi_st7789v2_driver::{DriverArgs, Driver};
+use rpi_st7789v2_driver::{Driver, DriverArgs};
+use snafu::{OptionExt as _, ResultExt as _};
 use tracing::{error, info, instrument, trace};
 use zeromq::{Socket as _, SocketRecv as _, SocketSend as _, ZmqMessage};
 
@@ -144,8 +145,7 @@ pub async fn run(args: LcdArgs, _ctx: Context) -> Result<()> {
 				std::io::stdin().read_to_string(&mut buf).expect("stdin: ");
 				buf
 			}))
-			.into_diagnostic()
-			.wrap_err("json: from_str")?;
+			.whatever_context("json: from_str")?;
 			send(&args.zmq_socket, screen).await
 		}
 		Clear { red, green, blue } => {
@@ -162,16 +162,13 @@ pub async fn serve(args: LcdArgs) -> Result<()> {
 	socket
 		.bind(&args.zmq_socket)
 		.await
-		.into_diagnostic()
-		.wrap_err(format!("zmq: bind({})", args.zmq_socket))?;
-	info!(
-		"ZMQ REP listening on {} for JSON messages",
-		args.zmq_socket
-	);
+		.with_whatever_context(|_| format!("zmq: bind({})", args.zmq_socket))?;
+	info!("ZMQ REP listening on {} for JSON messages", args.zmq_socket);
 
-	let mut lcd = Driver::new(args.into())?;
-	lcd.init()?;
-	lcd.probe_buffer_length()?;
+	let mut lcd = Driver::new(args.into()).whatever_context("lcd: open")?;
+	lcd.init().whatever_context("lcd: init")?;
+	lcd.probe_buffer_length()
+		.whatever_context("lcd: probe buffer length")?;
 
 	loop {
 		tokio::select! {
@@ -180,13 +177,13 @@ pub async fn serve(args: LcdArgs) -> Result<()> {
 				break;
 			}
 			request = socket.recv() => {
-				let request = request.into_diagnostic().wrap_err("zmq: recv")?;
+				let request = request.whatever_context("zmq: recv")?;
 				// REP sockets must reply to every request: answer errors with
 				// their text and successes with an empty message.
 				let reply = match handle(request, &mut lcd) {
 					Ok(()) => ZmqMessage::from(""),
 					Err(err) => {
-						let err = format!("{err:?}");
+						let err = one_line(&err).to_string();
 						error!("{err}");
 						ZmqMessage::from(err)
 					}
@@ -194,8 +191,7 @@ pub async fn serve(args: LcdArgs) -> Result<()> {
 				socket
 					.send(reply)
 					.await
-					.into_diagnostic()
-					.wrap_err("zmq: send")?;
+					.whatever_context("zmq: send")?;
 			}
 		}
 	}
@@ -205,11 +201,9 @@ pub async fn serve(args: LcdArgs) -> Result<()> {
 
 #[instrument(level = "trace", skip(request, lcd))]
 fn handle(request: ZmqMessage, lcd: &mut Driver) -> Result<()> {
-	let bytes = request.get(0).ok_or_else(|| miette!("zmq: empty message"))?;
+	let bytes = request.get(0).whatever_context("zmq: empty message")?;
 
-	let screen: json::Screen = serde_json::from_slice(bytes)
-		.into_diagnostic()
-		.wrap_err("json: parse")?;
+	let screen: json::Screen = serde_json::from_slice(bytes).whatever_context("json: parse")?;
 
 	trace!(?screen, "received screen control message");
 
@@ -217,19 +211,19 @@ fn handle(request: ZmqMessage, lcd: &mut Driver) -> Result<()> {
 	match screen {
 		Light(true) => {
 			info!("turning screen on");
-			lcd.display(true)?;
+			lcd.display(true).whatever_context("lcd: display on")?;
 			lcd.backlight(true);
-			lcd.wake()?;
+			lcd.wake().whatever_context("lcd: wake")?;
 		}
 		Light(false) => {
 			info!("turning screen off");
-			lcd.display(false)?;
+			lcd.display(false).whatever_context("lcd: display off")?;
 			lcd.backlight(false);
-			lcd.sleep()?;
+			lcd.sleep().whatever_context("lcd: sleep")?;
 		}
 		otherwise => {
 			info!("updating screen {otherwise:?}");
-			otherwise.draw(lcd)?;
+			otherwise.draw(lcd).whatever_context("lcd: draw")?;
 		}
 	}
 
@@ -242,22 +236,18 @@ pub async fn send(addr: &str, screen: json::Screen) -> Result<()> {
 	socket
 		.connect(addr)
 		.await
-		.into_diagnostic()
-		.wrap_err(format!("zmq: connect({})", addr))?;
+		.with_whatever_context(|_| format!("zmq: connect({})", addr))?;
 
-	let bytes = serde_json::to_vec(&screen)
-		.into_diagnostic()
-		.wrap_err("json: to_vec")?;
+	let bytes = serde_json::to_vec(&screen).whatever_context("json: to_vec")?;
 	socket
 		.send(bytes.into())
 		.await
-		.into_diagnostic()
-		.wrap_err("zmq: send")?;
+		.whatever_context("zmq: send")?;
 
-	let reply = socket.recv().await.into_diagnostic().wrap_err("zmq: recv")?;
-	let reply: String = reply
-		.try_into()
-		.map_err(|err| miette!("zmq: reply is not valid utf-8: {err}"))?;
+	let reply = socket.recv().await.whatever_context("zmq: recv")?;
+	let reply: String = reply.try_into().map_err(|err| {
+		snafu::FromString::without_source(format!("zmq: reply is not valid utf-8: {err}"))
+	})?;
 	if !reply.is_empty() {
 		println!("{reply}");
 	}

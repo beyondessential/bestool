@@ -82,7 +82,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_snip_run() {
-		let cmd = parse_metacommand(r"\snip run mysnippet").unwrap();
+		let cmd = parse_metacommand(r"\snip run mysnippet");
 		assert!(
 			matches!(cmd, Some(Metacommand::SnippetRun { name, vars }) if name == "mysnippet" && vars.is_empty())
 		);
@@ -90,13 +90,13 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_snip_save() {
-		let cmd = parse_metacommand(r"\snip save mysnippet").unwrap();
+		let cmd = parse_metacommand(r"\snip save mysnippet");
 		assert!(matches!(cmd, Some(Metacommand::SnippetSave { name }) if name == "mysnippet"));
 	}
 
 	#[test]
 	fn test_parse_metacommand_snip_run_with_whitespace() {
-		let cmd = parse_metacommand(r"\snip run   mysnippet").unwrap();
+		let cmd = parse_metacommand(r"\snip run   mysnippet");
 		assert!(
 			matches!(cmd, Some(Metacommand::SnippetRun { name, vars }) if name == "mysnippet" && vars.is_empty())
 		);
@@ -104,25 +104,25 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_snip_without_subcommand() {
-		let cmd = parse_metacommand(r"\snip").unwrap();
+		let cmd = parse_metacommand(r"\snip");
 		assert!(matches!(cmd, Some(Metacommand::Help)));
 	}
 
 	#[test]
 	fn test_parse_metacommand_snip_invalid_subcommand() {
-		let cmd = parse_metacommand(r"\snip invalid name").unwrap();
+		let cmd = parse_metacommand(r"\snip invalid name");
 		assert!(matches!(cmd, Some(Metacommand::Help)));
 	}
 
 	#[test]
 	fn test_parse_metacommand_snip_run_without_name() {
-		let cmd = parse_metacommand(r"\snip run").unwrap();
+		let cmd = parse_metacommand(r"\snip run");
 		assert!(matches!(cmd, Some(Metacommand::Help)));
 	}
 
 	#[test]
 	fn test_parse_metacommand_snip_run_with_vars() {
-		let cmd = parse_metacommand(r"\snip run mysnippet foo=bar baz=qux").unwrap();
+		let cmd = parse_metacommand(r"\snip run mysnippet foo=bar baz=qux");
 		if let Some(Metacommand::SnippetRun { name, vars }) = cmd {
 			assert_eq!(name, "mysnippet");
 			assert_eq!(vars.len(), 2);
@@ -135,19 +135,19 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_snip_list() {
-		let cmd = parse_metacommand(r"\snip list").unwrap();
+		let cmd = parse_metacommand(r"\snip list");
 		assert!(matches!(cmd, Some(Metacommand::SnippetList)));
 	}
 
 	#[test]
 	fn test_parse_metacommand_snip_refetch() {
-		let cmd = parse_metacommand(r"\snip refetch").unwrap();
+		let cmd = parse_metacommand(r"\snip refetch");
 		assert!(matches!(cmd, Some(Metacommand::SnippetRefetch)));
 	}
 
 	#[test]
 	fn test_parse_metacommand_snip_edit() {
-		let cmd = parse_metacommand(r"\snip edit mysnippet").unwrap();
+		let cmd = parse_metacommand(r"\snip edit mysnippet");
 		assert!(matches!(cmd, Some(Metacommand::SnippetEdit { name }) if name == "mysnippet"));
 	}
 

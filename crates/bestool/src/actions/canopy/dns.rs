@@ -9,8 +9,8 @@
 
 use std::net::SocketAddr;
 
+use bes_errors::Result;
 use clap::{Parser, Subcommand};
-use miette::Result;
 use serde_json::Value;
 
 use super::names::{ask, joined, list, tell, text};
@@ -123,7 +123,12 @@ fn show(answer: &Value) {
 
 	let names: Vec<String> = answer["registeredNames"]
 		.as_array()
-		.map(|rows| rows.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+		.map(|rows| {
+			rows.iter()
+				.filter_map(Value::as_str)
+				.map(str::to_owned)
+				.collect()
+		})
 		.unwrap_or_default();
 	list("Names registered", &names);
 }
@@ -155,7 +160,9 @@ mod tests {
 
 	#[test]
 	fn registering_needs_an_application_type_and_withdrawing_does_not() {
-		assert!(DnsArgs::try_parse_from(["dns", "register", "a.example.com", "203.0.113.5"]).is_err());
+		assert!(
+			DnsArgs::try_parse_from(["dns", "register", "a.example.com", "203.0.113.5"]).is_err()
+		);
 		assert!(
 			DnsArgs::try_parse_from([
 				"dns",

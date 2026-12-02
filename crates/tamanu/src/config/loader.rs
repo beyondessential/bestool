@@ -1,19 +1,46 @@
 use std::{
 	fs::File,
-	io::Read,
+	io::{self, Read},
 	path::{Path, PathBuf},
 };
 
-use miette::{IntoDiagnostic, Result, WrapErr};
+use snafu::{ResultExt as _, Snafu};
 use tracing::{debug, instrument};
 
-#[instrument(level = "debug")]
-pub fn load_config(root: &Path, package: Option<&str>) -> Result<super::structure::TamanuConfig> {
-	serde_json::from_value(load_config_as_object(root, package)?).into_diagnostic()
+use super::container;
+
+/// Why a Tamanu config could not be loaded.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("opening {}", path.display()))]
+	Open { path: PathBuf, source: io::Error },
+	#[snafu(display("reading {}", path.display()))]
+	Read { path: PathBuf, source: io::Error },
+	#[snafu(display("parsing {}", path.display()))]
+	Parse { path: PathBuf, source: json5::Error },
+	#[snafu(display("extracting {file} from container"))]
+	ExtractBundled {
+		file: String,
+		source: container::Error,
+	},
+	#[snafu(display("deserialising the merged config"))]
+	Deserialise { source: serde_json::Error },
 }
 
 #[instrument(level = "debug")]
-pub fn load_config_as_object(root: &Path, package: Option<&str>) -> Result<serde_json::Value> {
+pub fn load_config(
+	root: &Path,
+	package: Option<&str>,
+) -> Result<super::structure::TamanuConfig, Error> {
+	serde_json::from_value(load_config_as_object(root, package)?).context(DeserialiseSnafu)
+}
+
+#[instrument(level = "debug")]
+pub fn load_config_as_object(
+	root: &Path,
+	package: Option<&str>,
+) -> Result<serde_json::Value, Error> {
 	let mut config = package_config(root, package, "default.json5")
 		.transpose()?
 		.unwrap_or_else(|| serde_json::Value::Object(Default::default()));
@@ -68,16 +95,17 @@ pub fn find_config_dir(root: &Path, package: Option<&str>, file: &str) -> Option
 	None
 }
 
-fn read_config_file(path: &Path) -> Result<serde_json::Value> {
+fn read_config_file(path: &Path) -> Result<serde_json::Value, Error> {
 	debug!(?path, "opening config file");
-	let mut file = File::open(path).into_diagnostic()?;
+	let mut file = File::open(path).context(OpenSnafu { path })?;
 
 	let mut contents = String::new();
-	let bytes = file.read_to_string(&mut contents).into_diagnostic()?;
+	let bytes = file
+		.read_to_string(&mut contents)
+		.context(ReadSnafu { path })?;
 	debug!(%bytes, "read config file");
 
-	let config: serde_json::Value = json5::from_str(&contents).into_diagnostic()?;
-	Ok(config)
+	json5::from_str(&contents).context(ParseSnafu { path })
 }
 
 /// A config file as it sits on this host's disk, never one bundled in a container
@@ -87,9 +115,8 @@ pub fn package_config_on_disk(
 	root: &Path,
 	package: Option<&str>,
 	file: &str,
-) -> Option<Result<serde_json::Value>> {
-	find_config_dir(root, package, file)
-		.map(|path| read_config_file(&path).wrap_err(path.to_string_lossy().into_owned()))
+) -> Option<Result<serde_json::Value, Error>> {
+	find_config_dir(root, package, file).map(|path| read_config_file(&path))
 }
 
 #[instrument(level = "debug")]
@@ -97,7 +124,7 @@ pub fn package_config(
 	root: &Path,
 	package: Option<&str>,
 	file: &str,
-) -> Option<Result<serde_json::Value>> {
+) -> Option<Result<serde_json::Value, Error>> {
 	if let Some(result) = package_config_on_disk(root, package, file) {
 		return Some(result);
 	}
@@ -106,10 +133,10 @@ pub fn package_config(
 	// in-image base configs (notably `default.json5`) sit at
 	// `/app/packages/{package}/config/<file>` inside the running container.
 	// Without this fallback, downstream consumers see partial config.
-	if super::container::root_looks_like_container_host(root)
-		&& let Some(result) = super::container::read_bundled_config(package, file)
+	if container::root_looks_like_container_host(root)
+		&& let Some(result) = container::read_bundled_config(package, file)
 	{
-		return Some(result.wrap_err_with(|| format!("extracting {file} from container")));
+		return Some(result.context(ExtractBundledSnafu { file }));
 	}
 
 	None
@@ -133,4 +160,27 @@ pub fn merge_json(
 		base = overlay
 	}
 	base
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn a_parse_error_names_the_file_without_its_contents() {
+		let root = tempfile::tempdir().unwrap();
+		let path = root.path().join("local.json5");
+		std::fs::write(&path, "{ db: { password: \"hunter2\" ").unwrap();
+
+		let err = package_config_on_disk(root.path(), Some("central-server"), "local.json5")
+			.unwrap()
+			.unwrap_err();
+		assert!(
+			matches!(&err, Error::Parse { path: at, .. } if *at == path),
+			"{err:?}"
+		);
+		let reported = bes_errors::one_line(&err).to_string();
+		assert!(reported.contains("local.json5"), "{reported}");
+		assert!(!reported.contains("hunter2"), "{reported}");
+	}
 }

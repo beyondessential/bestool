@@ -1,7 +1,8 @@
+use bes_errors::Result;
 use bestool_psql::{AuditArgs, run_audit_cli};
 use clap::Parser;
 use lloggs::{LoggingArgs, PreArgs, WorkerGuard};
-use miette::{Result, miette};
+use snafu::ResultExt as _;
 use tracing::debug;
 
 /// Read and maintain the bestool-psql audit log.
@@ -15,7 +16,9 @@ pub struct Args {
 }
 
 fn get_args() -> Result<(Args, WorkerGuard)> {
-	let log_guard = PreArgs::parse().setup().map_err(|err| miette!("{err}"))?;
+	let log_guard = PreArgs::parse()
+		.setup()
+		.whatever_context("setting up logging")?;
 
 	debug!("parsing arguments");
 	let args = Args::parse();
@@ -31,13 +34,14 @@ fn get_args() -> Result<(Args, WorkerGuard)> {
 				3 => "debug,bestool_psql=trace",
 				_ => "trace",
 			})
-			.map_err(|err| miette!("{err}"))?,
+			.whatever_context("setting up logging")?,
 	};
 
 	debug!(?args, "got arguments");
 	Ok((args, log_guard))
 }
 
+#[snafu::report]
 fn main() -> Result<()> {
 	let (args, _guard) = get_args()?;
 

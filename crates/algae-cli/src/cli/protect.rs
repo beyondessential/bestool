@@ -1,7 +1,8 @@
 use std::{fmt::Debug, path::PathBuf};
 
+use bes_errors::Result;
 use clap::Parser;
-use miette::{IntoDiagnostic, Result, WrapErr};
+use snafu::ResultExt as _;
 use tokio::fs::remove_file;
 
 use crate::{
@@ -45,16 +46,22 @@ pub async fn run(
 		remove,
 	}: ProtectArgs,
 ) -> Result<()> {
-	let key = key.require_with_confirmation().await?;
+	let key = key
+		.require_with_confirmation()
+		.await
+		.whatever_context("obtaining the passphrase")?;
 	let output = output.unwrap_or_else(|| append_age_ext(input));
 
-	encrypt_file(input, output, Box::new(key)).await?;
+	encrypt_file(input, &output, Box::new(key))
+		.await
+		.with_whatever_context(|_| {
+			format!("encrypting {} to {}", input.display(), output.display())
+		})?;
 
 	if remove {
 		remove_file(input)
 			.await
-			.into_diagnostic()
-			.wrap_err("deleting input file")?;
+			.with_whatever_context(|_| format!("deleting the input file {}", input.display()))?;
 	}
 
 	Ok(())

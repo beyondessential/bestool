@@ -1,11 +1,12 @@
 use std::{process::Stdio, str::FromStr, time::Duration};
 
+use bes_errors::{Result, one_line};
 use clap::Parser;
 use jiff::{SignedDuration, Timestamp};
-use miette::{IntoDiagnostic, Result, bail};
 use reqwest::{Client, Url};
 use serde::Deserialize;
 use serde_json::Value;
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::time::Instant;
@@ -103,7 +104,9 @@ struct SyncStatus {
 fn completed_at_to_ms(v: &Value) -> i64 {
 	match v {
 		Value::Number(n) => n.as_i64().unwrap_or(0),
-		Value::String(s) => Timestamp::from_str(s).map(|t| t.as_millisecond()).unwrap_or(0),
+		Value::String(s) => Timestamp::from_str(s)
+			.map(|t| t.as_millisecond())
+			.unwrap_or(0),
 		_ => 0,
 	}
 }
@@ -111,10 +114,10 @@ fn completed_at_to_ms(v: &Value) -> i64 {
 pub async fn run(args: SyncArgs, ctx: Context) -> Result<()> {
 	let tamanu = ctx.require::<TamanuArgs>();
 	let (_, root) = find_tamanu(tamanu).await?;
-	let config = load_config(&root, None)?;
+	let config = load_config(&root, None).whatever_context("loading the Tamanu config")?;
 
 	if !config.is_facility() {
-		bail!("`tamanu sync` only runs on facility servers (no sync sub-process on central)");
+		whatever!("`tamanu sync` only runs on facility servers (no sync sub-process on central)");
 	}
 
 	let kind = ApiServerKind::Facility;
@@ -123,7 +126,7 @@ pub async fn run(args: SyncArgs, ctx: Context) -> Result<()> {
 	} else if cfg!(target_os = "windows") {
 		Supervisor::Pm2
 	} else {
-		bail!("tamanu sync is only supported on Linux (systemd) and Windows (pm2)");
+		whatever!("tamanu sync is only supported on Linux (systemd) and Windows (pm2)");
 	};
 
 	let service_name = match supervisor {
@@ -142,7 +145,7 @@ pub async fn run(args: SyncArgs, ctx: Context) -> Result<()> {
 
 	let base_url = config
 		.sync_api_url()
-		.ok_or_else(|| miette::miette!("config has no sync.syncApiConnection block"))?;
+		.whatever_context("config has no sync.syncApiConnection block")?;
 	debug!(%base_url, %service_name, ?kind, "preparing sync");
 
 	let client = crate::http::client_builder()
@@ -151,7 +154,7 @@ pub async fn run(args: SyncArgs, ctx: Context) -> Result<()> {
 		// `/sync/run` has no server-side timeout either, so a single POST can
 		// legitimately take minutes.
 		.build()
-		.into_diagnostic()?;
+		.whatever_context("building the HTTP client")?;
 
 	let baseline = fetch_status(&client, &base_url)
 		.await?
@@ -161,7 +164,7 @@ pub async fn run(args: SyncArgs, ctx: Context) -> Result<()> {
 
 	// Spawn log tailing for the whole operation. `kill_on_drop(true)` means
 	// the child journalctl/pm2 process is reaped when this binding goes out
-	// of scope, including the bail!() paths below.
+	// of scope, including the early-return paths below.
 	let _log_child = if args.no_follow {
 		None
 	} else {
@@ -171,12 +174,7 @@ pub async fn run(args: SyncArgs, ctx: Context) -> Result<()> {
 	sync_loop(&client, &base_url, &args, baseline).await
 }
 
-async fn sync_loop(
-	client: &Client,
-	base_url: &Url,
-	args: &SyncArgs,
-	baseline: i64,
-) -> Result<()> {
+async fn sync_loop(client: &Client, base_url: &Url, args: &SyncArgs, baseline: i64) -> Result<()> {
 	let mut run_url = base_url.clone();
 	run_url.set_path("/sync/run");
 
@@ -195,7 +193,7 @@ async fn sync_loop(
 		let remaining_overall = match args.timeout {
 			Some(t) => match t.checked_sub(started.elapsed()) {
 				Some(r) => Some(r),
-				None => bail!("--timeout {t:?} reached before sync completed"),
+				None => whatever!("--timeout {t:?} reached before sync completed"),
 			},
 			None => None,
 		};
@@ -204,29 +202,32 @@ async fn sync_loop(
 		let request = client.post(run_url.clone()).json(&body).send();
 		let response = match remaining_overall {
 			Some(r) => match tokio::time::timeout(r, request).await {
-				Ok(resp) => resp.into_diagnostic()?,
-				Err(_) => bail!(
+				Ok(resp) => resp.whatever_context("POST /sync/run")?,
+				Err(_) => whatever!(
 					"--timeout {:?} reached while POST /sync/run was in flight",
 					args.timeout.unwrap()
 				),
 			},
-			None => request.await.into_diagnostic()?,
+			None => request.await.whatever_context("POST /sync/run")?,
 		};
 
 		let status = response.status();
-		let text = response.text().await.into_diagnostic()?;
+		let text = response
+			.text()
+			.await
+			.whatever_context("reading the sync run response")?;
 		debug!(?status, %text, "sync run response");
 
 		if !status.is_success() {
-			bail!("sync trigger returned HTTP {status}: {text}");
+			whatever!("sync trigger returned HTTP {status}: {text}");
 		}
 
-		let result: SyncRunResult = serde_json::from_str(&text).map_err(|e| {
-			miette::miette!("could not parse sync response (HTTP {status}): {e}\nbody: {text}")
+		let result: SyncRunResult = serde_json::from_str(&text).with_whatever_context(|_| {
+			format!("could not parse sync response (HTTP {status}); body: {text}")
 		})?;
 
 		match (result.enabled, result.ran, result.queued) {
-			(false, _, _) => bail!("sync is disabled in config (sync.enabled = false)"),
+			(false, _, _) => whatever!("sync is disabled in config (sync.enabled = false)"),
 			(true, true, _) => {
 				return confirm_completed(client, base_url, baseline).await;
 			}
@@ -242,7 +243,7 @@ async fn sync_loop(
 				if let Some(t) = args.start_timeout
 					&& elapsed >= t
 				{
-					bail!(
+					whatever!(
 						"--start-timeout {t:?} reached: central is still queueing the device after {attempt} attempt(s) over {elapsed:?}"
 					);
 				}
@@ -251,7 +252,7 @@ async fn sync_loop(
 				continue;
 			}
 			(true, false, false) => {
-				bail!("sync neither ran nor queued — unknown state: {text}")
+				whatever!("sync neither ran nor queued — unknown state: {text}")
 			}
 		}
 	}
@@ -264,12 +265,12 @@ async fn sync_loop(
 /// trusting it, since the whole point of this command is to *confirm*
 /// a sync ran end-to-end.
 async fn confirm_completed(client: &Client, base_url: &Url, baseline: i64) -> Result<()> {
-	let status = fetch_status(client, base_url).await?.ok_or_else(|| {
-		miette::miette!("/sync/run returned ran=true but /sync/status returned nothing to confirm it")
-	})?;
+	let status = fetch_status(client, base_url).await?.whatever_context(
+		"/sync/run returned ran=true but /sync/status returned nothing to confirm it",
+	)?;
 	let current = completed_at_to_ms(&status.last_completed_at);
 	if current <= baseline {
-		bail!(
+		whatever!(
 			"sync sub-process returned ran=true but lastCompletedAt did not advance (baseline={baseline}, current={current})"
 		);
 	}
@@ -287,7 +288,7 @@ async fn fetch_status(client: &Client, base_url: &Url) -> Result<Option<SyncStat
 	let resp = match client.get(url.clone()).send().await {
 		Ok(r) => r,
 		Err(e) => {
-			warn!(err = %e, "could not query /sync/status");
+			warn!(err = %one_line(&e), "could not query /sync/status");
 			return Ok(None);
 		}
 	};
@@ -295,9 +296,13 @@ async fn fetch_status(client: &Client, base_url: &Url) -> Result<Option<SyncStat
 		warn!(status = %resp.status(), "non-success from /sync/status");
 		return Ok(None);
 	}
-	let text = resp.text().await.into_diagnostic()?;
-	let status: SyncStatus = serde_json::from_str(&text)
-		.map_err(|e| miette::miette!("could not parse /sync/status response: {e}\nbody: {text}"))?;
+	let text = resp
+		.text()
+		.await
+		.whatever_context("reading the /sync/status response")?;
+	let status: SyncStatus = serde_json::from_str(&text).with_whatever_context(|_| {
+		format!("could not parse /sync/status response; body: {text}")
+	})?;
 	Ok(Some(status))
 }
 
@@ -332,11 +337,11 @@ fn spawn_log_child(
 		.stderr(Stdio::inherit())
 		.kill_on_drop(true);
 
-	let mut child = cmd.spawn().into_diagnostic()?;
+	let mut child = cmd.spawn().whatever_context("spawning the log follower")?;
 	let stdout = child
 		.stdout
 		.take()
-		.ok_or_else(|| miette::miette!("log child had no stdout pipe"))?;
+		.whatever_context("log child had no stdout pipe")?;
 
 	// Pipe the log child's stdout to ours line-by-line. The task exits when
 	// the child is killed (on completion) or when we hit EOF.

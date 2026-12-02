@@ -1,6 +1,7 @@
+use bes_errors::Result;
 use bestool_tamanu::config::load_config_as_object;
 use clap::Parser;
-use miette::{IntoDiagnostic, Result, bail};
+use snafu::{ResultExt as _, whatever};
 
 use crate::actions::{
 	Context,
@@ -38,7 +39,8 @@ pub struct ConfigArgs {
 pub async fn run(args: ConfigArgs, ctx: Context) -> Result<()> {
 	let (_, root) = find_tamanu(ctx.require::<TamanuArgs>()).await?;
 
-	let config = load_config_as_object(&root, args.package.as_deref())?;
+	let config = load_config_as_object(&root, args.package.as_deref())
+		.whatever_context("loading the Tamanu config")?;
 
 	let value = if let Some(key) = &args.key {
 		let mut value = &config;
@@ -46,7 +48,7 @@ pub async fn run(args: ConfigArgs, ctx: Context) -> Result<()> {
 			value = match value.get(part) {
 				Some(value) => value,
 				None if args.or_null => &serde_json::Value::Null,
-				None => bail!("key not found: {:?}", key),
+				None => whatever!("key not found: {:?}", key),
 			};
 		}
 		value
@@ -61,9 +63,9 @@ pub async fn run(args: ConfigArgs, ctx: Context) -> Result<()> {
 				string.into()
 			}
 			(ConfigArgs { compact: true, .. }, _) => {
-				serde_json::to_string(&value).into_diagnostic()?
+				serde_json::to_string(&value).whatever_context("serialising the config")?
 			}
-			_ => serde_json::to_string_pretty(&value).into_diagnostic()?,
+			_ => serde_json::to_string_pretty(&value).whatever_context("serialising the config")?,
 		}
 	);
 

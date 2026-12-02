@@ -24,7 +24,9 @@ quality-of-life helpers we want everywhere.
   conversion across the common PG types.
 - `text_cast` — extract any column as its text representation regardless of
   declared type, useful for generic dump/inspect tools.
-- `error` — shared error types and a `miette`-friendly diagnostic style.
+- `error` — `PgDatabaseError`, which renders the server's error fields with a
+  snippet of the failing query marking the error position, and formatters that
+  find it in any error's chain of causes.
 
 ## Use
 
@@ -36,7 +38,7 @@ bestool-postgres = "1"
 ```rust,no_run
 use bestool_postgres::pool::create_pool;
 
-# async fn run() -> miette::Result<()> {
+# async fn run() -> Result<(), bestool_postgres::pool::Error> {
 let pool = create_pool("postgresql://localhost/mydb", "my-app").await?;
 let conn = pool.get().await.unwrap();
 conn.simple_query("SELECT 1").await.unwrap();

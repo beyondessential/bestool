@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
 use algae_cli::passphrases::PassphraseArgs;
+use bes_errors::Result;
 use bestool_canopy::registration;
 use clap::Parser;
-use miette::{Result, WrapErr as _};
+use snafu::ResultExt as _;
 
 use crate::actions::Context;
 
@@ -46,13 +47,16 @@ pub async fn run(args: ImportArgs, _ctx: Context) -> Result<()> {
 	};
 	let bytes = super::decode_base64(blob_b64.trim())?;
 
-	let pass = passphrase.require().await?;
+	let pass = passphrase
+		.require()
+		.await
+		.whatever_context("reading the export passphrase")?;
 	let reg = registration::decrypt_with_passphrase(&bytes, pass)
-		.wrap_err("decrypting export (wrong passphrase?)")?;
+		.whatever_context("decrypting export (wrong passphrase?)")?;
 
 	registration::store_in(&dir, &reg)
 		.await
-		.wrap_err("storing canopy registration")?;
+		.whatever_context("storing canopy registration")?;
 
 	println!("Imported canopy registration.");
 	if let Some(id) = &reg.server_id {

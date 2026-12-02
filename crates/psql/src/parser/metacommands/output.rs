@@ -27,7 +27,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_output() {
-		let result = parse_metacommand(r"\o /path/to/output.txt").unwrap();
+		let result = parse_metacommand(r"\o /path/to/output.txt");
 		assert_eq!(
 			result,
 			Some(Metacommand::Output {
@@ -38,7 +38,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_output_with_whitespace() {
-		let result = parse_metacommand(r"  \o   /path/to/output.txt  ").unwrap();
+		let result = parse_metacommand(r"  \o   /path/to/output.txt  ");
 		assert_eq!(
 			result,
 			Some(Metacommand::Output {
@@ -49,7 +49,7 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_output_relative_path() {
-		let result = parse_metacommand(r"\o ./output/result.txt").unwrap();
+		let result = parse_metacommand(r"\o ./output/result.txt");
 		assert_eq!(
 			result,
 			Some(Metacommand::Output {
@@ -60,13 +60,13 @@ mod tests {
 
 	#[test]
 	fn test_parse_metacommand_output_without_path() {
-		let result = parse_metacommand(r"\o").unwrap();
+		let result = parse_metacommand(r"\o");
 		assert_eq!(result, Some(Metacommand::Output { file_path: None }));
 	}
 
 	#[test]
 	fn test_parse_metacommand_output_with_only_whitespace() {
-		let result = parse_metacommand(r"\o   ").unwrap();
+		let result = parse_metacommand(r"\o   ");
 		assert_eq!(result, Some(Metacommand::Output { file_path: None }));
 	}
 }

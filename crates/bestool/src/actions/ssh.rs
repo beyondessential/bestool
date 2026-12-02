@@ -1,8 +1,9 @@
 use std::{io::SeekFrom, path::Path};
 
+use bes_errors::Result;
 use clap::{Parser, Subcommand};
 use fs4::tokio::AsyncFileExt;
-use miette::{IntoDiagnostic, Result, WrapErr, miette};
+use snafu::{OptionExt as _, ResultExt as _};
 use ssh_key::{PublicKey, authorized_keys::AuthorizedKeys};
 use tokio::{
 	fs::{File, OpenOptions, create_dir_all, try_exists},
@@ -64,8 +65,7 @@ pub async fn add_key(args: AddKeyArgs, _ctx: Context) -> Result<()> {
 		.iter()
 		.map(|key| {
 			PublicKey::from_openssh(key)
-				.into_diagnostic()
-				.wrap_err_with(|| format!("parsing public key: {key}"))
+				.with_whatever_context(|_| format!("parsing public key: {key}"))
 		})
 		.collect::<Result<Vec<PublicKey>>>()?;
 
@@ -73,17 +73,24 @@ pub async fn add_key(args: AddKeyArgs, _ctx: Context) -> Result<()> {
 		(true, true) => Path::new(r"C:\ProgramData\ssh\administrators_authorized_keys").into(),
 		(true, false) => Path::new("/root/.ssh/authorized_keys").into(),
 		(false, _) => dirs::home_dir()
-			.ok_or_else(|| miette!("can't find home directory"))?
+			.whatever_context("can't find home directory")?
 			.join(".ssh")
 			.join("authorized_keys"),
 	};
 	info!(?filepath, "determined location of authorized_keys file");
 
-	if !try_exists(&filepath).await.into_diagnostic()? {
+	if !try_exists(&filepath)
+		.await
+		.with_whatever_context(|_| format!("checking for {}", filepath.display()))?
+	{
 		if let Some(dir) = filepath.parent() {
-			create_dir_all(dir).await.into_diagnostic()?;
+			create_dir_all(dir)
+				.await
+				.with_whatever_context(|_| format!("creating {}", dir.display()))?;
 		}
-		File::create(&filepath).await.into_diagnostic()?;
+		File::create(&filepath)
+			.await
+			.with_whatever_context(|_| format!("creating {}", filepath.display()))?;
 		info!(?filepath, "created empty authorized_keys file");
 	}
 
@@ -99,7 +106,7 @@ pub async fn add_key(args: AddKeyArgs, _ctx: Context) -> Result<()> {
 			"SYSTEM:F"
 		)
 		.run()
-		.into_diagnostic()?;
+		.whatever_context("setting permissions on the authorized_keys file")?;
 		info!("set proper permissions on file");
 	}
 
@@ -109,20 +116,20 @@ pub async fn add_key(args: AddKeyArgs, _ctx: Context) -> Result<()> {
 		.write(true)
 		.open(&filepath)
 		.await
-		.into_diagnostic()?;
+		.with_whatever_context(|_| format!("opening {}", filepath.display()))?;
 	file.lock()
-		.into_diagnostic()
-		.wrap_err("failed to obtain exclusive lock")?;
+		.whatever_context("failed to obtain exclusive lock")?;
 
 	let mut data = String::new();
-	let bytes = file.read_to_string(&mut data).await.into_diagnostic()?;
+	let bytes = file
+		.read_to_string(&mut data)
+		.await
+		.whatever_context("reading the authorized_keys file")?;
 	debug!(bytes, "read file");
 
 	let parser = AuthorizedKeys::new(&data);
 	for entry in parser {
-		let entry = entry
-			.into_diagnostic()
-			.wrap_err("authorized_keys file is invalid")?;
+		let entry = entry.whatever_context("authorized_keys file is invalid")?;
 		debug!("excluding already-present keys from input");
 		valid_keys.retain(|key| key != entry.public_key());
 	}
@@ -137,24 +144,31 @@ pub async fn add_key(args: AddKeyArgs, _ctx: Context) -> Result<()> {
 	}
 
 	for key in valid_keys {
-		data.push_str(&key.to_openssh().into_diagnostic()?);
+		data.push_str(&key.to_openssh().whatever_context("encoding public key")?);
 		data.push('\n');
 	}
 
 	let parser = AuthorizedKeys::new(&data);
 	for entry in parser {
-		entry.into_diagnostic().wrap_err(
+		entry.whatever_context(
 			"something went really wrong: new authorized_keys file is invalid, not writing it",
 		)?;
 	}
 
-	file.seek(SeekFrom::Start(0)).await.into_diagnostic()?;
-	file.set_len(0).await.into_diagnostic()?;
-	file.write_all(data.as_bytes()).await.into_diagnostic()?;
+	file.seek(SeekFrom::Start(0))
+		.await
+		.whatever_context("rewinding the authorized_keys file")?;
+	file.set_len(0)
+		.await
+		.whatever_context("truncating the authorized_keys file")?;
+	file.write_all(data.as_bytes())
+		.await
+		.whatever_context("writing the authorized_keys file")?;
 	info!(bytes = data.len(), "wrote new file");
 
 	debug!("unlock file");
-	file.unlock().into_diagnostic()?;
+	file.unlock()
+		.whatever_context("unlocking the authorized_keys file")?;
 
 	Ok(())
 }

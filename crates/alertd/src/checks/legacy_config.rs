@@ -15,11 +15,12 @@
 
 use std::collections::BTreeSet;
 
-use node_semver::Version;
+use semver::Version;
 use serde_json::Value;
 use tracing::warn;
 
 use bestool_postgres::pool::PgConnection;
+use bestool_tamanu::config::LoadError;
 
 use super::{TamanuCx, is_unknown_version, query_error_check};
 use crate::check::{Check, CheckStatus, Instance};
@@ -579,7 +580,7 @@ fn evaluate_with_env(
 /// The deployment's own config and the defaults Tamanu ships beside it, or
 /// `None` where it is known only through its database and there are no files to
 /// read. The defaults are only ever compared against, never graded.
-fn deployment_config(ctx: &TamanuCx) -> Option<miette::Result<(Value, Value)>> {
+fn deployment_config(ctx: &TamanuCx) -> Option<Result<(Value, Value), LoadError>> {
 	let root = ctx.install_root.as_deref()?;
 	let package = ctx.server_kind().package_name();
 	let read = |file| bestool_tamanu::config::package_config_on_disk(root, Some(package), file);
@@ -597,6 +598,17 @@ fn deployment_config(ctx: &TamanuCx) -> Option<miette::Result<(Value, Value)>> {
 		_ => Value::Null,
 	};
 	Some(Ok((config, defaults)))
+}
+
+/// The file a config read failed on, without the failure's cause: a parse error
+/// quotes the offending line, which can hold a credential.
+fn unreadable_file(err: &LoadError) -> String {
+	match err {
+		LoadError::Open { path, .. }
+		| LoadError::Read { path, .. }
+		| LoadError::Parse { path, .. } => path.display().to_string(),
+		other => other.to_string(),
+	}
 }
 
 /// The variables the Linux env file sets to a non-empty value.
@@ -637,8 +649,7 @@ pub async fn run(ctx: TamanuCx) -> Check {
 		}
 		Some(Ok(pair)) => pair,
 		Some(Err(err)) => {
-			// The parse error quotes the offending line, which can hold a credential.
-			let file = err.to_string();
+			let file = unreadable_file(&err);
 			warn!(%file, "legacy_config: could not read the config files");
 			return Check::broken(
 				NAME,
@@ -1073,8 +1084,11 @@ mod tests {
 		)
 		.unwrap()
 		.unwrap_err();
-		let reported = err.to_string();
-		assert!(reported.ends_with("local.json5"));
+		let reported = unreadable_file(&err);
+		assert_eq!(
+			reported,
+			root.path().join("local.json5").display().to_string()
+		);
 		assert!(!reported.contains("hunter2"));
 	}
 

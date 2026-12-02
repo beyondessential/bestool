@@ -1,13 +1,14 @@
 //! Whether this server has the reporting schema canopy offers it, and the heal
 //! that applies it.
 
-use std::sync::Arc;
+use std::{string::FromUtf8Error, sync::Arc};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use bes_errors::one_line;
 use bestool_canopy::CanopyClient;
-use miette::{IntoDiagnostic as _, bail};
-use node_semver::Version;
+use semver::Version;
 use sha2::{Digest as _, Sha256};
+use snafu::{ResultExt as _, Snafu, ensure};
 
 use super::{TamanuCx, fmt_db_error};
 use crate::{
@@ -15,6 +16,39 @@ use crate::{
 	heal::HealOutcome,
 	runtime::{Duty, ServiceRuntime, TamanuDuty},
 };
+
+/// Why the offered reporting schema could not be fetched, or a connection to
+/// apply it opened.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("asking canopy for the offered reporting schema"))]
+	Download {
+		source: bestool_canopy::TransportError,
+	},
+	#[snafu(display("canopy did not serve the offered reporting schema"))]
+	DownloadStatus { source: reqwest::Error },
+	#[snafu(display("the offered reporting schema has no content type"))]
+	NoContentType,
+	#[snafu(display("the offered reporting schema is {media_type}, not SQL"))]
+	NotSql { media_type: String },
+	#[snafu(display("the offered reporting schema is larger than {max_bytes} bytes"))]
+	TooLarge { max_bytes: usize },
+	#[snafu(display("reading the offered reporting schema"))]
+	ReadSchema { source: reqwest::Error },
+	#[snafu(display("the offered reporting schema is empty"))]
+	Empty,
+	#[snafu(display("the offered reporting schema is not the bytes canopy named"))]
+	DigestMismatch,
+	#[snafu(display("the offered reporting schema is not UTF-8"))]
+	NotUtf8 { source: FromUtf8Error },
+	#[snafu(display("connecting to apply the reporting schema"))]
+	ConnectApply {
+		source: bestool_postgres::pool::Error,
+	},
+	#[snafu(display("bounding the apply connection's statements and locks"))]
+	BoundApply { source: tokio_postgres::Error },
+}
 
 const NAME: &str = "reporting_schema";
 
@@ -62,7 +96,10 @@ pub async fn run(ctx: TamanuCx) -> Check {
 				Check::skip(
 					NAME,
 					"canopy unreachable",
-					format!("cannot tell whether this schema is the one offered: {err}"),
+					format!(
+						"cannot tell whether this schema is the one offered: {}",
+						one_line(&err)
+					),
 				),
 				&running,
 			);
@@ -72,7 +109,10 @@ pub async fn run(ctx: TamanuCx) -> Check {
 				Check::warning(
 					NAME,
 					"could not ask canopy what is offered",
-					format!("fetching the offered reporting schema failed: {err}"),
+					format!(
+						"fetching the offered reporting schema failed: {}",
+						one_line(&err)
+					),
 				),
 				&running,
 			);
@@ -135,7 +175,10 @@ fn stamp_of(comment: String) -> Option<(Version, Option<String>)> {
 		build => build.map(str::to_owned),
 	};
 
-	Some((Version::parse(version).ok()?, build))
+	// Build metadata does not name a different schema, as SemVer has it.
+	let mut version = bestool_tamanu::versions::parse_version_loose(version)?;
+	version.build = semver::BuildMetadata::EMPTY;
+	Some((version, build))
 }
 
 /// The hash a `sha256-<base64>` SRI digest names. Other algorithms are
@@ -289,13 +332,14 @@ async fn fetch_offered(
 	canopy: &Arc<CanopyClient>,
 	offered: &Offered,
 	max_bytes: usize,
-) -> Result<String, miette::Report> {
+) -> Result<String, Error> {
 	let mut response = canopy
 		.transport()
 		.download_artifact(&offered.download_url)
-		.await?
+		.await
+		.context(DownloadSnafu)?
 		.error_for_status()
-		.into_diagnostic()?;
+		.context(DownloadStatusSnafu)?;
 
 	let media_type = response
 		.headers()
@@ -303,36 +347,30 @@ async fn fetch_offered(
 		.and_then(|v| v.to_str().ok())
 		.map(|v| v.split(';').next().unwrap_or(v).trim().to_ascii_lowercase())
 		.unwrap_or_default();
-	if media_type.is_empty() {
-		bail!("the offered reporting schema has no content type");
-	}
-	if !SCHEMA_MEDIA_TYPES.contains(&media_type.as_str()) {
-		bail!("the offered reporting schema is {media_type}, not SQL");
-	}
+	ensure!(!media_type.is_empty(), NoContentTypeSnafu);
+	ensure!(
+		SCHEMA_MEDIA_TYPES.contains(&media_type.as_str()),
+		NotSqlSnafu { media_type }
+	);
 
 	let declared = response.content_length();
-	if let Some(len) = declared
-		&& len > max_bytes as u64
-	{
-		bail!("the offered reporting schema is larger than {max_bytes} bytes");
-	}
+	ensure!(
+		declared.is_none_or(|len| len <= max_bytes as u64),
+		TooLargeSnafu { max_bytes }
+	);
 
 	let mut sql = Vec::with_capacity(declared.unwrap_or(0) as usize);
-	while let Some(chunk) = response.chunk().await.into_diagnostic()? {
-		if sql.len() + chunk.len() > max_bytes {
-			bail!("the offered reporting schema is larger than {max_bytes} bytes");
-		}
+	while let Some(chunk) = response.chunk().await.context(ReadSchemaSnafu)? {
+		ensure!(
+			sql.len() + chunk.len() <= max_bytes,
+			TooLargeSnafu { max_bytes }
+		);
 		sql.extend_from_slice(&chunk);
 	}
-	if sql.is_empty() {
-		bail!("the offered reporting schema is empty");
-	}
+	ensure!(!sql.is_empty(), EmptySnafu);
+	ensure!(matches_digest(&sql, &offered.digest), DigestMismatchSnafu);
 
-	if !matches_digest(&sql, &offered.digest) {
-		bail!("the offered reporting schema is not the bytes canopy named");
-	}
-
-	String::from_utf8(sql).into_diagnostic()
+	String::from_utf8(sql).context(NotUtf8Snafu)
 }
 
 fn matches_digest(bytes: &[u8], digest: &str) -> bool {
@@ -527,7 +565,10 @@ async fn apply_offered(ctx: TamanuCx) -> HealOutcome {
 		Ok(Some(offered)) => offered,
 		Ok(None) => return HealOutcome::Deferred,
 		Err(err) => {
-			tracing::warn!("asking canopy for the reporting schema failed: {err}");
+			tracing::warn!(
+				"asking canopy for the reporting schema failed: {}",
+				one_line(&err)
+			);
 			return HealOutcome::Failed;
 		}
 	};
@@ -545,7 +586,10 @@ async fn apply_offered(ctx: TamanuCx) -> HealOutcome {
 	let sql = match fetch_offered(canopy, &offered, MAX_SCHEMA_BYTES).await {
 		Ok(sql) => sql,
 		Err(err) => {
-			tracing::warn!("fetching the offered reporting schema failed: {err}");
+			tracing::warn!(
+				"fetching the offered reporting schema failed: {}",
+				one_line(&err)
+			);
 			return HealOutcome::Failed;
 		}
 	};
@@ -562,18 +606,28 @@ async fn apply_offered(ctx: TamanuCx) -> HealOutcome {
 	let apply = match apply_connection(&ctx.database_url).await {
 		Ok(apply) => apply,
 		Err(err) => {
-			tracing::warn!("opening a connection to apply the reporting schema failed: {err}");
+			tracing::warn!(
+				"opening a connection to apply the reporting schema failed: {}",
+				one_line(&err)
+			);
 			return HealOutcome::Failed;
 		}
 	};
 
 	if let Err(err) = become_owner(&apply).await {
-		tracing::warn!("taking the role that owns the reporting schema failed: {err}");
+		tracing::warn!(
+			"taking the role that owns the reporting schema failed: {}",
+			one_line(&err)
+		);
 		return HealOutcome::Failed;
 	}
 
 	if let Err(err) = apply.batch_execute(&stamped(sql, &offered)).await {
-		tracing::warn!(version = %offered.version, "applying the reporting schema failed: {err}");
+		tracing::warn!(
+			version = %offered.version,
+			"applying the reporting schema failed: {}",
+			one_line(&err)
+		);
 		return HealOutcome::Failed;
 	}
 
@@ -719,17 +773,18 @@ async fn become_owner(db: &tokio_postgres::Client) -> Result<(), tokio_postgres:
 
 /// Its own connection, so a long DDL batch doesn't hold one of the sweep's
 /// pooled ones, and never prompting, since it runs in the daemon.
-async fn apply_connection(database_url: &str) -> Result<tokio_postgres::Client, miette::Report> {
+async fn apply_connection(database_url: &str) -> Result<tokio_postgres::Client, Error> {
 	let client = bestool_postgres::pool::connect_one_with(
 		database_url,
 		"bestool-alertd-reporting-schema",
 		bestool_postgres::pool::Prompt::Never,
 	)
-	.await?;
+	.await
+	.context(ConnectApplySnafu)?;
 	client
 		.batch_execute("SET statement_timeout = '5min'; SET lock_timeout = '30s'")
 		.await
-		.into_diagnostic()?;
+		.context(BoundApplySnafu)?;
 	Ok(client)
 }
 
@@ -1389,15 +1444,6 @@ mod tests {
 		assert!(!applied_without_stamping(&applied_key(&rebuilt)));
 	}
 
-	/// A loopback socket nothing is listening on, so the tailnet probe refuses
-	/// at once and the client takes the device credential's path.
-	fn closed_url() -> String {
-		let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback socket");
-		let addr = listener.local_addr().expect("the socket's address");
-		drop(listener);
-		format!("http://{addr}")
-	}
-
 	/// A canopy on loopback answering one request per connection, in order, and
 	/// recording the request lines it was asked. The answers are built against
 	/// the URL it ends up on, which is the origin an offer has to name.
@@ -1480,7 +1526,7 @@ mod tests {
 
 	/// One fetch against a canopy answering exactly `response`, whose body
 	/// canopy is taken to have named the digest of.
-	async fn fetch(response: &str, body: &str, max_bytes: usize) -> Result<String, miette::Report> {
+	async fn fetch(response: &str, body: &str, max_bytes: usize) -> Result<String, Error> {
 		let response = response.to_owned();
 		let (base, _asked) = serve(|_| vec![response]);
 		let canopy = canopy_at(&base).await;
@@ -1499,7 +1545,10 @@ mod tests {
 		)
 		.await
 		.expect_err("a page is not a schema");
-		assert!(err.to_string().contains("text/html"), "{err}");
+		assert!(
+			matches!(&err, Error::NotSql { media_type } if media_type == "text/html"),
+			"{err:?}"
+		);
 	}
 
 	/// Canopy hands back whatever media type the registration named, and a
@@ -1540,7 +1589,7 @@ mod tests {
 		)
 		.await
 		.expect_err("more than the ceiling is not a schema");
-		assert!(err.to_string().contains("larger than"), "{err}");
+		assert!(matches!(err, Error::TooLarge { max_bytes: 64 }), "{err:?}");
 	}
 
 	/// A body declaring no length at all is held to the ceiling as it is read,
@@ -1559,7 +1608,7 @@ mod tests {
 		)
 		.await
 		.expect_err("a body streamed past the ceiling is not a schema");
-		assert!(err.to_string().contains("larger than"), "{err}");
+		assert!(matches!(err, Error::TooLarge { max_bytes: 64 }), "{err:?}");
 	}
 
 	/// An empty body is not a schema, and applying it would stamp the offered
@@ -1569,7 +1618,53 @@ mod tests {
 		let err = fetch(&answer("application/sql", ""), "", MAX_SCHEMA_BYTES)
 			.await
 			.expect_err("an empty body is not a schema");
-		assert!(err.to_string().contains("empty"), "{err}");
+		assert!(matches!(err, Error::Empty), "{err:?}");
+	}
+
+	#[tokio::test]
+	async fn a_body_with_no_content_type_is_refused() {
+		let sql = "CREATE SCHEMA reporting;";
+		let err = fetch(
+			&format!(
+				"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sql}",
+				sql.len()
+			),
+			sql,
+			MAX_SCHEMA_BYTES,
+		)
+		.await
+		.expect_err("a body of no stated type is not a schema");
+		assert!(matches!(err, Error::NoContentType), "{err:?}");
+	}
+
+	#[tokio::test]
+	async fn a_body_other_than_the_one_canopy_named_is_refused() {
+		let err = fetch(
+			&answer("application/sql", "DROP SCHEMA reporting;"),
+			"CREATE SCHEMA reporting;",
+			MAX_SCHEMA_BYTES,
+		)
+		.await
+		.expect_err("a body canopy did not name is not the schema");
+		assert!(matches!(err, Error::DigestMismatch), "{err:?}");
+	}
+
+	#[tokio::test]
+	async fn a_refused_download_keeps_the_status_in_its_cause() {
+		let err = fetch(
+			"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+			"",
+			MAX_SCHEMA_BYTES,
+		)
+		.await
+		.expect_err("a refusal is not a schema");
+		assert!(matches!(err, Error::DownloadStatus { .. }), "{err:?}");
+		let line = one_line(&err).to_string();
+		assert!(
+			line.starts_with("canopy did not serve the offered reporting schema: "),
+			"{line}"
+		);
+		assert!(line.contains("503"), "{line}");
 	}
 
 	/// The offer cache and the registry of applies that did not stamp are one
@@ -1901,9 +1996,7 @@ mod tests {
 		const SQL: &str = "DROP SCHEMA IF EXISTS reporting CASCADE;\nCREATE SCHEMA reporting;\n";
 
 		let _turn = one_at_a_time().await;
-		let Some(ctx) = probe_ctx(database, "9.62.0").await else {
-			return None;
-		};
+		let ctx = probe_ctx(database, "9.62.0").await?;
 		let admin = admin_connection().await.expect("the probe database exists");
 		let roles = format!(
 			"DROP ROLE IF EXISTS \"{MONITOR}\"; DROP ROLE IF EXISTS \"{OWNER}\"; \

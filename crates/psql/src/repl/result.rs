@@ -1,13 +1,42 @@
-use std::{io::Write, ops::ControlFlow};
-
-use comfy_table::Table;
-use supports_unicode::Stream;
+use std::{
+	io::{self, Write},
+	ops::ControlFlow,
+	string::FromUtf8Error,
+};
 
 use bestool_postgres::{stringify::can_print, text_cast::TextCaster};
-
-use crate::parser::{ResultFormat, ResultSubcommand};
+use comfy_table::Table;
+use snafu::{ResultExt as _, Snafu, ensure};
+use supports_unicode::Stream;
 
 use super::ReplContext;
+use crate::{
+	parser::{ResultFormat, ResultSubcommand},
+	query::display,
+};
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("{path} already exists"))]
+	FileExists { path: String },
+	#[snafu(display("creating {path}"))]
+	CreateFile { path: String, source: io::Error },
+	#[snafu(display("writing to {path}"))]
+	WriteFile { path: String, source: io::Error },
+	#[snafu(display("writing to the output file"))]
+	WriteOutputFile { source: io::Error },
+	#[snafu(display("flushing the output file"))]
+	FlushOutputFile { source: io::Error },
+	#[snafu(display("file-only formats (Excel, SQLite) need a file path: use 'to=<path>'"))]
+	FileOnlyFormat,
+	#[snafu(display("the output is not valid UTF-8"))]
+	InvalidUtf8 { source: FromUtf8Error },
+	#[snafu(transparent)]
+	Display { source: display::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 pub(crate) async fn handle_result(
 	ctx: &mut ReplContext<'_>,
@@ -115,7 +144,7 @@ async fn handle_show(
 	};
 
 	if let Err(e) = display_result {
-		eprintln!("Error displaying result: {}", e);
+		eprintln!("Error displaying result: {}", bes_errors::one_line(&e));
 	}
 
 	ControlFlow::Continue(())
@@ -126,7 +155,7 @@ async fn display_to_stdout(
 	result: &crate::result_store::StoredResult,
 	format: ResultFormat,
 	column_indices: Option<&[usize]>,
-) -> miette::Result<()> {
+) -> Result<()> {
 	if result.rows.is_empty() {
 		println!("(no rows)");
 		return Ok(());
@@ -144,19 +173,17 @@ async fn display_to_file(
 	format: ResultFormat,
 	path: &str,
 	column_indices: Option<&[usize]>,
-) -> miette::Result<()> {
+) -> Result<()> {
 	use std::io::Write;
 
-	// Check if file already exists
-	if std::path::Path::new(path).exists() {
-		return Err(miette::miette!("File already exists: {}", path));
-	}
+	ensure!(
+		!std::path::Path::new(path).exists(),
+		FileExistsSnafu { path }
+	);
 
 	if result.rows.is_empty() {
-		let mut file = std::fs::File::create(path)
-			.map_err(|e| miette::miette!("Failed to create file '{}': {}", path, e))?;
-		writeln!(file, "(no rows)")
-			.map_err(|e| miette::miette!("Failed to write to file: {}", e))?;
+		let mut file = std::fs::File::create(path).context(CreateFileSnafu { path })?;
+		writeln!(file, "(no rows)").context(WriteFileSnafu { path })?;
 
 		// Get absolute path for display
 		let display_path =
@@ -186,7 +213,7 @@ async fn display_to_file(
 		};
 
 		let mut buffer = Vec::new();
-		let mut display_ctx = crate::query::display::DisplayContext {
+		let mut display_ctx = display::DisplayContext {
 			config: ctx.config,
 			columns,
 			rows: &result.rows,
@@ -201,10 +228,10 @@ async fn display_to_file(
 
 		match format {
 			ResultFormat::Excel => {
-				crate::query::display::display_excel(&mut display_ctx, path).await?;
+				display::display_excel(&mut display_ctx, path).await?;
 			}
 			ResultFormat::Sqlite => {
-				crate::query::display::display_sqlite(&mut display_ctx, path).await?;
+				display::display_sqlite(&mut display_ctx, path).await?;
 			}
 			_ => unreachable!(),
 		}
@@ -219,10 +246,9 @@ async fn display_to_file(
 	let output =
 		format_result_using_display_module(ctx, result, format, column_indices, false).await?;
 
-	let mut file = std::fs::File::create(path)
-		.map_err(|e| miette::miette!("Failed to create file '{}': {}", path, e))?;
+	let mut file = std::fs::File::create(path).context(CreateFileSnafu { path })?;
 	file.write_all(output.as_bytes())
-		.map_err(|e| miette::miette!("Failed to write to file: {}", e))?;
+		.context(WriteFileSnafu { path })?;
 
 	// Get absolute path for display
 	let display_path =
@@ -236,7 +262,7 @@ async fn display_to_global_output(
 	result: &crate::result_store::StoredResult,
 	format: ResultFormat,
 	column_indices: Option<&[usize]>,
-) -> miette::Result<()> {
+) -> Result<()> {
 	use tokio::io::AsyncWriteExt;
 
 	if result.rows.is_empty() {
@@ -247,31 +273,18 @@ async fn display_to_global_output(
 			let mut file = output_file.lock().await;
 			file.write_all(b"(no rows)\n")
 				.await
-				.map_err(|e| miette::miette!("Failed to write to output file: {}", e))?;
-			file.flush()
-				.await
-				.map_err(|e| miette::miette!("Failed to flush output file: {}", e))?;
+				.context(WriteOutputFileSnafu)?;
+			file.flush().await.context(FlushOutputFileSnafu)?;
 		}
 		return Ok(());
 	}
 
-	// File-only formats cannot use global output file
-	// because we can't get the path from tokio::fs::File
-	let output_path: Option<String> = None;
-
-	// Handle file-only formats
-	if matches!(format, ResultFormat::Excel | ResultFormat::Sqlite) {
-		if output_path.is_none() {
-			return Err(miette::miette!(
-				"File-only formats require a file path, but global output file path is not available"
-			));
-		}
-		// For file-only formats with global output, we can't support them properly
-		// because we don't have a way to get the file path from tokio::fs::File
-		return Err(miette::miette!(
-			"File-only formats (Excel, SQLite) are not supported with global output file. Use 'to=<path>' instead."
-		));
-	}
+	// File-only formats cannot use the global output file, because its path
+	// cannot be had from a tokio::fs::File.
+	ensure!(
+		!matches!(format, ResultFormat::Excel | ResultFormat::Sqlite),
+		FileOnlyFormatSnafu
+	);
 
 	// Format without colors for file output
 	let output =
@@ -284,10 +297,8 @@ async fn display_to_global_output(
 		let mut file = output_file.lock().await;
 		file.write_all(output.as_bytes())
 			.await
-			.map_err(|e| miette::miette!("Failed to write to output file: {}", e))?;
-		file.flush()
-			.await
-			.map_err(|e| miette::miette!("Failed to flush output file: {}", e))?;
+			.context(WriteOutputFileSnafu)?;
+		file.flush().await.context(FlushOutputFileSnafu)?;
 	}
 
 	Ok(())
@@ -330,7 +341,7 @@ async fn format_result_using_display_module(
 	format: ResultFormat,
 	column_indices: Option<&[usize]>,
 	use_colours: bool,
-) -> miette::Result<String> {
+) -> Result<String> {
 	let first_row = &result.rows[0];
 	let columns = first_row.columns();
 
@@ -353,7 +364,7 @@ async fn format_result_using_display_module(
 	let mut buffer = Vec::new();
 
 	// Use the display module's display function
-	let mut display_ctx = crate::query::display::DisplayContext {
+	let mut display_ctx = display::DisplayContext {
 		config: ctx.config,
 		columns,
 		rows: &result.rows,
@@ -368,22 +379,22 @@ async fn format_result_using_display_module(
 
 	match format {
 		ResultFormat::Table => {
-			crate::query::display::display(&mut display_ctx, false, false).await?;
+			display::display(&mut display_ctx, false, false).await?;
 		}
 		ResultFormat::Expanded => {
-			crate::query::display::display(&mut display_ctx, false, true).await?;
+			display::display(&mut display_ctx, false, true).await?;
 		}
 		ResultFormat::Json => {
-			crate::query::display::display(&mut display_ctx, true, false).await?;
+			display::display(&mut display_ctx, true, false).await?;
 		}
 		ResultFormat::JsonPretty => {
-			crate::query::display::display(&mut display_ctx, true, true).await?;
+			display::display(&mut display_ctx, true, true).await?;
 		}
 		ResultFormat::Csv => {
-			crate::query::display::display_csv(&mut display_ctx).await?;
+			display::display_csv(&mut display_ctx).await?;
 		}
 		ResultFormat::Plain => {
-			crate::query::display::display_plain(&mut display_ctx).await?;
+			display::display_plain(&mut display_ctx).await?;
 		}
 		fmt @ (ResultFormat::Sql | ResultFormat::SqlExpanded) => {
 			let expanded = matches!(fmt, ResultFormat::SqlExpanded);
@@ -392,16 +403,12 @@ async fn format_result_using_display_module(
 				eprintln!("warning: could not derive a table name from the query; using 'results'");
 			}
 			let table = table.unwrap_or_else(|| "results".to_string());
-			crate::query::display::display_sql(&mut display_ctx, expanded, &table).await?;
+			display::display_sql(&mut display_ctx, expanded, &table).await?;
 		}
-		ResultFormat::Excel | ResultFormat::Sqlite => {
-			return Err(miette::miette!(
-				"File-only formats should be handled by display_to_file"
-			));
-		}
+		ResultFormat::Excel | ResultFormat::Sqlite => return FileOnlyFormatSnafu.fail(),
 	}
 
-	String::from_utf8(buffer).map_err(|e| miette::miette!("Invalid UTF-8 in output: {}", e))
+	String::from_utf8(buffer).context(InvalidUtf8Snafu)
 }
 
 fn handle_list(ctx: &mut ReplContext<'_>, limit: Option<usize>, detail: bool) -> ControlFlow<()> {
@@ -601,7 +608,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -686,7 +693,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -767,7 +774,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -855,7 +862,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -948,7 +955,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1074,7 +1081,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1175,7 +1182,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1285,7 +1292,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1415,7 +1422,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1534,7 +1541,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1630,7 +1637,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1693,7 +1700,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1770,7 +1777,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1858,7 +1865,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -1934,7 +1941,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -2026,7 +2033,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -2145,7 +2152,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -2226,7 +2233,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -2307,7 +2314,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -2388,7 +2395,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -2468,7 +2475,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -2551,7 +2558,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(
@@ -2644,7 +2651,7 @@ mod tests {
 			.unwrap()
 			.into_temp_path()
 			.to_path_buf();
-		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state)).unwrap();
+		let audit = crate::audit::Audit::open(&audit_path, Arc::clone(&repl_state));
 
 		let mut rl: rustyline::Editor<crate::completer::SqlCompleter, crate::audit::Audit> =
 			rustyline::Editor::with_history(

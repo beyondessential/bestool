@@ -1,22 +1,23 @@
 use std::{collections::HashSet, time::Duration};
 
+use bes_errors::Result;
 use clap::Parser;
-use miette::{Result, bail};
 use reqwest::{Client, Url};
+use snafu::ResultExt as _;
 use tracing::{debug, info, warn};
 
 use bestool_tamanu::{
 	pm2, seedling,
-	services::{self, ExpectedState, Expectation, Supervisor, parse_systemd_unit},
+	services::{self, Expectation, ExpectedState, Supervisor, parse_systemd_unit},
 	systemd,
 };
 
 use crate::actions::{
 	Context,
-	tamanu::{on_seedling, 
+	tamanu::{
 		TamanuArgs,
 		lifecycle::{self, Instance, WaitForDb},
-		probe,
+		on_seedling, probe,
 	},
 };
 
@@ -75,14 +76,17 @@ pub async fn run(args: RestartArgs, ctx: Context) -> Result<()> {
 			let app = on_seedling::app(&ctl, None).await?;
 			return on_seedling::restart(&app, &ctl, &args.names, args.ignore_unmatched).await;
 		}
-		seedling::Reach::Unreachable(why) => bail!("{why}"),
+		seedling::Reach::Unreachable(why) => {
+			return Err(why).whatever_context("connecting to the Seedling daemon");
+		}
 		seedling::Reach::Host => {}
 	}
 
 	let (supervisor, expectations) =
 		lifecycle::config_and_expectations(tamanu, WaitForDb::No).await?;
 	let names: Vec<&str> = args.names.iter().map(String::as_str).collect();
-	let matched = services::match_names(&expectations, &names, args.ignore_unmatched)?;
+	let matched = services::match_names(&expectations, &names, args.ignore_unmatched)
+		.whatever_context("matching service names")?;
 	lifecycle::warn_unknown_expectations(&matched);
 	let discovered = lifecycle::discover(supervisor).await?;
 	let groups = lifecycle::group_by_expectation(supervisor, &matched, &discovered);
@@ -181,7 +185,10 @@ pub async fn run(args: RestartArgs, ctx: Context) -> Result<()> {
 			} else {
 				// No readiness signal to wait on; give the freshly-started
 				// replacements the same grace a roll would before cutting over.
-				debug!(seconds = args.cooldown.as_secs(), "cooldown before retiring");
+				debug!(
+					seconds = args.cooldown.as_secs(),
+					"cooldown before retiring"
+				);
 				tokio::time::sleep(args.cooldown).await;
 			}
 		}
@@ -333,8 +340,12 @@ fn partition(supervisor: Supervisor, groups: &[(&Expectation, Vec<Instance>)]) -
 
 async fn bulk_restart(supervisor: Supervisor, targets: &[String]) -> Result<()> {
 	match supervisor {
-		Supervisor::Systemd => systemd::restart_all(targets).await,
-		Supervisor::Pm2 => pm2::restart_targets(targets),
+		Supervisor::Systemd => systemd::restart_all(targets)
+			.await
+			.whatever_context("restarting systemd units"),
+		Supervisor::Pm2 => {
+			pm2::restart_targets(targets).whatever_context("restarting pm2 processes")
+		}
 	}
 }
 
@@ -498,7 +509,10 @@ mod tests {
 		let p = partition(Supervisor::Systemd, &groups);
 		assert_eq!(p.start, vec!["tamanu-central-api@2.service"]);
 		assert_eq!(p.rolling.len(), 1);
-		assert!(p.batch_behind_caddy, "started behind-caddy unit needs a reload");
+		assert!(
+			p.batch_behind_caddy,
+			"started behind-caddy unit needs a reload"
+		);
 	}
 
 	#[test]
@@ -519,8 +533,7 @@ mod tests {
 			legacy: false,
 			behind_caddy: false,
 		};
-		let groups: Vec<(&Expectation, Vec<Instance>)> =
-			vec![(&down, vec![]), (&unknown, vec![])];
+		let groups: Vec<(&Expectation, Vec<Instance>)> = vec![(&down, vec![]), (&unknown, vec![])];
 		let p = partition(Supervisor::Systemd, &groups);
 		assert!(p.start.is_empty());
 		assert!(!p.batch_behind_caddy);

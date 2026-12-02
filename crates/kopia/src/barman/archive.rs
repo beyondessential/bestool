@@ -10,7 +10,7 @@ use std::{
 
 use hyper::StatusCode;
 use sha2::{Digest as _, Sha256};
-use thiserror::Error;
+use snafu::{IntoError as _, OptionExt as _, ResultExt as _, Snafu};
 use tokio::task::spawn_blocking;
 
 use super::{
@@ -40,18 +40,15 @@ pub enum ArchiveOutcome {
 	},
 }
 
-#[derive(Debug, Error)]
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
 pub enum ArchiveError {
-	#[error("{} is not named as a WAL file", .0.display())]
-	InvalidName(PathBuf),
-	#[error("could not read {}", path.display())]
-	Read {
-		path: PathBuf,
-		#[source]
-		source: io::Error,
-	},
-	#[error(transparent)]
-	Request(#[from] Error),
+	#[snafu(display("{} is not named as a WAL file", path.display()))]
+	InvalidName { path: PathBuf },
+	#[snafu(display("could not read {}", path.display()))]
+	Read { path: PathBuf, source: io::Error },
+	#[snafu(transparent)]
+	Request { source: Error },
 }
 
 /// Archive the WAL file at `path` for `server`, named by its file name.
@@ -71,7 +68,7 @@ pub async fn archive(
 		.file_name()
 		.and_then(|name| name.to_str())
 		.and_then(|name| name.parse().ok())
-		.ok_or_else(|| ArchiveError::InvalidName(path.into()))?;
+		.context(InvalidNameSnafu { path })?;
 	let key = key(
 		&client.destination().server_root(server),
 		&file,
@@ -82,7 +79,7 @@ pub async fn archive(
 	let upload = transfer::joined(spawn_blocking(move || digest(File::open(source)?)))
 		.await
 		.and_then(|digested| digested)
-		.map_err(|source| read_error(path, source))?;
+		.context(ReadSnafu { path })?;
 	let ours = hex::encode(upload.uncompressed_sha256);
 
 	for _ in 0..2 {
@@ -108,7 +105,7 @@ pub async fn archive(
 				});
 			}
 			Err(TransferError::Request(err)) => return Err(err.into()),
-			Err(TransferError::Local(source)) => return Err(read_error(path, source)),
+			Err(TransferError::Local(source)) => return Err(ReadSnafu { path }.into_error(source)),
 		}
 	}
 	Err(Error::Store {
@@ -117,13 +114,6 @@ pub async fn archive(
 		message: format!("an object at {key} refused the write but could not be read back"),
 	}
 	.into())
-}
-
-fn read_error(path: &Path, source: io::Error) -> ArchiveError {
-	ArchiveError::Read {
-		path: path.into(),
-		source,
-	}
 }
 
 /// Compress the file at `path` again, streaming it into a conditional PUT.
@@ -141,11 +131,11 @@ async fn put(
 	// the feeding task stops once the body is dropped, with nothing to report.
 	// A failed read of the file fails the body, which shows as a transport
 	// failure, so only then and on success is the task waited for.
-	if matches!(put, Ok(PutOutcome::Created) | Err(Error::Transport(_))) {
+	if matches!(put, Ok(PutOutcome::Created) | Err(Error::Transport { .. })) {
 		transfer::joined(feeding)
 			.await
 			.and_then(|fed| fed)
-			.map_err(|source| read_error(path, source))?;
+			.context(ReadSnafu { path })?;
 	}
 	Ok(put?)
 }
@@ -249,7 +239,7 @@ mod tests {
 			assert!(
 				matches!(
 					archive(&client, &server, &path).await,
-					Err(ArchiveError::InvalidName(refused)) if refused == path
+					Err(ArchiveError::InvalidName { path: refused }) if refused == path
 				),
 				"{name}"
 			);

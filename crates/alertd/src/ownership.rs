@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bestool_canopy::names::Entitlement;
 use bestool_tamanu::{ApiServerKind, config::TamanuConfig};
 use serde_json::Value;
+use snafu::{ResultExt as _, Snafu};
 use url::Url;
 
 use crate::subject::ApplicationKind;
@@ -97,24 +98,34 @@ impl HostApplication {
 	}
 }
 
+/// Why the applications on this machine could not be discovered.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("looking for a Tamanu install"))]
+	FindTamanu { source: bestool_tamanu::Error },
+	#[snafu(display("reading the Tamanu configuration"))]
+	LoadConfig {
+		source: bestool_tamanu::config::LoadError,
+	},
+}
+
 /// The applications on this machine that Caddy can be fronting: the Tamanu
 /// deployment its install says is here, and mSupply where it is installed.
 ///
 /// An error where a Tamanu install could not be looked for or its
 /// configuration read, which is not the same as there being none: read as none,
 /// every DNS name of that Tamanu would be taken as belonging to no application.
-pub async fn discover_host_applications() -> Result<Vec<HostApplication>, String> {
+pub async fn discover_host_applications() -> Result<Vec<HostApplication>, Error> {
 	let mut out = Vec::new();
 
-	match bestool_tamanu::try_find_tamanu(None).await {
-		Ok(Some((_, root))) => {
-			let config = bestool_tamanu::config::load_config(&root, None)
-				.map_err(|err| format!("could not read the Tamanu configuration: {err}"))?;
-			let kind = bestool_tamanu::detect_kind(&config, None, Some(&root)).await;
-			out.push(HostApplication::tamanu(kind, &config));
-		}
-		Ok(None) => {}
-		Err(err) => return Err(format!("could not look for a Tamanu install: {err}")),
+	if let Some((_, root)) = bestool_tamanu::try_find_tamanu(None)
+		.await
+		.context(FindTamanuSnafu)?
+	{
+		let config = bestool_tamanu::config::load_config(&root, None).context(LoadConfigSnafu)?;
+		let kind = bestool_tamanu::detect_kind(&config, None, Some(&root)).await;
+		out.push(HostApplication::tamanu(kind, &config));
 	}
 
 	if crate::msupply::installed() {

@@ -44,12 +44,16 @@
 //! its library, for the purpose of embedding part or parcel of the Algae command set or conventions
 //! into other tools.
 //!
+//! The command implementations in [`cli`] return [`bes_errors::Result`], an application error
+//! that carries a message for each step that failed. Everything else returns its module's own
+//! error type, such as [`keys::Error`] or [`streams::Error`], which callers can match on.
+//!
 //! For example, you can insert Algae's `encrypt` and `decrypt` in a [tokio] + [clap] program:
 //!
 //! ```no_run
-//! use clap::Parser;
-//! use miette::Result;
 //! use algae_cli::cli::*;
+//! use bes_errors::Result;
+//! use clap::Parser;
 //!
 //! /// Your CLI tool
 //! #[derive(Parser)]
@@ -58,6 +62,7 @@
 //!     Decrypt(decrypt::DecryptArgs),
 //! }
 //!
+//! #[snafu::report]
 //! #[tokio::main]
 //! async fn main() -> Result<()> {
 //!     let command = Command::parse();
@@ -71,9 +76,8 @@
 //! Or you can prompt for a passphrase with the same flags and logic as algae with:
 //!
 //! ```no_run
-//! use algae_cli::passphrases::{ExposeSecret, PassphraseArgs};
+//! use algae_cli::passphrases::{Error, ExposeSecret, PassphraseArgs};
 //! use clap::Parser;
-//! use miette::Result;
 //!
 //! /// Your CLI tool
 //! #[derive(Parser)]
@@ -85,7 +89,7 @@
 //! }
 //!
 //! #[tokio::main]
-//! async fn main() -> Result<()> {
+//! async fn main() -> Result<(), Error> {
 //!     let args = Args::parse();
 //!     let key = args.pass.require_phrase().await?;
 //!     dbg!(key.expose_secret());
@@ -99,8 +103,9 @@
 //! use std::path::PathBuf;
 //!
 //! use algae_cli::{keys::KeyArgs, streams::encrypt_stream};
+//! use bes_errors::Result;
 //! use clap::Parser;
-//! use miette::{IntoDiagnostic, Result, WrapErr};
+//! use snafu::ResultExt as _;
 //! use tokio::fs::File;
 //! use tokio_util::compat::TokioAsyncWriteCompatExt;
 //!
@@ -120,21 +125,25 @@
 //!     let args = Args::parse();
 //!
 //!     // if a key is provided, validate it early
-//!     let key = args.key.get_public_key().await?;
+//!     let key = args
+//!         .key
+//!         .get_public_key()
+//!         .await
+//!         .whatever_context("reading the encryption key")?;
 //!
 //!     let mut input = generate_file_data_somehow().await;
 //!     let mut output = File::create_new(args.output_path)
 //!         .await
-//!         .into_diagnostic()
-//!         .wrap_err("opening the output file")?;
+//!         .whatever_context("opening the output file")?;
 //!
 //!     if let Some(key) = key {
-//!         encrypt_stream(input, output.compat_write(), key).await?;
+//!         encrypt_stream(input, output.compat_write(), key)
+//!             .await
+//!             .whatever_context("encrypting data to file")?;
 //!     } else {
 //!         tokio::io::copy(&mut input, &mut output)
 //!             .await
-//!             .into_diagnostic()
-//!             .wrap_err("copying data to file")?;
+//!             .whatever_context("copying data to file")?;
 //!     }
 //!
 //!     Ok(())

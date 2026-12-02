@@ -1,15 +1,15 @@
 use std::{collections::VecDeque, iter::repeat_n, time::Duration};
 
+use bes_errors::Result;
 use clap::Parser;
-use miette::Result;
 use sysinfo::System;
 
 use crate::actions::{
+	Context,
 	iti::lcd::{
 		json::{Item, Screen},
 		send,
 	},
-	Context,
 };
 
 /// Display CPU and memory usage as spark lines on the LCD.
@@ -72,12 +72,7 @@ pub async fn run(args: SparksArgs, _ctx: Context) -> Result<()> {
 		mem.push_front(sys.used_memory() as f32 / sys.total_memory() as f32);
 		mem.truncate(INNER_WIDTH as _);
 
-		render(
-			&args,
-			cpu.iter().rev().copied(),
-			mem.iter().rev().copied(),
-		)
-		.await?;
+		render(&args, cpu.iter().rev().copied(), mem.iter().rev().copied()).await?;
 	}
 }
 

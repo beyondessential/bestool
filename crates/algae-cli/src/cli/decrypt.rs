@@ -1,7 +1,8 @@
 use std::{fmt::Debug, path::PathBuf};
 
+use bes_errors::Result;
 use clap::Parser;
-use miette::{miette, Result};
+use snafu::{OptionExt as _, ResultExt as _};
 
 use crate::{
 	files::{decrypt_file, remove_age_ext},
@@ -38,14 +39,25 @@ pub async fn run(
 		key,
 	}: DecryptArgs,
 ) -> Result<()> {
-	let secret_key = key.require_secret_key().await?;
+	let secret_key = key
+		.require_secret_key()
+		.await
+		.whatever_context("obtaining the secret key")?;
 	let output = if let Some(ref path) = output {
 		path.to_owned()
 	} else {
-		remove_age_ext(input)
-			.map_err(|_| miette!("Cannot guess output path, use --output to set one"))?
+		remove_age_ext(input).ok().with_whatever_context(|| {
+			format!(
+				"cannot guess the output path for {}, use --output to set one",
+				input.display()
+			)
+		})?
 	};
 
-	decrypt_file(input, output, secret_key).await?;
+	decrypt_file(input, &output, secret_key)
+		.await
+		.with_whatever_context(|_| {
+			format!("decrypting {} to {}", input.display(), output.display())
+		})?;
 	Ok(())
 }

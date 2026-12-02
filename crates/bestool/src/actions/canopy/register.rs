@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
 use algae_cli::passphrases::PassphraseArgs;
+use bes_errors::Result;
 use bestool_canopy::{enrolment, registration};
 use clap::Parser;
-use miette::{IntoDiagnostic as _, Result, WrapErr as _};
+use snafu::ResultExt as _;
 use tracing::debug;
 
 use crate::actions::Context;
@@ -56,8 +57,11 @@ pub async fn run(args: RegisterArgs, _ctx: Context) -> Result<()> {
 
 	// Fail fast on an obviously-invalid ticket before prompting for a passphrase,
 	// so the operator isn't asked for a secret that can't decrypt anything.
-	enrolment::check_ticket(&ticket).into_diagnostic()?;
-	let pass = passphrase.require().await?;
+	enrolment::check_ticket(&ticket).whatever_context("checking the enrolment ticket")?;
+	let pass = passphrase
+		.require()
+		.await
+		.whatever_context("reading the registration passphrase")?;
 
 	// A prior registration is fine to enrol over: enrolment always mints a fresh
 	// identity, and the old one is only replaced once the new enrolment has
@@ -66,7 +70,7 @@ pub async fn run(args: RegisterArgs, _ctx: Context) -> Result<()> {
 	// device id can only be cleaned up locally).
 	let previous = super::load_registration(config.as_deref())
 		.await
-		.wrap_err("reading existing canopy registration")?;
+		.whatever_context("reading existing canopy registration")?;
 	if let Some(prev) = &previous {
 		debug!(
 			previous_server_id = ?prev.server_id,
@@ -77,10 +81,10 @@ pub async fn run(args: RegisterArgs, _ctx: Context) -> Result<()> {
 
 	let registration = enrolment::enrol(&ticket, pass, crate::http::client_builder)
 		.await
-		.into_diagnostic()?;
+		.whatever_context("enrolling with canopy")?;
 	registration::store_in(&dir, &registration)
 		.await
-		.wrap_err("storing canopy registration")?;
+		.whatever_context("storing canopy registration")?;
 
 	// The new registration is stored and confirmed, so it's safe to tear down the
 	// old enrolment's leftovers. Only local cleanup exists — canopy has no remote

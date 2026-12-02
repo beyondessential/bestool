@@ -758,13 +758,13 @@ async fn rejected_credentials_are_a_store_failure() {
 
 	let dest = fx.work.path().join(SEG_1);
 	match fetch(&wrong, &fx.server, &wal(SEG_1), &dest).await {
-		Err(FetchError::Request(err)) => refused(&err),
+		Err(FetchError::Request { source }) => refused(&source),
 		other => panic!("expected a store failure, got {other:?}"),
 	}
 	assert!(!dest.exists());
 
 	match archive(&wrong, &fx.server, &fx.file(SEG_1, b"segment")).await {
-		Err(ArchiveError::Request(err)) => refused(&err),
+		Err(ArchiveError::Request { source }) => refused(&source),
 		other => panic!("expected a store failure, got {other:?}"),
 	}
 	refused(&list(&wrong, &fx.server).await.unwrap_err());
@@ -800,13 +800,20 @@ async fn failing_credential_provider_is_a_credentials_failure() {
 	let dest = fx.work.path().join(SEG_1);
 	assert!(matches!(
 		fetch(&client, &fx.server, &wal(SEG_1), &dest).await,
-		Err(FetchError::Request(Error::Credentials(_)))
+		Err(FetchError::Request {
+			source: Error::Credentials { .. }
+		})
 	));
 	assert!(matches!(
 		archive(&client, &fx.server, &fx.file(SEG_1, b"segment")).await,
-		Err(ArchiveError::Request(Error::Credentials(_)))
+		Err(ArchiveError::Request {
+			source: Error::Credentials { .. }
+		})
 	));
-	assert!(matches!(servers(&client).await, Err(Error::Credentials(_))));
+	assert!(matches!(
+		servers(&client).await,
+		Err(Error::Credentials { .. })
+	));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -833,15 +840,19 @@ async fn unreachable_endpoint_is_a_transport_failure() {
 	let dest = fx.work.path().join(SEG_1);
 	assert!(matches!(
 		fetch(&client, &fx.server, &wal(SEG_1), &dest).await,
-		Err(FetchError::Request(Error::Transport(_)))
+		Err(FetchError::Request {
+			source: Error::Transport { .. }
+		})
 	));
 	assert!(matches!(
 		archive(&client, &fx.server, &fx.file(SEG_1, b"segment")).await,
-		Err(ArchiveError::Request(Error::Transport(_)))
+		Err(ArchiveError::Request {
+			source: Error::Transport { .. }
+		})
 	));
 	assert!(matches!(
 		list(&client, &fx.server).await,
-		Err(Error::Transport(_))
+		Err(Error::Transport { .. })
 	));
 }
 

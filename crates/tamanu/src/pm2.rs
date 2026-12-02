@@ -24,15 +24,31 @@
 
 use std::{
 	ffi::OsString,
+	io,
 	path::{Path, PathBuf},
-	process::Command,
+	process::{Command, ExitStatus},
 	sync::atomic::{AtomicBool, Ordering},
 };
 
 use serde::Deserialize;
 use serde_json::Value;
+use snafu::{ResultExt as _, Snafu, ensure};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tracing::debug;
+
+/// Why restarting pm2 processes failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("running pm2 stop"))]
+	SpawnStop { source: io::Error },
+	#[snafu(display("pm2 stop failed: {status}"))]
+	Stop { status: ExitStatus },
+	#[snafu(display("running pm2 start"))]
+	SpawnStart { source: io::Error },
+	#[snafu(display("pm2 start failed: {status}"))]
+	Start { status: ExitStatus },
+}
 
 /// Environment variable override for the pm2 CLI to invoke. If set, this is
 /// tried first ahead of any auto-discovery.
@@ -270,9 +286,7 @@ pub fn command() -> Command {
 /// replacement fails to bind or runs beside the zombie. An explicit stop, a ~1s
 /// pause for the old process to release its handles, then a start avoids that.
 /// No-op for an empty slice.
-pub fn restart_targets(targets: &[String]) -> miette::Result<()> {
-	use miette::{IntoDiagnostic as _, bail};
-
+pub fn restart_targets(targets: &[String]) -> Result<(), Error> {
 	if targets.is_empty() {
 		return Ok(());
 	}
@@ -280,19 +294,15 @@ pub fn restart_targets(targets: &[String]) -> miette::Result<()> {
 		.arg("stop")
 		.args(targets)
 		.status()
-		.into_diagnostic()?;
-	if !stop.success() {
-		bail!("pm2 stop failed: exit {stop}");
-	}
+		.context(SpawnStopSnafu)?;
+	ensure!(stop.success(), StopSnafu { status: stop });
 	std::thread::sleep(std::time::Duration::from_secs(1));
 	let start = command()
 		.arg("start")
 		.args(targets)
 		.status()
-		.into_diagnostic()?;
-	if !start.success() {
-		bail!("pm2 start failed: exit {start}");
-	}
+		.context(SpawnStartSnafu)?;
+	ensure!(start.success(), StartSnafu { status: start });
 	Ok(())
 }
 

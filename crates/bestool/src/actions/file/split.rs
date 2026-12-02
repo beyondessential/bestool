@@ -14,9 +14,10 @@ const CHUNK_64_MIB: NonZero<u16> = match NonZero::new(64) {
 	None => unreachable!(),
 };
 
+use bes_errors::Result;
 use clap::Parser;
 use indicatif::{ProgressBar, ProgressStyle};
-use miette::{Context as _, IntoDiagnostic as _, Result, miette};
+use snafu::{OptionExt as _, ResultExt as _};
 use tokio::{
 	fs::{self, create_dir_all},
 	io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -131,22 +132,16 @@ pub(crate) async fn copy_into_chunks(
 	target_dir: &Path,
 	chunk_size: ChunkSize,
 ) -> Result<()> {
-	let target_dir = target_dir.join(
-		input
-			.file_name()
-			.ok_or_else(|| miette!("input is not a file"))?,
-	);
+	let target_dir = target_dir.join(input.file_name().whatever_context("input is not a file")?);
 
 	let mut input = fs::File::open(input)
 		.await
-		.into_diagnostic()
-		.wrap_err("opening input file")?;
+		.whatever_context("opening input file")?;
 
 	let input_length = input
 		.metadata()
 		.await
-		.into_diagnostic()
-		.wrap_err("reading input file size")?
+		.whatever_context("reading input file size")?
 		.len();
 
 	let chunk_size = chunk_size.max_chunk_bytes(input_length);
@@ -175,8 +170,7 @@ pub(crate) async fn copy_into_chunks(
 
 	create_dir_all(&target_dir)
 		.await
-		.into_diagnostic()
-		.wrap_err("creating output directory")?;
+		.whatever_context("creating output directory")?;
 
 	let mut whole_hash = blake3::Hasher::new();
 	let mut chunk_n = 0;
@@ -195,21 +189,18 @@ pub(crate) async fn copy_into_chunks(
 
 		let mut writer = fs::File::create_new(&target_path)
 			.await
-			.into_diagnostic()
-			.wrap_err("opening the target file")?;
+			.whatever_context("opening the target file")?;
 
 		let bytes = tokio::io::copy(&mut chunk, &mut writer)
 			.await
-			.into_diagnostic()
-			.wrap_err("copying data in stream")?;
+			.whatever_context("copying data in stream")?;
 		debug!(%chunk_n, %n_chunks, "copied {bytes} bytes");
 		pb.inc(bytes);
 
 		writer
 			.shutdown()
 			.await
-			.into_diagnostic()
-			.wrap_err("closing the target file")?;
+			.whatever_context("closing the target file")?;
 		input = chunk.into_inner().into_inner();
 
 		if bytes == 0 {
@@ -230,8 +221,7 @@ pub(crate) async fn copy_into_chunks(
 	let meta = serde_json::to_vec_pretty(&meta).unwrap();
 	fs::write(target_dir.join("metadata.json"), meta)
 		.await
-		.into_diagnostic()
-		.wrap_err("write metadata file")?;
+		.whatever_context("write metadata file")?;
 
 	pb.finish_with_message(format!("wrote {n_chunks} chunks"));
 	Ok(())

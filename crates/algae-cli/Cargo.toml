@@ -2,7 +2,7 @@
 name = "algae-cli"
 version = "1.1.15"
 edition = "2021"
-rust-version = "1.76.0"
+rust-version = "1.81.0"
 
 authors = ["Félix Saparelli <felix@passcod.name>", "BES Developers <contact@bes.au>"]
 license = "GPL-3.0-or-later"
@@ -22,6 +22,7 @@ name = "algae"
 [dependencies]
 age = { version = "0.12.1", features = ["async"] }
 age-core = "0.12.0"
+bes-errors = { workspace = true }
 clap = { workspace = true }
 clap-markdown = "0.1.5"
 dialoguer = { version = "0.12.0", features = ["password"], default-features = false }
@@ -30,12 +31,15 @@ futures = { workspace = true }
 indicatif = { workspace = true }
 itertools = { workspace = true }
 jiff = "0.2.28"
-miette = { workspace = true, features = ["fancy"] }
 pinentry = "0.8.0"
 rand.workspace = true
+snafu = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt-multi-thread"] }
 tokio-util = { workspace = true, features = ["compat"] }
 tracing = { workspace = true }
 
 [build-dependencies]
 windows_exe_info = { version = "0.5.2", features = ["manifest"] }
+
+[dev-dependencies]
+tempfile = "3.21.0"
