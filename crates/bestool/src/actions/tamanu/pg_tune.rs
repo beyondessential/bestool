@@ -20,8 +20,9 @@ use std::{
 	time::Duration,
 };
 
+use bes_errors::{Result, one_line};
 use clap::Parser;
-use miette::{IntoDiagnostic as _, Result, WrapErr as _, bail};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use sysinfo::{Disks, MemoryRefreshKind, RefreshKind, System};
 use tracing::{info, warn};
 
@@ -84,7 +85,8 @@ pub struct PgTuneArgs {
 pub async fn run(args: PgTuneArgs, ctx: Context) -> Result<()> {
 	let tamanu = ctx.require::<TamanuArgs>().clone();
 	let (_, root) = find_tamanu(&tamanu).await?;
-	let config = bestool_tamanu::config::load_config(&root, None)?;
+	let config = bestool_tamanu::config::load_config(&root, None)
+		.whatever_context("loading the Tamanu config")?;
 
 	let data_dir = match (&args.data_dir, &args.version) {
 		(Some(dir), _) => dir.clone(),
@@ -93,7 +95,7 @@ pub async fn run(args: PgTuneArgs, ctx: Context) -> Result<()> {
 	};
 	let conf_path = data_dir.join("postgresql.conf");
 	if !conf_path.is_file() {
-		bail!("no postgresql.conf at {}", conf_path.display());
+		whatever!("no postgresql.conf at {}", conf_path.display());
 	}
 	let pg_major = read_major(&data_dir)?;
 
@@ -102,14 +104,14 @@ pub async fn run(args: PgTuneArgs, ctx: Context) -> Result<()> {
 	);
 	let total_ram_kib = sys.total_memory() / 1024;
 	if total_ram_kib == 0 {
-		bail!("could not read host memory");
+		whatever!("could not read host memory");
 	}
 	let cpus = std::thread::available_parallelism()
 		.map(|n| n.get() as u32)
 		.unwrap_or(1);
 
-	let temp_file_limit_kib =
-		data_volume_bytes(&data_dir).map(|bytes| temp_file_limit_kib(bytes, args.temp_file_percent));
+	let temp_file_limit_kib = data_volume_bytes(&data_dir)
+		.map(|bytes| temp_file_limit_kib(bytes, args.temp_file_percent));
 	if temp_file_limit_kib.is_none() {
 		warn!("could not determine the data volume size; leaving temp_file_limit unset");
 	}
@@ -118,7 +120,10 @@ pub async fn run(args: PgTuneArgs, ctx: Context) -> Result<()> {
 
 	let settings = pgtune::compute(&TuneInputs {
 		platform: Platform::Windows,
-		resources: HostResources { total_ram_kib, cpus },
+		resources: HostResources {
+			total_ram_kib,
+			cpus,
+		},
 		pg_major,
 		max_connections: args.max_connections,
 		lz4_wal_supported,
@@ -127,11 +132,13 @@ pub async fn run(args: PgTuneArgs, ctx: Context) -> Result<()> {
 	let block = conf_block::render(&settings);
 
 	let existing = std::fs::read_to_string(&conf_path)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("reading {}", conf_path.display()))?;
+		.with_whatever_context(|_| format!("reading {}", conf_path.display()))?;
 	let updated = conf_block::splice(&existing, &block);
 
-	info!("computed tuning for PostgreSQL {pg_major} at {}", data_dir.display());
+	info!(
+		"computed tuning for PostgreSQL {pg_major} at {}",
+		data_dir.display()
+	);
 	print!("{block}");
 
 	if args.dry_run {
@@ -157,13 +164,14 @@ pub async fn run(args: PgTuneArgs, ctx: Context) -> Result<()> {
 		Ok(problems) if problems.is_empty() => {
 			info!("validated the tuning against PostgreSQL's accepted ranges");
 		}
-		Ok(problems) => bail!(
+		Ok(problems) => whatever!(
 			"PostgreSQL would reject the computed tuning, so nothing was written: {}",
 			problems.join("; ")
 		),
 		Err(err) => {
-			return Err(err)
-				.wrap_err("could not validate the tuning against PostgreSQL, so nothing was written");
+			return Err(err).whatever_context(
+				"could not validate the tuning against PostgreSQL, so nothing was written",
+			);
 		}
 	}
 
@@ -179,13 +187,15 @@ pub async fn run(args: PgTuneArgs, ctx: Context) -> Result<()> {
 			true
 		}
 		Err(err) => {
-			warn!(%err, "could not reload PostgreSQL; a restart is needed to apply the tuning");
+			warn!(err = %one_line(&err), "could not reload PostgreSQL; a restart is needed to apply the tuning");
 			false
 		}
 	};
 
 	if args.no_restart {
-		warn!("skipping restarts (--no-restart); restart PostgreSQL to apply any settings that need it");
+		warn!(
+			"skipping restarts (--no-restart); restart PostgreSQL to apply any settings that need it"
+		);
 		return Ok(());
 	}
 
@@ -247,7 +257,7 @@ fn is_data_dir(path: &Path) -> bool {
 /// holds a `PG_VERSION`). Errors when none are found.
 fn pick_data_dir(base: &Path) -> Result<PathBuf> {
 	let mut found: Vec<(u32, PathBuf)> = std::fs::read_dir(base)
-		.map_err(|e| miette::miette!("reading {}: {e}", base.display()))?
+		.with_whatever_context(|_| format!("reading {}", base.display()))?
 		.flatten()
 		.map(|entry| entry.path().join("data"))
 		.filter(|dir| is_data_dir(dir))
@@ -259,7 +269,7 @@ fn pick_data_dir(base: &Path) -> Result<PathBuf> {
 	found.sort_by_key(|(major, _)| *major);
 	match found.pop() {
 		Some((_, dir)) => Ok(dir),
-		None => bail!(
+		None => whatever!(
 			"no PostgreSQL data directory found under {}; pass --data-dir or --version",
 			base.display()
 		),
@@ -268,7 +278,9 @@ fn pick_data_dir(base: &Path) -> Result<PathBuf> {
 
 /// The major version from a `<version>` directory's name (e.g. `16` or `9.6`).
 fn major_from_name(dir: &Path) -> Option<u32> {
-	dir.file_name().and_then(|n| n.to_str()).and_then(parse_major)
+	dir.file_name()
+		.and_then(|n| n.to_str())
+		.and_then(parse_major)
 }
 
 /// Parse a PostgreSQL version string's major number (`"16"` → 16, `"9.6"` → 9).
@@ -279,10 +291,9 @@ fn parse_major(raw: &str) -> Option<u32> {
 /// The PostgreSQL major version from the data directory's `PG_VERSION`.
 fn read_major(data_dir: &Path) -> Result<u32> {
 	let raw = std::fs::read_to_string(data_dir.join("PG_VERSION"))
-		.into_diagnostic()
-		.wrap_err_with(|| format!("reading PG_VERSION in {}", data_dir.display()))?;
+		.with_whatever_context(|_| format!("reading PG_VERSION in {}", data_dir.display()))?;
 	parse_major(&raw)
-		.ok_or_else(|| miette::miette!("could not parse PostgreSQL version from {raw:?}"))
+		.with_whatever_context(|| format!("could not parse PostgreSQL version from {raw:?}"))
 }
 
 /// The Windows service name for a PostgreSQL major version (the EDB installer
@@ -315,7 +326,7 @@ async fn detect_lz4(database_url: &str) -> bool {
 	let client = match bestool_postgres::pool::connect_one(database_url, "bestool-pg-tune").await {
 		Ok(client) => client,
 		Err(err) => {
-			warn!(%err, "could not connect to PostgreSQL to detect lz4 support; using wal_compression=on");
+			warn!(err = %one_line(&err), "could not connect to PostgreSQL to detect lz4 support; using wal_compression=on");
 			return false;
 		}
 	};
@@ -347,7 +358,9 @@ async fn reload_pg(data_dir: &Path) -> Result<()> {
 		.parent()
 		.map(|install| install.join("bin").join("pg_ctl.exe"))
 		.filter(|path| path.is_file())
-		.ok_or_else(|| miette::miette!("could not find pg_ctl.exe next to {}", data_dir.display()))?;
+		.with_whatever_context(|| {
+			format!("could not find pg_ctl.exe next to {}", data_dir.display())
+		})?;
 
 	let output = tokio::process::Command::new(&pg_ctl)
 		.arg("reload")
@@ -355,11 +368,10 @@ async fn reload_pg(data_dir: &Path) -> Result<()> {
 		.arg(data_dir)
 		.output()
 		.await
-		.into_diagnostic()
-		.wrap_err_with(|| format!("running {}", pg_ctl.display()))?;
+		.with_whatever_context(|_| format!("running {}", pg_ctl.display()))?;
 
 	if !output.status.success() {
-		bail!(
+		whatever!(
 			"pg_ctl reload failed: {}",
 			String::from_utf8_lossy(&output.stderr).trim()
 		);
@@ -388,7 +400,7 @@ async fn ensure_bottom_up_aslr_disabled() {
 			String::from_utf8_lossy(&output.stderr).trim()
 		),
 		Err(err) => {
-			warn!(%err, "could not run Set-ProcessMitigation to disable bottom-up ASLR (see the runbook)");
+			warn!(err = %one_line(&err), "could not run Set-ProcessMitigation to disable bottom-up ASLR (see the runbook)");
 		}
 	}
 }
@@ -399,8 +411,7 @@ async fn run_powershell(script: &str) -> Result<std::process::Output> {
 		.args(["-NoProfile", "-NonInteractive", "-Command", script])
 		.output()
 		.await
-		.into_diagnostic()
-		.wrap_err("running powershell")
+		.whatever_context("running powershell")
 }
 
 /// The names of settings that changed but need a full restart to take effect,
@@ -412,7 +423,7 @@ async fn pending_restart_settings(database_url: &str) -> Vec<String> {
 	let client = match bestool_postgres::pool::connect_one(database_url, "bestool-pg-tune").await {
 		Ok(client) => client,
 		Err(err) => {
-			warn!(%err, "could not connect to PostgreSQL to check which settings need a restart");
+			warn!(err = %one_line(&err), "could not connect to PostgreSQL to check which settings need a restart");
 			return Vec::new();
 		}
 	};
@@ -428,7 +439,7 @@ async fn pending_restart_settings(database_url: &str) -> Vec<String> {
 			.filter_map(|row| row.try_get::<_, String>("name").ok())
 			.collect(),
 		Err(err) => {
-			warn!(%err, "could not read pending_restart from pg_settings");
+			warn!(err = %one_line(&err), "could not read pending_restart from pg_settings");
 			Vec::new()
 		}
 	}
@@ -447,7 +458,7 @@ async fn pending_restart_settings(database_url: &str) -> Vec<String> {
 async fn validate_settings(database_url: &str, settings: &[Setting]) -> Result<Vec<String>> {
 	let client = bestool_postgres::pool::connect_one(database_url, "bestool-pg-tune")
 		.await
-		.wrap_err("connecting to PostgreSQL to validate the tuning")?;
+		.whatever_context("connecting to PostgreSQL to validate the tuning")?;
 
 	let mut problems = Vec::new();
 	for setting in settings {
@@ -457,8 +468,7 @@ async fn validate_settings(database_url: &str, settings: &[Setting]) -> Result<V
 				&[&setting.key],
 			)
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("querying pg_settings for {}", setting.key))?;
+			.with_whatever_context(|_| format!("querying pg_settings for {}", setting.key))?;
 
 		let Some(row) = row else {
 			problems.push(format!("{}: unrecognised parameter", setting.key));
@@ -497,7 +507,9 @@ fn check_value(
 	value: &str,
 ) -> Result<(), String> {
 	match vartype {
-		"bool" => parse_bool(value).map(|_| ()).ok_or_else(|| "not a boolean".into()),
+		"bool" => parse_bool(value)
+			.map(|_| ())
+			.ok_or_else(|| "not a boolean".into()),
 		"enum" => {
 			let allowed = enumvals.unwrap_or_default();
 			if allowed.iter().any(|v| v.eq_ignore_ascii_case(value.trim())) {
@@ -583,7 +595,9 @@ fn parse_memory_bytes(value: &str) -> Option<u64> {
 /// units, which the tuner never emits.
 fn memory_unit_bytes(unit: &str) -> Option<u64> {
 	let unit = unit.trim();
-	let split = unit.find(|c: char| !c.is_ascii_digit()).unwrap_or(unit.len());
+	let split = unit
+		.find(|c: char| !c.is_ascii_digit())
+		.unwrap_or(unit.len());
 	let (multiplier, suffix) = unit.split_at(split);
 	let multiplier: u64 = if multiplier.is_empty() {
 		1
@@ -673,11 +687,8 @@ fn confirm(question: &str, default_yes: bool) -> bool {
 fn write_atomically(path: &Path, contents: &str) -> Result<()> {
 	let tmp = path.with_extension("conf.bestool-tmp");
 	std::fs::write(&tmp, contents)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("writing {}", tmp.display()))?;
-	std::fs::rename(&tmp, path)
-		.into_diagnostic()
-		.wrap_err_with(|| format!("replacing {}", path.display()))
+		.with_whatever_context(|_| format!("writing {}", tmp.display()))?;
+	std::fs::rename(&tmp, path).with_whatever_context(|_| format!("replacing {}", path.display()))
 }
 
 /// Restart the PostgreSQL service for `major`, waiting for each transition.
@@ -691,7 +702,8 @@ async fn restart_pg_service(major: u32) -> Result<()> {
 mod scm {
 	use std::time::Duration;
 
-	use miette::{IntoDiagnostic as _, Result, WrapErr as _, bail};
+	use bes_errors::Result;
+	use snafu::{ResultExt as _, whatever};
 	use tracing::info;
 	use windows_service::{
 		service::{ServiceAccess, ServiceState},
@@ -708,23 +720,23 @@ mod scm {
 		let name = name.to_owned();
 		tokio::task::spawn_blocking(move || transition_blocking(&name, desired))
 			.await
-			.into_diagnostic()
-			.wrap_err("joining service-control task")?
+			.whatever_context("joining service-control task")?
 	}
 
 	fn transition_blocking(name: &str, desired: Desired) -> Result<()> {
 		let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
-			.into_diagnostic()
-			.wrap_err("connecting to the Service Control Manager")?;
+			.whatever_context("connecting to the Service Control Manager")?;
 		let service = manager
 			.open_service(
 				name,
 				ServiceAccess::QUERY_STATUS | ServiceAccess::START | ServiceAccess::STOP,
 			)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("opening the postgres service {name:?}"))?;
+			.with_whatever_context(|_| format!("opening the postgres service {name:?}"))?;
 
-		let current = service.query_status().into_diagnostic()?.current_state;
+		let current = service
+			.query_status()
+			.with_whatever_context(|_| format!("querying the postgres service {name}"))?
+			.current_state;
 		match desired {
 			Desired::Stopped => {
 				if current == ServiceState::Stopped {
@@ -732,8 +744,7 @@ mod scm {
 				}
 				service
 					.stop()
-					.into_diagnostic()
-					.wrap_err_with(|| format!("stopping the postgres service {name}"))?;
+					.with_whatever_context(|_| format!("stopping the postgres service {name}"))?;
 				wait_for(&service, ServiceState::Stopped, name)?;
 				info!("stopped the postgres service {name}");
 			}
@@ -743,8 +754,7 @@ mod scm {
 				}
 				service
 					.start::<&str>(&[])
-					.into_diagnostic()
-					.wrap_err_with(|| format!("starting the postgres service {name}"))?;
+					.with_whatever_context(|_| format!("starting the postgres service {name}"))?;
 				wait_for(&service, ServiceState::Running, name)?;
 				info!("started the postgres service {name}");
 			}
@@ -758,12 +768,17 @@ mod scm {
 		name: &str,
 	) -> Result<()> {
 		for _ in 0..120 {
-			if service.query_status().into_diagnostic()?.current_state == want {
+			if service
+				.query_status()
+				.with_whatever_context(|_| format!("querying the postgres service {name}"))?
+				.current_state
+				== want
+			{
 				return Ok(());
 			}
 			std::thread::sleep(Duration::from_millis(500));
 		}
-		bail!("the postgres service {name} did not reach {want:?} within 60s");
+		whatever!("the postgres service {name} did not reach {want:?} within 60s");
 	}
 }
 
@@ -828,11 +843,41 @@ mod tests {
 	#[test]
 	fn checks_values_against_metadata() {
 		// A memory value inside shared_buffers' range (unit is 8kB blocks).
-		assert!(check_value("integer", Some("8kB"), Some("16"), Some("1073741823"), None, "4GB").is_ok());
+		assert!(
+			check_value(
+				"integer",
+				Some("8kB"),
+				Some("16"),
+				Some("1073741823"),
+				None,
+				"4GB"
+			)
+			.is_ok()
+		);
 		// Below the minimum.
-		assert!(check_value("integer", Some("8kB"), Some("16"), Some("1073741823"), None, "64kB").is_err());
+		assert!(
+			check_value(
+				"integer",
+				Some("8kB"),
+				Some("16"),
+				Some("1073741823"),
+				None,
+				"64kB"
+			)
+			.is_err()
+		);
 		// A unitless integer above its maximum.
-		assert!(check_value("integer", Some(""), Some("1"), Some("262143"), None, "999999").is_err());
+		assert!(
+			check_value(
+				"integer",
+				Some(""),
+				Some("1"),
+				Some("262143"),
+				None,
+				"999999"
+			)
+			.is_err()
+		);
 		// Enum membership is case-insensitive.
 		let huge = ["off".to_string(), "on".to_string(), "try".to_string()];
 		assert!(check_value("enum", None, None, None, Some(&huge), "try").is_ok());
@@ -844,7 +889,8 @@ mod tests {
 
 	#[test]
 	fn parses_self_name_from_hostname() {
-		let json = br#"{"Self": {"HostName": "tamanu-prod-1", "DNSName": "tamanu-prod-1.tail.ts.net."}}"#;
+		let json =
+			br#"{"Self": {"HostName": "tamanu-prod-1", "DNSName": "tamanu-prod-1.tail.ts.net."}}"#;
 		assert_eq!(parse_self_name(json).as_deref(), Some("tamanu-prod-1"));
 	}
 

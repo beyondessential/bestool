@@ -1,5 +1,6 @@
+use bes_errors::Result;
 use clap::Parser;
-use miette::Result;
+use snafu::ResultExt as _;
 
 use bestool_tamanu::secret_key::locate;
 
@@ -31,6 +32,9 @@ pub struct ConfigKeyPathArgs {
 
 pub async fn run(args: ConfigKeyPathArgs, ctx: Context) -> Result<()> {
 	let (_, root) = find_tamanu(ctx.require::<TamanuArgs>()).await?;
-	println!("{}", locate(&root, args.package.as_deref()).await?);
+	let location = locate(&root, args.package.as_deref())
+		.await
+		.whatever_context("locating the config key")?;
+	println!("{location}");
 	Ok(())
 }

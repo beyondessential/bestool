@@ -1,5 +1,7 @@
-use miette::miette;
+use snafu::{ResultExt as _, whatever};
 use tracing::info;
+
+use bes_errors::Result;
 
 use super::{ReportedUpdateFailure, fetch_update_failure, try_connect_daemon};
 use crate::alertd::http_server::{HealthResponse, StatusResponse};
@@ -9,10 +11,7 @@ use crate::alertd::http_server::{HealthResponse, StatusResponse};
 /// the same kind of version, so a difference means the on-disk binary is newer
 /// than the running daemon. `None` skips that comparison (e.g. the reprint right
 /// after a restart, when a difference is expected and about to resolve).
-pub async fn get_status(
-	addrs: &[std::net::SocketAddr],
-	local_version: Option<&str>,
-) -> miette::Result<()> {
+pub async fn get_status(addrs: &[std::net::SocketAddr], local_version: Option<&str>) -> Result<()> {
 	let (client, url) = try_connect_daemon(addrs).await?;
 
 	// Fetch /status
@@ -20,32 +19,29 @@ pub async fn get_status(
 		.get(format!("{url}/status"))
 		.send()
 		.await
-		.map_err(|e| miette!("failed to fetch status: {e}"))?;
+		.whatever_context("failed to fetch status")?;
 
 	if !status_response.status().is_success() {
-		return Err(miette!(
-			"status endpoint returned {}",
-			status_response.status()
-		));
+		whatever!("status endpoint returned {}", status_response.status());
 	}
 
 	let status: StatusResponse = status_response
 		.json()
 		.await
-		.map_err(|e| miette!("failed to parse status response: {e}"))?;
+		.whatever_context("failed to parse status response")?;
 
 	// Fetch /health
 	let health_response = client
 		.get(format!("{url}/health"))
 		.send()
 		.await
-		.map_err(|e| miette!("failed to fetch health: {e}"))?;
+		.whatever_context("failed to fetch health")?;
 
 	let health_status_code = health_response.status().as_u16();
 	let health: HealthResponse = health_response
 		.json()
 		.await
-		.map_err(|e| miette!("failed to parse health response: {e}"))?;
+		.whatever_context("failed to parse health response")?;
 
 	let update_failure = fetch_update_failure(&client, &url).await;
 

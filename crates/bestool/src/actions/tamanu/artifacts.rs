@@ -1,9 +1,10 @@
+use bes_errors::Result;
 use clap::Parser;
 use comfy_table::{ContentArrangement, Table, modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL};
 use detect_targets::detect_targets;
-use miette::{IntoDiagnostic, Result};
 use reqwest::Url;
 use serde::Deserialize;
+use snafu::{ResultExt as _, whatever};
 use std::str::FromStr;
 use target_tuples::{
 	CanonicalTarget, TargetRef,
@@ -61,17 +62,24 @@ pub async fn get_artifacts(version: &str, for_platform: &Platform) -> Result<Vec
 	let url = format!("https://meta.tamanu.app/versions/{version}/artifacts");
 	let client = crate::http::client();
 
-	let response = client.get(&url).send().await.into_diagnostic()?;
+	let response = client
+		.get(&url)
+		.send()
+		.await
+		.with_whatever_context(|_| format!("fetching artifacts for version {version}"))?;
 
 	if !response.status().is_success() {
-		return Err(miette::miette!(
+		whatever!(
 			"Failed to fetch artifacts for version {}: HTTP {}",
 			version,
 			response.status()
-		));
+		);
 	}
 
-	let mut artifacts: Vec<Artifact> = response.json().await.into_diagnostic()?;
+	let mut artifacts: Vec<Artifact> = response
+		.json()
+		.await
+		.with_whatever_context(|_| format!("reading artifacts for version {version}"))?;
 	if artifacts.is_empty() {
 		println!("No artifacts found for version {}", version);
 		return Ok(Vec::new());

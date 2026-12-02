@@ -26,10 +26,11 @@ use axum::{
 	http::{HeaderValue, StatusCode, header::CONTENT_TYPE},
 	response::{IntoResponse, Response},
 };
+use bes_errors::{Result, one_line};
 use bestool_alertd::ownership::CaddySites;
-use miette::{IntoDiagnostic as _, Result, WrapErr as _};
 use serde::Deserialize;
 use serde_json::Value;
+use snafu::{ResultExt as _, whatever};
 use tracing::{debug, warn};
 
 use super::peer;
@@ -93,8 +94,8 @@ pub async fn handle_certificate(
 	if let Err(err) =
 		peer::caller_permitted(certificates.permitted(), ends.remote, ends.local).await
 	{
-		warn!(peer = %ends.remote, %err, "refused a certificate request");
-		return (StatusCode::FORBIDDEN, format!("{err}")).into_response();
+		warn!(peer = %ends.remote, err = %one_line(&err), "refused a certificate request");
+		return (StatusCode::FORBIDDEN, one_line(&err).to_string()).into_response();
 	}
 
 	// A request naming no name names nothing this is responsible for, so it
@@ -148,19 +149,14 @@ pub async fn caddy_sites() -> Result<CaddySites> {
 		.timeout(CONFIG_TIMEOUT)
 		.send()
 		.await
-		.into_diagnostic()
-		.wrap_err("reading the caddy admin API at localhost:2019")?;
+		.whatever_context("reading the caddy admin API at localhost:2019")?;
 	if !response.status().is_success() {
-		return Err(miette::miette!(
-			"the caddy admin API answered {}",
-			response.status()
-		));
+		whatever!("the caddy admin API answered {}", response.status());
 	}
 	let config: Value = response
 		.json()
 		.await
-		.into_diagnostic()
-		.wrap_err("parsing caddy's configuration")?;
+		.whatever_context("parsing caddy's configuration")?;
 	Ok(CaddySites::from_config(&config))
 }
 

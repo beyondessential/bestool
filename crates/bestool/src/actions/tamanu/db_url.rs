@@ -1,5 +1,6 @@
+use bes_errors::Result;
 use clap::Parser;
-use miette::Result;
+use snafu::ResultExt as _;
 
 use bestool_tamanu::{
 	config::{Database, database_url_override, load_config},
@@ -39,7 +40,8 @@ pub async fn run(args: DbUrlArgs, ctx: Context) -> Result<()> {
 		match args.username {
 			None => println!("{url}"),
 			Some(user) => {
-				let db = Database::from_url(&url)?;
+				let db =
+					Database::from_url(&url).whatever_context("parsing TAMANU_DATABASE_URL")?;
 				let builder = ConnectionUrlBuilder {
 					username: user,
 					password: None,
@@ -55,7 +57,7 @@ pub async fn run(args: DbUrlArgs, ctx: Context) -> Result<()> {
 	}
 
 	let (_, root) = find_tamanu(ctx.require::<TamanuArgs>()).await?;
-	let config = load_config(&root, None)?;
+	let config = load_config(&root, None).whatever_context("loading the Tamanu config")?;
 
 	let (username, password) = if let Some(ref user) = args.username {
 		if let Some(ref report_schemas) = config.db.report_schemas {

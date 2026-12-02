@@ -3,10 +3,11 @@ use std::{
 	path::{Path, PathBuf},
 };
 
+use bes_errors::Result;
 use bestool_tamanu::{ApiServerKind, config::load_config, detect_kind, roots};
 use clap::Parser;
-use miette::{IntoDiagnostic, Result, bail, miette};
 use node_semver::Version;
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 
 use crate::actions::Context;
 
@@ -58,27 +59,33 @@ pub struct PreUpgradeArgs {
 }
 
 pub async fn run(args: PreUpgradeArgs, ctx: Context) -> Result<()> {
-	let target = Version::parse(args.version.trim_start_matches('v')).into_diagnostic()?;
+	let target = Version::parse(args.version.trim_start_matches('v'))
+		.whatever_context("parsing the target version")?;
 	let tamanu = ctx.require::<TamanuArgs>();
 
-	let installed = roots::find_versions()?;
+	let installed = roots::find_versions().whatever_context("finding Tamanu installs")?;
 	let current_root = match tamanu.root.clone() {
 		Some(root) => root,
 		None => installed
 			.iter()
 			.find(|(version, _)| *version < target)
 			.map(|(_, root)| root.clone())
-			.ok_or_else(|| miette!("no installed Tamanu older than {target} to upgrade from"))?,
+			.with_whatever_context(|| {
+				format!("no installed Tamanu older than {target} to upgrade from")
+			})?,
 	};
 
-	let config = load_config(&current_root, None)?;
+	let config = load_config(&current_root, None).whatever_context("loading the Tamanu config")?;
 	let client =
 		bestool_postgres::pool::connect_one(&config.database_url(), "bestool-tamanu-pre-upgrade")
-			.await?;
+			.await
+			.whatever_context("connecting to the database")?;
 
 	let target_root = match installed.iter().find(|(version, _)| *version == target) {
 		Some((_, root)) => root.clone(),
-		None if args.dry_run => bail!("{target} isn't downloaded yet; run without --dry-run to fetch it"),
+		None if args.dry_run => {
+			whatever!("{target} isn't downloaded yet; run without --dry-run to fetch it")
+		}
 		None => {
 			let kind = detect_kind(&config, Some(&client), Some(&current_root)).await;
 			download::run(
@@ -93,28 +100,36 @@ pub async fn run(args: PreUpgradeArgs, ctx: Context) -> Result<()> {
 				ctx.clone(),
 			)
 			.await?;
-			roots::find_versions()?
+			roots::find_versions()
+				.whatever_context("finding Tamanu installs")?
 				.into_iter()
 				.find(|(version, _)| *version == target)
 				.map(|(_, root)| root)
-				.ok_or_else(|| miette!("downloaded {target} but can't find its release folder"))?
+				.with_whatever_context(|| {
+					format!("downloaded {target} but can't find its release folder")
+				})?
 		}
 	};
 
 	let applied = client
 		.query(r#"SELECT name FROM "SequelizeMeta""#, &[])
 		.await
-		.into_diagnostic()?
+		.whatever_context("reading the applied migrations")?
 		.iter()
 		.map(|row| row.get::<_, String>(0))
 		.collect::<Vec<_>>();
 	let pending = pending_migrations(&release_migrations(&target_root)?, &applied);
 
 	let Some(first) = pending.first() else {
-		println!("{target} has no migrations this database hasn't run, so the reporting schema stays");
+		println!(
+			"{target} has no migrations this database hasn't run, so the reporting schema stays"
+		);
 		return Ok(());
 	};
-	println!("{} migration(s) in {target} to run, starting with {first}", pending.len());
+	println!(
+		"{} migration(s) in {target} to run, starting with {first}",
+		pending.len()
+	);
 
 	let schema = client
 		.query_opt(
@@ -122,7 +137,7 @@ pub async fn run(args: PreUpgradeArgs, ctx: Context) -> Result<()> {
 			&[&REPORTING_SCHEMA],
 		)
 		.await
-		.into_diagnostic()?;
+		.whatever_context("looking up the reporting schema")?;
 	let Some(row) = schema else {
 		println!("no reporting schema to drop");
 		return Ok(());
@@ -130,7 +145,7 @@ pub async fn run(args: PreUpgradeArgs, ctx: Context) -> Result<()> {
 	let managed = is_managed_stamp(row.get::<_, Option<String>>(0).as_deref());
 
 	if !managed && !args.yes {
-		bail!(
+		whatever!(
 			"the reporting schema wasn't applied by alertd and may be hand-built; rerun with --yes \
 			 to drop it anyway"
 		);
@@ -148,7 +163,7 @@ pub async fn run(args: PreUpgradeArgs, ctx: Context) -> Result<()> {
 	client
 		.batch_execute(&format!("DROP SCHEMA {REPORTING_SCHEMA} CASCADE"))
 		.await
-		.into_diagnostic()?;
+		.whatever_context("dropping the reporting schema")?;
 	println!("dropped the reporting schema; {aftermath}");
 	Ok(())
 }
@@ -167,12 +182,13 @@ fn release_migrations(root: &Path) -> Result<Vec<String>> {
 			continue;
 		};
 		for entry in entries {
-			names.push(entry.into_diagnostic()?.file_name().to_string_lossy().into_owned());
+			let entry = entry.with_whatever_context(|_| format!("listing {}", dir.display()))?;
+			names.push(entry.file_name().to_string_lossy().into_owned());
 		}
 	}
 
 	if names.is_empty() {
-		bail!(
+		whatever!(
 			"found no migrations in {} (looked in {})",
 			root.display(),
 			MIGRATION_DIRS.join(", ")
@@ -256,14 +272,22 @@ mod tests {
 	#[test]
 	fn nothing_pending_when_every_migration_has_run() {
 		let release = strings(&["1782783331515-a.ts", "1784601600000-b.ts"]);
-		let applied = strings(&["1782783331515-a.js", "1784601600000-b.js", "1700000000000-older.js"]);
+		let applied = strings(&[
+			"1782783331515-a.js",
+			"1784601600000-b.js",
+			"1700000000000-older.js",
+		]);
 
 		assert!(pending_migrations(&release, &applied).is_empty());
 	}
 
 	#[test]
 	fn pending_is_oldest_first_and_deduplicated_across_folders() {
-		let release = strings(&["1784601600000-b.js", "1782783331515-a.ts", "1784601600000-b.ts"]);
+		let release = strings(&[
+			"1784601600000-b.js",
+			"1782783331515-a.ts",
+			"1784601600000-b.ts",
+		]);
 
 		assert_eq!(
 			pending_migrations(&release, &[]),

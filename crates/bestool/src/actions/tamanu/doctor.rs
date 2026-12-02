@@ -5,11 +5,12 @@ use std::{
 	time::Duration,
 };
 
+use bes_errors::{Result, one_line};
 use bestool_canopy::schema::{CheckSeverity, HealthCheck, StatusPayload};
 use clap::Parser;
 use futures::FutureExt as _;
-use miette::{IntoDiagnostic, Result, WrapErr, miette};
 use serde_json::Value;
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
@@ -107,7 +108,8 @@ pub async fn run(args: DoctorArgs, ctx: Context) -> Result<()> {
 	let ansi = ansi_supported();
 	let use_colours = tamanu.use_colours && ansi;
 
-	let targets = resolve_sweep_targets(try_find_tamanu(tamanu).await?)?;
+	let targets = resolve_sweep_targets(try_find_tamanu(tamanu).await?)
+		.whatever_context("resolving what to check")?;
 	if targets.is_none() {
 		warn!("no Tamanu on this host; running host-level checks only");
 	}
@@ -116,13 +118,18 @@ pub async fn run(args: DoctorArgs, ctx: Context) -> Result<()> {
 	let live_tty = !args.json && ansi && std::io::stdout().is_terminal();
 
 	let (sweep, source, interrupted) = if args.no_daemon || args.heal {
-		let outcome = run_local_sweep(targets.clone(), http_client.clone(), &args, live_tty).await?;
+		let outcome =
+			run_local_sweep(targets.clone(), http_client.clone(), &args, live_tty).await?;
 		(outcome.sweep, SweepSource::Local, outcome.interrupted)
 	} else if args.fresh {
 		match run_daemon_recompute(&http_client, &args, live_tty).await {
-			Ok(outcome) => (outcome.sweep, SweepSource::DaemonStreamed, outcome.interrupted),
+			Ok(outcome) => (
+				outcome.sweep,
+				SweepSource::DaemonStreamed,
+				outcome.interrupted,
+			),
 			Err(err) => {
-				warn!(%err, "alertd did not answer; ran the checks locally instead of on the daemon");
+				warn!(err = %one_line(&err), "alertd did not answer; ran the checks locally instead of on the daemon");
 				let outcome =
 					run_local_sweep(targets.clone(), http_client.clone(), &args, live_tty).await?;
 				(outcome.sweep, SweepSource::Local, outcome.interrupted)
@@ -132,7 +139,7 @@ pub async fn run(args: DoctorArgs, ctx: Context) -> Result<()> {
 		match fetch_daemon_latest(&http_client).await {
 			Ok((sweep, computed_at)) => (sweep, SweepSource::DaemonCached { computed_at }, false),
 			Err(err) => {
-				debug!(%err, "daemon latest unavailable, falling back to local");
+				debug!(err = %one_line(&err), "daemon latest unavailable, falling back to local");
 				let outcome =
 					run_local_sweep(targets.clone(), http_client.clone(), &args, live_tty).await?;
 				(outcome.sweep, SweepSource::Local, outcome.interrupted)
@@ -202,7 +209,9 @@ async fn run_local_sweep(
 					bestool_postgres::pool::Prompt::Allowed,
 				)
 				.await
-				.inspect_err(|err| debug!(%err, "no DB pool for this sweep; DB checks will skip"))
+				.inspect_err(
+					|err| debug!(err = %one_line(err), "no DB pool for this sweep; DB checks will skip"),
+				)
 				.ok(),
 				None => None,
 			}
@@ -225,7 +234,9 @@ async fn run_local_sweep(
 	});
 
 	let interrupted = if let Some(handle) = tui_handle {
-		let outcome = handle.await.into_diagnostic()??;
+		let outcome = handle
+			.await
+			.whatever_context("joining the live display task")??;
 		if outcome.interrupted {
 			sweep_handle.abort();
 			severities_handle.abort();
@@ -241,7 +252,10 @@ async fn run_local_sweep(
 		false
 	};
 
-	let mut sweep = sweep_handle.await.into_diagnostic()??;
+	let mut sweep = sweep_handle
+		.await
+		.whatever_context("joining the sweep task")?
+		.whatever_context("running the checks")?;
 	if enable_heal {
 		bestool_alertd::heal::settle(HEAL_SETTLE_BOUND).await;
 	}
@@ -307,14 +321,13 @@ async fn run_daemon_recompute(
 		r.timeout(std::time::Duration::from_secs(5))
 	})
 	.await
-	.into_diagnostic()
-	.wrap_err("contacting local alertd")?;
+	.whatever_context("contacting local alertd")?;
 
 	if !response.status().is_success() {
-		return Err(miette!(
+		whatever!(
 			"alertd /tasks/doctor/recompute returned {}",
 			response.status()
-		));
+		);
 	}
 
 	validate_check_selection(&args.only, &args.skip)?;
@@ -323,7 +336,9 @@ async fn run_daemon_recompute(
 	let stream_handle = tokio::spawn(drain_recompute_stream(response, progress));
 
 	let interrupted = if let Some(handle) = tui_handle {
-		let outcome = handle.await.into_diagnostic()??;
+		let outcome = handle
+			.await
+			.whatever_context("joining the live display task")??;
 		if outcome.interrupted {
 			stream_handle.abort();
 			return Ok(SweepOutcome {
@@ -336,7 +351,9 @@ async fn run_daemon_recompute(
 		false
 	};
 
-	let streamed = stream_handle.await.into_diagnostic()??;
+	let streamed = stream_handle
+		.await
+		.whatever_context("joining the alertd recompute stream task")??;
 	let overall = overall_from_payload(&streamed.payload);
 	Ok(SweepOutcome {
 		sweep: SweepResult {
@@ -373,9 +390,7 @@ async fn drain_recompute_stream(
 	let mut results: Vec<CheckOutcome> = Vec::new();
 
 	while let Some(chunk) = stream.next().await {
-		let chunk = chunk
-			.into_diagnostic()
-			.wrap_err("reading alertd recompute stream")?;
+		let chunk = chunk.whatever_context("reading alertd recompute stream")?;
 		buffer.extend_from_slice(&chunk);
 		while let Some(nl) = buffer.iter().position(|&b| b == b'\n') {
 			let line: Vec<u8> = buffer.drain(..=nl).collect();
@@ -422,11 +437,10 @@ async fn drain_recompute_stream(
 					let raw = value
 						.get("payload")
 						.cloned()
-						.ok_or_else(|| miette!("alertd recompute done event carried no payload"))?;
+						.whatever_context("alertd recompute done event carried no payload")?;
 					final_payload = Some(
 						serde_json::from_value(raw)
-							.into_diagnostic()
-							.wrap_err("decoding the alertd recompute payload")?,
+							.whatever_context("decoding the alertd recompute payload")?,
 					);
 					machine_id = value
 						.get("machineId")
@@ -438,15 +452,15 @@ async fn drain_recompute_stream(
 						.get("message")
 						.and_then(Value::as_str)
 						.unwrap_or("unknown");
-					return Err(miette!("alertd recompute reported error: {msg}"));
+					whatever!("alertd recompute reported error: {msg}");
 				}
 				_ => {}
 			}
 		}
 	}
 
-	let payload = final_payload
-		.ok_or_else(|| miette!("alertd recompute stream ended without a done event"))?;
+	let payload =
+		final_payload.whatever_context("alertd recompute stream ended without a done event")?;
 	Ok(StreamedSweep {
 		payload,
 		machine_id,
@@ -460,38 +474,29 @@ async fn fetch_daemon_latest(http: &reqwest::Client) -> Result<(SweepResult, jif
 		r.timeout(std::time::Duration::from_secs(3))
 	})
 	.await
-	.into_diagnostic()
-	.wrap_err("contacting local alertd")?;
+	.whatever_context("contacting local alertd")?;
 
 	if !response.status().is_success() {
-		return Err(miette!(
-			"alertd /tasks/doctor/latest returned {}",
-			response.status()
-		));
+		whatever!("alertd /tasks/doctor/latest returned {}", response.status());
 	}
 
 	let payload: Value = response
 		.json()
 		.await
-		.into_diagnostic()
-		.wrap_err("decoding alertd latest payload")?;
+		.whatever_context("decoding alertd latest payload")?;
 	let computed_at: jiff::Timestamp = payload
 		.get("computedAt")
 		.and_then(Value::as_str)
-		.ok_or_else(|| miette!("alertd latest payload missing computedAt"))?
+		.whatever_context("alertd latest payload missing computedAt")?
 		.parse()
-		.into_diagnostic()
-		.wrap_err("parsing computedAt timestamp")?;
+		.whatever_context("parsing computedAt timestamp")?;
 
-	let inner: StatusPayload = payload
+	let inner = payload
 		.get("payload")
 		.cloned()
-		.ok_or_else(|| miette!("alertd latest payload missing payload"))
-		.and_then(|p| {
-			serde_json::from_value(p)
-				.into_diagnostic()
-				.wrap_err("decoding alertd latest status payload")
-		})?;
+		.whatever_context("alertd latest payload missing payload")?;
+	let inner: StatusPayload =
+		serde_json::from_value(inner).whatever_context("decoding alertd latest status payload")?;
 	let machine_id = payload
 		.get("machineId")
 		.and_then(Value::as_str)
@@ -642,8 +647,8 @@ fn empty_payload() -> StatusPayload {
 /// spec: DOC
 fn validate_check_selection(only: &[String], skip: &[String]) -> Result<()> {
 	let registry = checks::all();
-	validate_selection(&registry, only, "--check")?;
-	validate_selection(&registry, skip, "--skip")
+	validate_selection(&registry, only, "--check").whatever_context("checking --check")?;
+	validate_selection(&registry, skip, "--skip").whatever_context("checking --skip")
 }
 
 fn emit_output(
@@ -659,7 +664,7 @@ fn emit_output(
 		let mut wrapped = serde_json::Map::new();
 		wrapped.insert(
 			"wire".into(),
-			serde_json::to_value(&sweep.payload).into_diagnostic()?,
+			serde_json::to_value(&sweep.payload).whatever_context("serialising the sweep")?,
 		);
 		match source {
 			SweepSource::Local => {
@@ -673,14 +678,22 @@ fn emit_output(
 				wrapped.insert("computedAt".into(), Value::String(computed_at.to_string()));
 			}
 		}
-		serde_json::to_writer_pretty(&mut out, &Value::Object(wrapped)).into_diagnostic()?;
-		writeln!(out).into_diagnostic()?;
+		serde_json::to_writer_pretty(&mut out, &Value::Object(wrapped))
+			.whatever_context("writing the sweep")?;
+		writeln!(out).whatever_context("writing the sweep")?;
 		return Ok(());
 	}
 
 	let sorted = order::filter_and_sort(&sweep.results, true);
-	render::render_plain(&mut out, &sorted, args.all, sweep.overall, source, use_colours)
-		.into_diagnostic()?;
+	render::render_plain(
+		&mut out,
+		&sorted,
+		args.all,
+		sweep.overall,
+		source,
+		use_colours,
+	)
+	.whatever_context("writing the report")?;
 	Ok(())
 }
 
@@ -702,13 +715,13 @@ mod tests {
 		assert!(validate_check_selection(&["postgres:connect".into()], &[]).is_ok());
 		assert!(validate_check_selection(&["machine:memory".into()], &[]).is_ok());
 		let err = validate_check_selection(&["connect".into()], &[]).unwrap_err();
-		assert!(format!("{err}").contains("postgres:connect"));
+		assert!(one_line(&err).to_string().contains("postgres:connect"));
 	}
 
 	#[test]
 	fn skip_rejects_a_bare_name_on_the_same_terms_as_check() {
 		let err = validate_check_selection(&[], &["memory".into()]).unwrap_err();
-		let msg = format!("{err}");
+		let msg = one_line(&err).to_string();
 		assert!(msg.contains("--skip"), "{msg}");
 		assert!(msg.contains("machine:memory"), "{msg}");
 	}
@@ -716,7 +729,7 @@ mod tests {
 	#[test]
 	fn unknown_skip_is_error() {
 		let err = validate_check_selection(&[], &["does_not_exist".into()]).unwrap_err();
-		assert!(format!("{err}").contains("does_not_exist"));
+		assert!(one_line(&err).to_string().contains("does_not_exist"));
 	}
 
 	#[test]

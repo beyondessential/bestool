@@ -9,7 +9,8 @@ use std::{
 	time::{Duration, Instant},
 };
 
-use miette::{IntoDiagnostic, Result, bail};
+use bes_errors::{Result, one_line};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::{debug, info, warn};
 
 use bestool_tamanu::{
@@ -17,7 +18,9 @@ use bestool_tamanu::{
 	config::load_config,
 	pm2,
 	server_info::query_patient_portal_enabled,
-	services::{self, Expectation, Supervisor, parse_systemd_unit, systemd_patient_portal_instanced},
+	services::{
+		self, Expectation, Supervisor, parse_systemd_unit, systemd_patient_portal_instanced,
+	},
 	systemd,
 };
 
@@ -75,11 +78,13 @@ pub async fn config_and_expectations(
 	} else if cfg!(target_os = "windows") {
 		Supervisor::Pm2
 	} else {
-		bail!("tamanu lifecycle commands are only supported on Linux (systemd) and Windows (pm2)");
+		whatever!(
+			"tamanu lifecycle commands are only supported on Linux (systemd) and Windows (pm2)"
+		);
 	};
 
 	let (_, root) = find_tamanu(tamanu).await?;
-	let config = load_config(&root, None)?;
+	let config = load_config(&root, None).whatever_context("loading the Tamanu config")?;
 	let kind = if config.is_facility() {
 		ApiServerKind::Facility
 	} else {
@@ -154,12 +159,12 @@ async fn query_patient_portal_enabled_with_wait_inner(
 			Ok(client) => return query_patient_portal_enabled(&client).await,
 			Err(err) => match deadline {
 				None => {
-					warn!(%err, "could not query features.patientPortal; expectation will be Unknown");
+					warn!(err = %one_line(&err), "could not query features.patientPortal; expectation will be Unknown");
 					return None;
 				}
 				Some(deadline) if Instant::now() >= deadline => {
 					warn!(
-						%err,
+						err = %one_line(&err),
 						"timed out after {}s waiting for the database; features.patientPortal expectation will be Unknown",
 						timeout.as_secs(),
 					);
@@ -167,7 +172,7 @@ async fn query_patient_portal_enabled_with_wait_inner(
 				}
 				Some(_) => {
 					warn!(
-						%err,
+						err = %one_line(&err),
 						"database not ready; retrying in {}s (will give up after {}s total)",
 						interval.as_secs(),
 						timeout.as_secs(),
@@ -228,7 +233,9 @@ pub async fn discover(supervisor: Supervisor) -> Result<Vec<Instance>> {
 }
 
 async fn discover_systemd() -> Result<Vec<Instance>> {
-	let units = systemd::list_units(&["tamanu-*.service"]).await?;
+	let units = systemd::list_units(&["tamanu-*.service"])
+		.await
+		.whatever_context("listing tamanu systemd units")?;
 	let mut out = Vec::new();
 	for u in units {
 		let Some((base, instance)) = parse_systemd_unit(&u.name) else {
@@ -245,7 +252,7 @@ async fn discover_systemd() -> Result<Vec<Instance>> {
 }
 
 fn discover_pm2() -> Result<(Vec<Instance>, pm2::Source)> {
-	let (procs, source) = pm2::list().map_err(|e| miette::miette!("pm2: {e}"))?;
+	let (procs, source) = pm2::list().whatever_context("listing pm2 processes")?;
 	let mut out = Vec::new();
 	for p in procs {
 		if !p.name.starts_with("tamanu-") {
@@ -295,7 +302,9 @@ pub fn group_by_expectation<'a>(
 				.iter()
 				.filter(|d| {
 					d.name == exp.name
-						&& exp.instances.admits_instance(supervisor, d.instance.as_deref())
+						&& exp
+							.instances
+							.admits_instance(supervisor, d.instance.as_deref())
 				})
 				.cloned()
 				.collect();
@@ -333,7 +342,9 @@ pub fn stale_shape_groups<'a>(
 				.filter(|d| {
 					d.running
 						&& d.name == exp.name
-						&& !exp.instances.admits_instance(supervisor, d.instance.as_deref())
+						&& !exp
+							.instances
+							.admits_instance(supervisor, d.instance.as_deref())
 				})
 				.cloned()
 				.collect();
@@ -355,10 +366,10 @@ pub async fn retire_systemd_units(units: &[String]) {
 		return;
 	}
 	if let Err(e) = systemd::stop(units).await {
-		warn!(?units, "could not stop leftover units: {e}");
+		warn!(?units, "could not stop leftover units: {}", one_line(&e));
 	}
 	if let Err(e) = systemd::disable(units).await {
-		warn!(?units, "could not disable leftover units: {e}");
+		warn!(?units, "could not disable leftover units: {}", one_line(&e));
 	}
 }
 
@@ -380,7 +391,10 @@ pub fn ensure_root_or_reexec(supervisor: Supervisor) -> Result<()> {
 
 	info!("not running as root; re-execing under sudo");
 	let args: Vec<String> = std::env::args().collect();
-	let status = Command::new("sudo").args(args).status().into_diagnostic()?;
+	let status = Command::new("sudo")
+		.args(args)
+		.status()
+		.whatever_context("re-running under sudo")?;
 	std::process::exit(status.code().unwrap_or(1));
 }
 
@@ -407,15 +421,17 @@ pub async fn stop_targets(supervisor: Supervisor, targets: &[String]) -> Result<
 		return Ok(());
 	}
 	match supervisor {
-		Supervisor::Systemd => systemd::stop(targets).await,
+		Supervisor::Systemd => systemd::stop(targets)
+			.await
+			.whatever_context("stopping systemd units"),
 		Supervisor::Pm2 => {
 			let status = pm2::command()
 				.arg("stop")
 				.args(targets)
 				.status()
-				.into_diagnostic()?;
+				.whatever_context("running pm2 stop")?;
 			if !status.success() {
-				bail!("pm2 stop failed: exit {status}");
+				whatever!("pm2 stop failed: exit {status}");
 			}
 			Ok(())
 		}
@@ -434,15 +450,17 @@ pub async fn start_targets(supervisor: Supervisor, targets: &[String]) -> Result
 		return Ok(());
 	}
 	match supervisor {
-		Supervisor::Systemd => systemd::start(targets).await,
+		Supervisor::Systemd => systemd::start(targets)
+			.await
+			.whatever_context("starting systemd units"),
 		Supervisor::Pm2 => {
 			let status = pm2::command()
 				.arg("start")
 				.args(targets)
 				.status()
-				.into_diagnostic()?;
+				.whatever_context("running pm2 start")?;
 			if !status.success() {
-				bail!("pm2 start failed: exit {status}");
+				whatever!("pm2 start failed: exit {status}");
 			}
 			Ok(())
 		}
@@ -466,9 +484,9 @@ pub fn delete_pm2(names: &[String]) -> Result<()> {
 		.arg("delete")
 		.args(names)
 		.status()
-		.into_diagnostic()?;
+		.whatever_context("running pm2 delete")?;
 	if !status.success() {
-		bail!("pm2 delete failed: exit {status}");
+		whatever!("pm2 delete failed: exit {status}");
 	}
 	Ok(())
 }
@@ -477,7 +495,9 @@ pub fn delete_pm2(names: &[String]) -> Result<()> {
 /// bubble up — callers that want best-effort behaviour should filter the
 /// list with `systemd::collect_enabled` first (the typical pattern).
 pub async fn disable_systemd_units(units: &[String]) -> Result<()> {
-	systemd::disable(units).await
+	systemd::disable(units)
+		.await
+		.whatever_context("disabling systemd units")
 }
 
 async fn wait_for(
@@ -506,7 +526,7 @@ async fn wait_for(
 					still_wrong.push(t.as_str());
 				}
 			}
-			bail!(
+			whatever!(
 				"timed out after 60s waiting for {} to become {state_label}",
 				still_wrong.join(", ")
 			);
@@ -519,12 +539,15 @@ async fn wait_for(
 /// (systemd unit name, or pm2 pm_id).
 pub async fn restart_one(supervisor: Supervisor, instance: &Instance) -> Result<()> {
 	match supervisor {
-		Supervisor::Systemd => systemd::restart(&instance.unit()).await,
+		Supervisor::Systemd => systemd::restart(&instance.unit())
+			.await
+			.with_whatever_context(|_| format!("restarting {}", instance.unit())),
 		Supervisor::Pm2 => {
 			let id = instance
 				.pm_id
-				.ok_or_else(|| miette::miette!("pm2 instance {} has no pm_id", instance.name))?;
+				.with_whatever_context(|| format!("pm2 instance {} has no pm_id", instance.name))?;
 			pm2::restart_targets(&[id.to_string()])
+				.with_whatever_context(|_| format!("restarting {}", instance.name))
 		}
 	}
 }
@@ -550,7 +573,7 @@ pub async fn wait_running_one(
 			return Ok(());
 		}
 		if Instant::now() >= deadline {
-			bail!(
+			whatever!(
 				"timed out after {}s waiting for {} to become active",
 				timeout.as_secs(),
 				instance.display(),
@@ -595,7 +618,7 @@ fn is_pm2_pm_id_online(pm_id: Option<i64>) -> bool {
 pub async fn reload_caddy() {
 	match systemd::reload("caddy.service").await {
 		Ok(()) => debug!("caddy reloaded"),
-		Err(e) => warn!("could not reload caddy: {e}"),
+		Err(e) => warn!("could not reload caddy: {}", one_line(&e)),
 	}
 	let status = Command::new("resolvectl").arg("flush-caches").status();
 	match status {
@@ -650,14 +673,14 @@ async fn reload_caddy_via_admin_api(path: &std::path::Path) -> std::result::Resu
 	let client = crate::http::client_builder()
 		.timeout(Duration::from_secs(5))
 		.build()
-		.map_err(|e| format!("build client: {e}"))?;
+		.map_err(|e| format!("build client: {}", one_line(&e)))?;
 	let resp = client
 		.post("http://localhost:2019/load")
 		.header("Content-Type", "text/caddyfile")
 		.body(content)
 		.send()
 		.await
-		.map_err(|e| format!("POST localhost:2019/load: {e}"))?;
+		.map_err(|e| format!("POST localhost:2019/load: {}", one_line(&e)))?;
 	if !resp.status().is_success() {
 		let status = resp.status();
 		let body = resp.text().await.unwrap_or_default();
@@ -694,7 +717,8 @@ pub fn container_ip_for_unit(unit: &str) -> Result<Option<std::net::IpAddr>> {
 		}
 	};
 
-	let entries: Vec<serde_json::Value> = serde_json::from_slice(&ps.stdout).into_diagnostic()?;
+	let entries: Vec<serde_json::Value> =
+		serde_json::from_slice(&ps.stdout).whatever_context("parsing podman ps output")?;
 	let Some(id) = entries.first().and_then(|c| c["Id"].as_str()) else {
 		return Ok(None);
 	};
@@ -702,15 +726,15 @@ pub fn container_ip_for_unit(unit: &str) -> Result<Option<std::net::IpAddr>> {
 	let inspect = Command::new("podman")
 		.args(["inspect", id])
 		.output()
-		.into_diagnostic()?;
+		.whatever_context("running podman inspect")?;
 	if !inspect.status.success() {
-		bail!(
+		whatever!(
 			"podman inspect failed: {}",
 			String::from_utf8_lossy(&inspect.stderr).trim()
 		);
 	}
-	let inspects: Vec<serde_json::Value> =
-		serde_json::from_slice(&inspect.stdout).into_diagnostic()?;
+	let inspects: Vec<serde_json::Value> = serde_json::from_slice(&inspect.stdout)
+		.whatever_context("parsing podman inspect output")?;
 	let ip = inspects
 		.first()
 		.and_then(|c| c["NetworkSettings"]["Networks"].as_object())
@@ -718,7 +742,7 @@ pub fn container_ip_for_unit(unit: &str) -> Result<Option<std::net::IpAddr>> {
 		.filter(|s| !s.is_empty())
 		.map(|s| s.parse::<std::net::IpAddr>())
 		.transpose()
-		.into_diagnostic()?;
+		.whatever_context("parsing the container IP")?;
 	Ok(ip)
 }
 
@@ -726,15 +750,18 @@ pub fn container_ip_for_unit(unit: &str) -> Result<Option<std::net::IpAddr>> {
 /// `PORT` env var. Returns None if pm2 doesn't expose one — e.g.
 /// workers that don't open a socket.
 pub fn pm2_port_for(pm_id: i64) -> Result<Option<u16>> {
-	let output = pm2::command().arg("jlist").output().into_diagnostic()?;
+	let output = pm2::command()
+		.arg("jlist")
+		.output()
+		.whatever_context("running pm2 jlist")?;
 	if !output.status.success() {
-		bail!(
+		whatever!(
 			"pm2 jlist failed: {}",
 			String::from_utf8_lossy(&output.stderr).trim()
 		);
 	}
 	let entries: Vec<serde_json::Value> =
-		serde_json::from_slice(&output.stdout).into_diagnostic()?;
+		serde_json::from_slice(&output.stdout).whatever_context("parsing pm2 jlist output")?;
 	let port = entries
 		.iter()
 		.find(|p| p["pm_id"].as_i64() == Some(pm_id))
@@ -946,7 +973,10 @@ mod tests {
 			Duration::from_millis(50),
 		)
 		.await;
-		assert_eq!(result, None, "DB unreachable must surface as Unknown, not a guess");
+		assert_eq!(
+			result, None,
+			"DB unreachable must surface as Unknown, not a guess"
+		);
 		assert!(
 			start.elapsed() < Duration::from_secs(5),
 			"WaitForDb::No should not loop; took {:?}",

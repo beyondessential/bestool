@@ -4,23 +4,23 @@ use std::{
 	time::{Duration, Instant},
 };
 
+use bes_errors::Result;
 use clap::Parser;
-use miette::{Result, WrapErr, bail};
+use snafu::{ResultExt as _, whatever};
 use tracing::{debug, info, warn};
 
 use bestool_tamanu::{
-	seedling,
-	pm2,
-	services::{self, ExpectedState, Expectation, Supervisor},
+	pm2, seedling,
+	services::{self, Expectation, ExpectedState, Supervisor},
 	systemd,
 };
 
 use crate::actions::{
 	Context,
-	tamanu::{on_seedling, 
+	tamanu::{
 		TamanuArgs,
 		lifecycle::{self, Instance, WaitForDb},
-		probe,
+		on_seedling, probe,
 	},
 };
 
@@ -86,7 +86,9 @@ pub async fn run(args: StartArgs, ctx: Context) -> Result<()> {
 			let app = on_seedling::app(&ctl, None).await?;
 			return on_seedling::start(&app, &ctl, &args.names, args.ignore_unmatched).await;
 		}
-		seedling::Reach::Unreachable(why) => bail!("{why}"),
+		seedling::Reach::Unreachable(why) => {
+			return Err(why).whatever_context("connecting to the Seedling daemon");
+		}
 		seedling::Reach::Host => {}
 	}
 
@@ -99,7 +101,8 @@ pub async fn run(args: StartArgs, ctx: Context) -> Result<()> {
 	let (supervisor, expectations) =
 		lifecycle::config_and_expectations(tamanu, WaitForDb::Yes).await?;
 	let names: Vec<&str> = args.names.iter().map(String::as_str).collect();
-	let matched = services::match_names(&expectations, &names, args.ignore_unmatched)?;
+	let matched = services::match_names(&expectations, &names, args.ignore_unmatched)
+		.whatever_context("matching service names")?;
 	lifecycle::warn_unknown_expectations(&matched);
 	let discovered = lifecycle::discover(supervisor).await?;
 	let groups = lifecycle::group_by_expectation(supervisor, &matched, &discovered);
@@ -226,7 +229,7 @@ async fn probe_started(
 		};
 		let remaining = deadline.saturating_duration_since(Instant::now());
 		if remaining.is_zero() {
-			bail!(
+			whatever!(
 				"readiness probe budget exhausted before probing {}",
 				inst.display()
 			);
@@ -234,7 +237,7 @@ async fn probe_started(
 		info!(instance = %inst.display(), %url, "probing started service for readiness");
 		probe::probe_url(&client, &url, remaining)
 			.await
-			.wrap_err_with(|| format!("{} did not become ready", inst.display()))?;
+			.with_whatever_context(|_| format!("{} did not become ready", inst.display()))?;
 	}
 	Ok(())
 }
@@ -411,10 +414,7 @@ struct Plan {
 /// known-stopped units within the expectation's admitted set.
 /// For pm2: known-stopped processes. Bails if the expectation needs
 /// more instances than pm2 has registered.
-fn plan_start(
-	supervisor: Supervisor,
-	groups: &[(&Expectation, Vec<Instance>)],
-) -> Result<Plan> {
+fn plan_start(supervisor: Supervisor, groups: &[(&Expectation, Vec<Instance>)]) -> Result<Plan> {
 	let mut targets = Vec::new();
 	let mut started_behind_caddy = false;
 	for (exp, instances) in groups {
@@ -425,8 +425,11 @@ fn plan_start(
 		match supervisor {
 			Supervisor::Systemd => {
 				let required = exp.instances.required_systemd_units(exp.name);
-				let running: HashSet<String> =
-					instances.iter().filter(|i| i.running).map(Instance::unit).collect();
+				let running: HashSet<String> = instances
+					.iter()
+					.filter(|i| i.running)
+					.map(Instance::unit)
+					.collect();
 				for unit in required {
 					if !running.contains(&unit) {
 						targets.push(unit);
@@ -437,7 +440,7 @@ fn plan_start(
 				let registered = instances.len();
 				let needed = exp.instances.min_count();
 				if registered < needed {
-					bail!(
+					whatever!(
 						"`{}` needs at least {needed} pm2 process(es) but only {registered} are \
 						 registered. First-time pm2 registration is the ops setup playbook's \
 						 job; tamanu start won't add new entries to the ecosystem.",

@@ -2,9 +2,10 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 
+use bes_errors::{Result, one_line};
 use binstalk_downloader::download::{DataVerifier as _, Download, PkgFmt};
 use detect_targets::{TARGET, get_desired_targets};
-use miette::{IntoDiagnostic, Result, miette};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::info;
 #[cfg(all(windows, feature = "alertd"))]
 use tracing::warn;
@@ -21,19 +22,19 @@ pub(crate) mod task;
 
 #[cfg(unix)]
 fn check_exe_writable() -> Result<()> {
-	let exe_path = std::env::current_exe().into_diagnostic()?;
+	let exe_path = std::env::current_exe().whatever_context("finding the current exe")?;
 	let exe_dir = exe_path
 		.parent()
-		.ok_or_else(|| miette!("current exe is not in a directory"))?;
+		.whatever_context("current exe is not in a directory")?;
 
 	// Try to check if we can actually write to the directory
 	let test_file = exe_dir.join(".bestool_write_test");
 	if std::fs::write(&test_file, b"test").is_err() {
-		return Err(miette!(
+		whatever!(
 			"Cannot write to executable directory: {}\n\
 			Please run with sudo: sudo bestool self-update",
 			exe_dir.display()
-		));
+		);
 	}
 	let _ = std::fs::remove_file(test_file);
 
@@ -53,11 +54,11 @@ pub(crate) fn is_package_manager_install() -> bool {
 #[cfg(unix)]
 fn check_package_manager_install(force: bool) -> Result<()> {
 	if is_package_manager_install() && !force {
-		return Err(miette!(
+		whatever!(
 			"bestool appears to be installed via a package manager.\n\
 			Please use your package manager to update bestool (e.g., 'apt update && apt upgrade bestool').\n\
 			If you want to override this and self-update anyway, use: bestool self-update --force"
-		));
+		);
 	}
 
 	Ok(())
@@ -128,7 +129,7 @@ pub async fn run(args: SelfUpdateArgs, _ctx: Context) -> Result<()> {
 
 	#[cfg(windows)]
 	if add_to_path && let Err(err) = add_self_to_path() {
-		tracing::error!("{err:?}");
+		tracing::error!("{}", one_line(&err));
 	}
 
 	let outcome = if let Some(path) = from_file {
@@ -220,21 +221,23 @@ pub(crate) async fn perform_update(
 	let mut archive_url = None;
 	for target in &candidates {
 		let archive_path = format!("/bestool/{resolved}/{target}/{filename}.tar.zst");
-		let url = host.join(&archive_path).into_diagnostic()?;
+		let url = host
+			.join(&archive_path)
+			.with_whatever_context(|_| format!("building the URL for {archive_path}"))?;
 		match fetch_release_signature(&client, &url).await {
 			Ok(sig) => {
 				signature = Some(sig);
 				archive_url = Some(url);
 				break;
 			}
-			Err(err) => info!(%target, "no release artifact for target: {err}"),
+			Err(err) => info!(%target, "no release artifact for target: {}", one_line(&err)),
 		}
 	}
 	let (Some(signature), Some(archive_url)) = (signature, archive_url) else {
-		return Err(miette!(
+		whatever!(
 			"no release artifact found for {resolved} (tried targets: {})",
 			candidates.join(", ")
-		));
+		);
 	};
 
 	info!(url = %archive_url, "downloading and verifying release");
@@ -242,16 +245,14 @@ pub(crate) async fn perform_update(
 	Download::new_with_data_verifier(client, archive_url, &mut verifier)
 		.and_extract(PkgFmt::Tzstd, &dir)
 		.await
-		.into_diagnostic()?;
+		.whatever_context("downloading and extracting the release")?;
 
 	if !verifier.validate() {
-		return Err(miette!(
-			"release signature verification failed; refusing to install {resolved}"
-		));
+		whatever!("release signature verification failed; refusing to install {resolved}");
 	}
 
 	info!(?dest, "signature verified, replacing binary");
-	self_replace::self_replace(&dest).into_diagnostic()?;
+	self_replace::self_replace(&dest).whatever_context("replacing the running binary")?;
 	let _ = tokio::fs::remove_file(&dest).await;
 
 	Ok(UpdateOutcome::Updated {
@@ -272,14 +273,14 @@ pub(crate) async fn perform_update_from_file(path: &Path) -> Result<UpdateOutcom
 	let current = env!("CARGO_PKG_VERSION");
 
 	if !path.is_file() {
-		return Err(miette!(
+		whatever!(
 			"cannot update from {}: not an existing file",
 			path.display()
-		));
+		);
 	}
 
 	info!(from = %path.display(), "replacing binary from local file");
-	self_replace::self_replace(path).into_diagnostic()?;
+	self_replace::self_replace(path).whatever_context("replacing the running binary")?;
 
 	Ok(UpdateOutcome::Updated {
 		from: current.to_string(),
@@ -299,12 +300,13 @@ async fn delegate_to_daemon(args: &SelfUpdateArgs) -> Result<()> {
 	// Reuse the daemon client that probes every default address (v6 and v4
 	// loopback) and returns the base URL that answered: the daemon binds only
 	// the first address it can, so a hardcoded family can miss it.
-	let (client, base_url) =
-		crate::alertd::commands::try_connect_daemon(&crate::alertd::commands::default_server_addrs())
-			.await?;
+	let (client, base_url) = crate::alertd::commands::try_connect_daemon(
+		&crate::alertd::commands::default_server_addrs(),
+	)
+	.await?;
 
 	let mut url = reqwest::Url::parse(&format!("{base_url}/tasks/self-update/update"))
-		.into_diagnostic()?;
+		.whatever_context("building the daemon's update URL")?;
 	url.query_pairs_mut()
 		.append_pair("version", &args.version)
 		.append_pair("force", if args.force { "true" } else { "false" });
@@ -312,11 +314,15 @@ async fn delegate_to_daemon(args: &SelfUpdateArgs) -> Result<()> {
 	if let Some(path) = &args.from_file {
 		// The daemon runs as LocalSystem with a different working directory, so
 		// a relative path won't resolve there: hand it an absolute one.
-		let absolute = std::fs::canonicalize(path)
-			.map_err(|err| miette!("could not resolve --from-file path {}: {err}", path.display()))?;
-		let absolute = absolute
-			.to_str()
-			.ok_or_else(|| miette!("--from-file path is not valid UTF-8: {}", absolute.display()))?;
+		let absolute = std::fs::canonicalize(path).with_whatever_context(|_| {
+			format!("could not resolve --from-file path {}", path.display())
+		})?;
+		let absolute = absolute.to_str().with_whatever_context(|| {
+			format!(
+				"--from-file path is not valid UTF-8: {}",
+				absolute.display()
+			)
+		})?;
 		url.query_pairs_mut().append_pair("from_file", absolute);
 	}
 
@@ -332,12 +338,12 @@ async fn delegate_to_daemon(args: &SelfUpdateArgs) -> Result<()> {
 		.get(url)
 		.send()
 		.await
-		.map_err(|err| miette!("could not reach the alert daemon: {err}"))?;
+		.whatever_context("could not reach the alert daemon")?;
 
 	let body: Value = response
 		.json()
 		.await
-		.map_err(|err| miette!("unexpected response from the alert daemon: {err}"))?;
+		.whatever_context("unexpected response from the alert daemon")?;
 
 	if body.get("updating").and_then(Value::as_bool) == Some(true) {
 		let from = body.get("from").and_then(Value::as_str).unwrap_or("?");
@@ -349,10 +355,13 @@ async fn delegate_to_daemon(args: &SelfUpdateArgs) -> Result<()> {
 		info!(from, to = %to, "alert daemon is updating and will restart");
 		wait_for_daemon_restart(&client, &base_url, previous_started_at.as_deref(), &to).await?;
 	} else if let Some(message) = body.get("error").and_then(Value::as_str) {
-		return Err(miette!("alert daemon could not update: {message}"));
+		whatever!("alert daemon could not update: {message}");
 	} else {
 		let current = body.get("current").and_then(Value::as_str).unwrap_or("?");
-		info!(version = current, "alert daemon is already on the latest version");
+		info!(
+			version = current,
+			"alert daemon is already on the latest version"
+		);
 	}
 
 	Ok(())
@@ -365,11 +374,7 @@ async fn fetch_daemon_status(
 	client: &reqwest::Client,
 	base_url: &str,
 ) -> Option<crate::alertd::http_server::StatusResponse> {
-	let response = client
-		.get(format!("{base_url}/status"))
-		.send()
-		.await
-		.ok()?;
+	let response = client.get(format!("{base_url}/status")).send().await.ok()?;
 	if !response.status().is_success() {
 		return None;
 	}
@@ -442,11 +447,11 @@ async fn wait_for_daemon_restart(
 		}
 
 		if Instant::now() >= deadline {
-			return Err(miette!(
+			whatever!(
 				"timed out after {}s waiting for the alert daemon to restart on the new version; \
 				check `bestool alertd status` and `bestool alertd logs`",
 				TIMEOUT.as_secs()
-			));
+			);
 		}
 
 		tokio::time::sleep(POLL_INTERVAL).await;
@@ -458,30 +463,34 @@ async fn wait_for_daemon_restart(
 ///
 /// spec: UPD#delegation-to-the-running-daemon
 #[cfg(all(windows, feature = "alertd"))]
-fn delegated_update_failed(failure: &crate::alertd::commands::ReportedUpdateFailure) -> miette::Report {
+fn delegated_update_failed(
+	failure: &crate::alertd::commands::ReportedUpdateFailure,
+) -> bes_errors::AppError {
+	use snafu::FromString as _;
+
 	let version = &failure.version;
-	match &failure.reason {
-		Some(reason) => miette!(
+	bes_errors::AppError::without_source(match &failure.reason {
+		Some(reason) => format!(
 			"alert daemon could not update to {version}: {reason}\n\
 			see `bestool alertd logs` for details"
 		),
-		None => miette!(
+		None => format!(
 			"alert daemon could not update to {version}; see `bestool alertd logs` for details"
 		),
-	}
+	})
 }
 
 #[cfg(windows)]
 fn add_self_to_path() -> Result<()> {
-	let self_path = std::env::current_exe().into_diagnostic()?;
+	let self_path = std::env::current_exe().whatever_context("finding the current exe")?;
 	let self_dir = self_path
 		.parent()
-		.ok_or_else(|| miette!("current exe is not in a dir?"))?;
+		.whatever_context("current exe is not in a dir?")?;
 	let self_dir = self_dir
 		.to_str()
-		.ok_or_else(|| miette!("current exe path is not utf-8"))?;
+		.whatever_context("current exe path is not utf-8")?;
 
-	windows_env::prepend("PATH", self_dir).into_diagnostic()?;
+	windows_env::prepend("PATH", self_dir).whatever_context("adding bestool to the PATH")?;
 
 	Ok(())
 }

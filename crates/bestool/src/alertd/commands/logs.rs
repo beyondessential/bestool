@@ -7,10 +7,12 @@ use std::io::{IsTerminal as _, Write};
 use clap::Parser;
 #[cfg(any(windows, target_os = "linux", test))]
 use jiff::Timestamp;
-use miette::{IntoDiagnostic as _, Result};
 use owo_colors::OwoColorize as _;
 #[cfg(any(windows, target_os = "linux", test))]
 use serde_json::Value;
+use snafu::ResultExt as _;
+
+use bes_errors::Result;
 
 /// How often a follow checks for new entries.
 #[cfg(windows)]
@@ -32,7 +34,7 @@ pub async fn show_logs(args: LogsArgs) -> Result<()> {
 	let style = Style::detect();
 	tokio::task::spawn_blocking(move || show_platform_logs(&args, style))
 		.await
-		.into_diagnostic()?
+		.whatever_context("reading the daemon's logs did not complete")?
 }
 
 /// Terminal styling, matching the daemon's own coloured output.
@@ -264,7 +266,7 @@ fn show_platform_logs(args: &LogsArgs, style: Style) -> Result<()> {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 fn show_platform_logs(_args: &LogsArgs, _style: Style) -> Result<()> {
-	miette::bail!("`bestool alertd logs` is only supported on Windows and Linux")
+	snafu::whatever!("`bestool alertd logs` is only supported on Windows and Linux")
 }
 
 /// The daemon's journal on Linux.
@@ -277,8 +279,10 @@ mod journal {
 		process::{Command, Stdio},
 	};
 
-	use miette::{IntoDiagnostic as _, Result, bail, miette};
+	use snafu::{OptionExt as _, ResultExt as _, whatever};
 	use tracing::info;
+
+	use bes_errors::Result;
 
 	use super::{LogsArgs, Style, print_lines, render_journal_record};
 
@@ -300,11 +304,14 @@ mod journal {
 		if !args.no_follow {
 			cmd.arg("--follow");
 		}
-		let mut child = cmd.stdout(Stdio::piped()).spawn().into_diagnostic()?;
+		let mut child = cmd
+			.stdout(Stdio::piped())
+			.spawn()
+			.whatever_context("running journalctl")?;
 		let stdout = child
 			.stdout
 			.take()
-			.ok_or_else(|| miette!("no stdout from journalctl"))?;
+			.whatever_context("no stdout from journalctl")?;
 
 		let mut out = std::io::stdout().lock();
 		for line in BufReader::new(stdout).lines() {
@@ -318,9 +325,9 @@ mod journal {
 			}
 		}
 
-		let status = child.wait().into_diagnostic()?;
+		let status = child.wait().whatever_context("waiting for journalctl")?;
 		if !status.success() {
-			bail!("journalctl exited with {status}");
+			whatever!("journalctl exited with {status}");
 		}
 		Ok(())
 	}
@@ -335,16 +342,18 @@ mod journal {
 				IDENTIFIER,
 			])
 			.output()
-			.into_diagnostic()?;
+			.whatever_context("running journalctl")?;
 		if !probe.status.success() {
-			bail!(
+			whatever!(
 				"journalctl exited with {}: {}",
 				probe.status,
 				String::from_utf8_lossy(&probe.stderr).trim()
 			);
 		}
 		if probe.stdout.iter().all(u8::is_ascii_whitespace) {
-			bail!("no alert daemon logs found in the journal under the {IDENTIFIER} identifier");
+			whatever!(
+				"no alert daemon logs found in the journal under the {IDENTIFIER} identifier"
+			);
 		}
 		Ok(())
 	}
@@ -357,7 +366,7 @@ mod journal {
 		let status = Command::new("sudo")
 			.args(std::env::args())
 			.status()
-			.into_diagnostic()?;
+			.whatever_context("re-executing under sudo")?;
 		std::process::exit(status.code().unwrap_or(1));
 	}
 }
@@ -379,7 +388,9 @@ mod files {
 	};
 
 	use jiff::Timestamp;
-	use miette::{Result, miette};
+	use snafu::{FromString as _, whatever};
+
+	use bes_errors::{AppError, Result};
 
 	use super::{Entry, Style, render_json_entry};
 
@@ -446,25 +457,22 @@ mod files {
 			let files = match self.list() {
 				Ok(files) => files,
 				Err(err) if err.kind() == io::ErrorKind::NotFound => {
-					return Err(miette!(
+					whatever!(
 						"no alert daemon logs found: {} does not exist",
 						self.dir.display()
-					));
+					);
 				}
-				Err(err) => return Err(unreadable(&self.dir, &err)),
+				Err(err) => return Err(unreadable(&self.dir, err)),
 			};
 			if files.is_empty() {
-				return Err(miette!(
-					"no alert daemon logs found in {}",
-					self.dir.display()
-				));
+				whatever!("no alert daemon logs found in {}", self.dir.display());
 			}
 
 			// Any entry among the last `n` overall is among the last `n` of its
 			// own file, so reading that many from each is enough.
 			let mut entries = Vec::new();
 			for path in files {
-				let (lines, pos) = read_tail(&path, n).map_err(|err| unreadable(&path, &err))?;
+				let (lines, pos) = read_tail(&path, n).map_err(|err| unreadable(&path, err))?;
 				let mut cursor = Cursor { pos, last_at: None };
 				entries.extend(lines.iter().map(|line| cursor.entry(line, self.style)));
 				self.cursors.insert(path, cursor);
@@ -501,7 +509,7 @@ mod files {
 					}
 					// Deleted between listing and reading.
 					Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-					Err(err) => return Err(unreadable(&path, &err)),
+					Err(err) => return Err(unreadable(&path, err)),
 				}
 			}
 
@@ -511,15 +519,16 @@ mod files {
 	}
 
 	/// spec: ALOG#log-sources
-	fn unreadable(path: &Path, err: &io::Error) -> miette::Report {
-		if err.kind() == io::ErrorKind::PermissionDenied {
-			miette!(
-				"cannot read {}: {err}\nreading the alert daemon's logs requires Administrator privileges (open an elevated shell)",
+	fn unreadable(path: &Path, err: io::Error) -> AppError {
+		let message = if err.kind() == io::ErrorKind::PermissionDenied {
+			format!(
+				"cannot read {}; reading the alert daemon's logs requires Administrator privileges (open an elevated shell)",
 				path.display()
 			)
 		} else {
-			miette!("cannot read {}: {err}", path.display())
-		}
+			format!("cannot read {}", path.display())
+		};
+		AppError::with_source(Box::new(err), message)
 	}
 
 	/// The complete, non-blank lines of `bytes`, and how many bytes they span:
@@ -788,7 +797,7 @@ mod files {
 		#[test]
 		fn permission_denied_directs_to_an_elevated_shell() {
 			let err = io::Error::from(io::ErrorKind::PermissionDenied);
-			let message = unreadable(Path::new("C:/logs/bestool.log"), &err).to_string();
+			let message = unreadable(Path::new("C:/logs/bestool.log"), err).to_string();
 			assert!(message.contains("elevated shell"), "{message}");
 		}
 

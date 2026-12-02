@@ -124,6 +124,8 @@ async fn restart_daemon_for_registration_change() {}
 	)
 ))]
 fn ensure_writable_or_reexec(dir: &std::path::Path) -> Result<()> {
+	use snafu::ResultExt as _;
+
 	if registration_dir_writable(dir) || privilege::user::privileged() {
 		return Ok(());
 	}

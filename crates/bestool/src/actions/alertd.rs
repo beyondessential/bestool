@@ -1,8 +1,9 @@
 use std::{net::SocketAddr, sync::Arc};
 
 use clap::{Parser, Subcommand};
-use miette::Result;
 use tracing::warn;
+
+use bes_errors::{Result, one_line};
 
 use crate::alertd::doctor::DoctorTask;
 
@@ -198,11 +199,11 @@ pub async fn run(args: AlertdArgs, ctx: Context) -> Result<()> {
 				Ok(false) => {
 					tracing::info!("failure recovery not configured, applying automatically");
 					if let Err(e) = crate::alertd::windows_service::configure_recovery() {
-						tracing::warn!("failed to auto-configure recovery: {e}");
+						tracing::warn!("failed to auto-configure recovery: {}", one_line(&e));
 					}
 				}
 				Err(e) => {
-					tracing::warn!("failed to check recovery configuration: {e}");
+					tracing::warn!("failed to check recovery configuration: {}", one_line(&e));
 				}
 				Ok(true) => {}
 			}
@@ -234,7 +235,10 @@ fn with_daemon_tasks(
 					// Only root may fetch a certificate until this is corrected,
 					// which refuses the front end rather than serving a key to
 					// whoever asks.
-					warn!("could not resolve --permit-cert-user {user:?}: {err}");
+					warn!(
+						"could not resolve --permit-cert-user {user:?}: {}",
+						one_line(&err)
+					);
 					None
 				}
 			},
@@ -286,9 +290,9 @@ fn backup_dispatch(
 			let registry = registry.clone();
 			tokio::spawn(async move {
 				// Canopy-scheduled runs never hold: a rollback point is an operator's
-		// deliberate choice, and one taken on every scheduled run would accumulate
-		// on the device with nobody expecting it.
-		let mut stream = registry.ensure_run(backup_type, false).await;
+				// deliberate choice, and one taken on every scheduled run would accumulate
+				// on the device with nobody expecting it.
+				let mut stream = registry.ensure_run(backup_type, false).await;
 				while stream.next().await.is_some() {}
 			});
 		}
@@ -341,7 +345,8 @@ fn backup_runner() -> crate::alertd::BackupRunner {
 
 				let mut terminal = false;
 				while let Some(event) = rx.recv().await {
-					terminal |= matches!(event, BackupEvent::Done { .. } | BackupEvent::Failed { .. });
+					terminal |=
+						matches!(event, BackupEvent::Done { .. } | BackupEvent::Failed { .. });
 					let _ = out.send(to_json(event));
 				}
 
@@ -351,7 +356,7 @@ fn backup_runner() -> crate::alertd::BackupRunner {
 					let event = match run.await {
 						Ok(Ok(())) => json!({"event": "done", "success": true}),
 						Ok(Err(err)) => {
-							json!({"event": "error", "success": false, "message": format!("{err}")})
+							json!({"event": "error", "success": false, "message": one_line(&err).to_string()})
 						}
 						Err(join) => json!({
 							"event": "error", "success": false,
@@ -377,9 +382,11 @@ mod backup {
 	use std::{sync::Arc, time::Duration};
 
 	use futures::future::BoxFuture;
-	use miette::{IntoDiagnostic, Result};
+	use snafu::ResultExt as _;
 	use tokio::sync::mpsc;
 	use tracing::{info, warn};
+
+	use bes_errors::{Result, one_line};
 
 	use crate::actions::canopy::backup::config;
 
@@ -423,7 +430,7 @@ mod backup {
 					.build(),
 			)
 			.await
-			.into_diagnostic()?;
+			.whatever_context("registering backup capabilities with canopy")?;
 		info!(?types, "registered backup capabilities with canopy");
 		Ok(())
 	}
@@ -436,7 +443,10 @@ mod backup {
 	) {
 		info!(reason, "registering backup capabilities");
 		if let Err(err) = register(registry, ctx).await {
-			warn!("registering backup capabilities failed (will retry): {err}");
+			warn!(
+				"registering backup capabilities failed (will retry): {}",
+				one_line(&err)
+			);
 		}
 	}
 
@@ -468,16 +478,15 @@ mod backup {
 		use notify::{RecursiveMode, Watcher as _};
 
 		let dir = config::backups_dir();
-		let mut watcher =
-			notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-				if let Ok(event) = res
-					&& is_real_change(&event)
-				{
-					let _ = tx.send(());
-				}
-			})
-			.inspect_err(|err| warn!("could not create backups-dir watcher: {err}"))
-			.ok()?;
+		let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+			if let Ok(event) = res
+				&& is_real_change(&event)
+			{
+				let _ = tx.send(());
+			}
+		})
+		.inspect_err(|err| warn!("could not create backups-dir watcher: {err}"))
+		.ok()?;
 		match watcher.watch(&dir, RecursiveMode::NonRecursive) {
 			Ok(()) => Some(watcher),
 			Err(err) => {
@@ -576,7 +585,10 @@ mod backup {
 		fn read_noise_is_not_a_real_change() {
 			use notify::{
 				Event, EventKind,
-				event::{AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind},
+				event::{
+					AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind,
+					RemoveKind,
+				},
 			};
 
 			let noise = [
@@ -673,6 +685,7 @@ mod backup {
 /// Tamanu-dependent check skipped.
 #[cfg(feature = "alertd-tamanu")]
 async fn build_config(ctx: &Context, daemon: DaemonArgs) -> Result<crate::alertd::DaemonConfig> {
+	use snafu::ResultExt as _;
 	use tracing::debug;
 
 	use bestool_alertd::discover_sweep_targets;
@@ -705,7 +718,9 @@ async fn build_config(ctx: &Context, daemon: DaemonArgs) -> Result<crate::alertd
 	// from. The doctor task re-runs it before every sweep (see
 	// `with_tamanu_discovery`), so an upgrade doesn't need a daemon restart to
 	// show up.
-	let targets = discover_sweep_targets(root.as_deref()).await?;
+	let targets = discover_sweep_targets(root.as_deref())
+		.await
+		.whatever_context("resolving the sweep's targets")?;
 	match &targets {
 		Some(t) => debug!(
 			has_tamanu = t.tamanu.is_some(),

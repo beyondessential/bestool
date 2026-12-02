@@ -8,8 +8,9 @@
 //!
 //! spec: SHC
 
+use bes_errors::{Result, one_line};
 use comfy_table::{Cell, Color, ContentArrangement, Table, presets::UTF8_HORIZONTAL_ONLY};
-use miette::{Result, bail, miette};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::{debug, info, warn};
 
 use bestool_tamanu::seedling::{App, Oi, Resource, Show, target};
@@ -19,8 +20,13 @@ const SOCKET_VOLUME: &str = "socket";
 
 /// Resolve which app the commands act on.
 pub async fn app(oi: &Oi, named: Option<&str>) -> Result<App> {
-	let apps = oi.apps().await?;
-	Ok(target(&apps, named)?.clone())
+	let apps = oi
+		.apps()
+		.await
+		.whatever_context("listing the Seedling apps")?;
+	Ok(target(&apps, named)
+		.whatever_context("choosing the Seedling app")?
+		.clone())
 }
 
 /// Filter resources by the NAMES arguments, matched as substrings the same way
@@ -53,7 +59,7 @@ pub(crate) fn match_resources<'a>(
 				"ignoring name(s) matching none of this app's resources"
 			);
 		} else {
-			bail!(
+			whatever!(
 				"no resource matches: {}; available names are: {}",
 				unmatched.join(", "),
 				available.join(", "),
@@ -70,12 +76,19 @@ pub(crate) fn match_resources<'a>(
 /// Bring the app, or the named resources, out of the stopped state.
 ///
 /// spec: SHC#lifecycle
-pub async fn start(app_info: &App, oi: &Oi, names: &[String], ignore_unmatched: bool) -> Result<()> {
+pub async fn start(
+	app_info: &App,
+	oi: &Oi,
+	names: &[String],
+	ignore_unmatched: bool,
+) -> Result<()> {
 	let app = &app_info.name;
 	// Starting can't help an app that was never installed: installing it is
 	// the recovery, and that takes parameters this command doesn't hold.
 	if app_info.status.eq_ignore_ascii_case("not_installed") {
-		bail!("the {app} app is not installed, so there is nothing to start; it is installed with `seedling-ctl apps install`");
+		whatever!(
+			"the {app} app is not installed, so there is nothing to start; it is installed with `seedling-ctl apps install`"
+		);
 	}
 
 	if names.is_empty() {
@@ -88,14 +101,22 @@ pub async fn start(app_info: &App, oi: &Oi, names: &[String], ignore_unmatched: 
 			return Ok(());
 		}
 		info!(app, "starting through the Seedling daemon");
-		oi.unstop(app).await?;
+		oi.unstop(app)
+			.await
+			.with_whatever_context(|_| format!("starting the {app} app"))?;
 	} else {
-		let show = oi.show(app).await?;
+		let show = oi
+			.show(app)
+			.await
+			.with_whatever_context(|_| format!("reading the state of the {app} app"))?;
 		let matched = match_resources(show.stoppable().collect(), names, ignore_unmatched)?;
 		for resource in matched {
 			info!(app, kind = %resource.kind, name = %resource.name, "starting");
 			oi.unstop_resource(app, &resource.kind, &resource.name)
-				.await?;
+				.await
+				.with_whatever_context(|_| {
+					format!("starting {} {}", resource.kind, resource.name)
+				})?;
 		}
 	}
 	report(oi, app).await;
@@ -107,7 +128,10 @@ pub async fn start(app_info: &App, oi: &Oi, names: &[String], ignore_unmatched: 
 /// spec: SHC#lifecycle
 pub async fn stop(app_info: &App, oi: &Oi, names: &[String]) -> Result<()> {
 	let app = &app_info.name;
-	let show = oi.show(app).await?;
+	let show = oi
+		.show(app)
+		.await
+		.with_whatever_context(|_| format!("reading the state of the {app} app"))?;
 	let mut stoppable = match_resources(show.stoppable().collect(), names, false)?;
 
 	if stoppable.is_empty() {
@@ -127,7 +151,8 @@ pub async fn stop(app_info: &App, oi: &Oi, names: &[String]) -> Result<()> {
 	for resource in stoppable {
 		info!(app, kind = %resource.kind, name = %resource.name, "stopping");
 		oi.stop_resource(app, &resource.kind, &resource.name)
-			.await?;
+			.await
+			.with_whatever_context(|_| format!("stopping {} {}", resource.kind, resource.name))?;
 	}
 	report(oi, app).await;
 	Ok(())
@@ -144,7 +169,10 @@ pub async fn restart(
 	ignore_unmatched: bool,
 ) -> Result<()> {
 	let app = &app_info.name;
-	let show = oi.show(app).await?;
+	let show = oi
+		.show(app)
+		.await
+		.with_whatever_context(|_| format!("reading the state of the {app} app"))?;
 	let deployments: Vec<String> =
 		match_resources(show.deployments().collect(), names, ignore_unmatched)?
 			.into_iter()
@@ -161,7 +189,9 @@ pub async fn restart(
 	// deployment going down together.
 	for deployment in &deployments {
 		info!(app, deployment, "rolling");
-		oi.restart(app, deployment).await?;
+		oi.restart(app, deployment)
+			.await
+			.with_whatever_context(|_| format!("restarting {deployment}"))?;
 	}
 	report(oi, app).await;
 	Ok(())
@@ -184,29 +214,35 @@ pub async fn restart(
 ///
 /// spec: SHC#interactive-database-access
 pub async fn database_url(app_info: &App, oi: &Oi, username: Option<&str>) -> Result<String> {
-	let show = oi.show(&app_info.name).await?;
-	let database = show.param("db-name").ok_or_else(|| {
-		miette!(
+	let show = oi
+		.show(&app_info.name)
+		.await
+		.with_whatever_context(|_| format!("reading the state of the {} app", app_info.name))?;
+	let database = show.param("db-name").with_whatever_context(|| {
+		format!(
 			"the {} app declares no db-name parameter, so its database can't be identified",
 			app_info.name
 		)
 	})?;
 	let user = match username {
 		Some(user) => user,
-		None => show.param("db-user").ok_or_else(|| {
-			miette!(
+		None => show.param("db-user").with_whatever_context(|| {
+			format!(
 				"the {} app declares no db-user parameter, so its role can't be identified",
 				app_info.name
 			)
 		})?,
 	};
 
-	let exported = oi.exported_volumes().await?;
+	let exported = oi
+		.exported_volumes()
+		.await
+		.whatever_context("listing the exported volumes")?;
 	let socket = exported
 		.iter()
 		.find(|v| v.volume_name == SOCKET_VOLUME && v.host_path.is_dir())
-		.ok_or_else(|| {
-			miette!(
+		.with_whatever_context(|| {
+			format!(
 				"no app exports a `{SOCKET_VOLUME}` volume, so there is no local socket to reach a database through; the postgres app provides one when it is installed"
 			)
 		})?;
@@ -216,8 +252,11 @@ pub async fn database_url(app_info: &App, oi: &Oi, username: Option<&str>) -> Re
 	// carried literally, so a path holding a character that would end the
 	// parameter is refused rather than silently truncating the path.
 	let host = socket.host_path.to_string_lossy();
-	if let Some(bad) = host.chars().find(|c| "?#&= ".contains(*c) || c.is_whitespace()) {
-		bail!(
+	if let Some(bad) = host
+		.chars()
+		.find(|c| "?#&= ".contains(*c) || c.is_whitespace())
+	{
+		whatever!(
 			"the exported socket directory {} contains {bad:?}, which can't be carried in a connection URL",
 			socket.host_path.display()
 		);
@@ -231,7 +270,10 @@ pub async fn database_url(app_info: &App, oi: &Oi, username: Option<&str>) -> Re
 /// spec: SHC#status
 pub async fn status(app_info: &App, oi: &Oi, names: &[String], use_colours: bool) -> Result<()> {
 	let app = &app_info.name;
-	let show = oi.show(app).await?;
+	let show = oi
+		.show(app)
+		.await
+		.with_whatever_context(|_| format!("reading the state of the {app} app"))?;
 	println!("{app}: {}", show.status);
 	if !show.faults.is_empty() {
 		println!("{} app-level fault(s)", show.faults.len());
@@ -270,7 +312,11 @@ pub async fn status(app_info: &App, oi: &Oi, names: &[String], use_colours: bool
 			Cell::new("")
 		} else {
 			let cell = Cell::new(resource.faults.len());
-			if use_colours { cell.fg(Color::Red) } else { cell }
+			if use_colours {
+				cell.fg(Color::Red)
+			} else {
+				cell
+			}
 		};
 		table.add_row(vec![
 			Cell::new(&resource.name),
@@ -289,6 +335,6 @@ pub async fn status(app_info: &App, oi: &Oi, names: &[String], use_colours: bool
 async fn report(oi: &Oi, app: &str) {
 	match oi.show(app).await {
 		Ok(Show { status, .. }) => info!(app, %status, "app state"),
-		Err(err) => warn!(app, %err, "could not read the app state back"),
+		Err(err) => warn!(app, err = %one_line(&err), "could not read the app state back"),
 	}
 }

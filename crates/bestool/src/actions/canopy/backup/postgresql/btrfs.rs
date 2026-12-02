@@ -178,18 +178,17 @@ pub async fn teardown(mounts: Mounts) -> Result<()> {
 		sys::umount(&mounts.kopia_mount).await;
 		sys::rmdir(&mounts.kopia_mount).await;
 	}
-	if !mounts.snapshot_path.as_os_str().is_empty() {
-		if let Err(err) = sys::run_ok(
+	if !mounts.snapshot_path.as_os_str().is_empty()
+		&& let Err(err) = sys::run_ok(
 			"btrfs",
 			&["subvolume", "delete", sys::path(&mounts.snapshot_path)],
 		)
 		.await
-		{
-			warn!(
-				"deleting snapshot subvolume: {}",
-				bes_errors::one_line(&err)
-			);
-		}
+	{
+		warn!(
+			"deleting snapshot subvolume: {}",
+			bes_errors::one_line(&err)
+		);
 	}
 	if !mounts.toplevel_mount.as_os_str().is_empty() {
 		sys::umount(&mounts.toplevel_mount).await;

@@ -1,23 +1,27 @@
 use std::collections::{HashMap, HashSet};
 
+use bes_errors::Result;
 use clap::Parser;
-use comfy_table::{Attribute, Cell, Color, ContentArrangement, Table, presets::UTF8_HORIZONTAL_ONLY};
-use miette::{IntoDiagnostic, Result, bail};
+use comfy_table::{
+	Attribute, Cell, Color, ContentArrangement, Table, presets::UTF8_HORIZONTAL_ONLY,
+};
 use serde::Serialize;
+use snafu::{ResultExt as _, whatever};
 use tracing::warn;
 
 use bestool_tamanu::{
 	seedling,
-	services::{self, ExpectedState, Expectation, Supervisor},
+	services::{self, Expectation, ExpectedState, Supervisor},
 	systemd,
 	versions::{self, ExpectedVersions, VersionStatus},
 };
 
 use crate::actions::{
 	Context,
-	tamanu::{on_seedling, 
+	tamanu::{
 		TamanuArgs, find_tamanu,
 		lifecycle::{self, Instance, WaitForDb},
+		on_seedling,
 	},
 };
 
@@ -61,7 +65,9 @@ pub async fn run(args: StatusArgs, ctx: Context) -> Result<()> {
 			let app = on_seedling::app(&ctl, None).await?;
 			return on_seedling::status(&app, &ctl, &args.names, tamanu.use_colours).await;
 		}
-		seedling::Reach::Unreachable(why) => bail!("{why}"),
+		seedling::Reach::Unreachable(why) => {
+			return Err(why).whatever_context("connecting to the Seedling daemon");
+		}
 		seedling::Reach::Host => {}
 	}
 	let use_colours = tamanu.use_colours;
@@ -69,7 +75,8 @@ pub async fn run(args: StatusArgs, ctx: Context) -> Result<()> {
 	let (supervisor, expectations) =
 		lifecycle::config_and_expectations(tamanu, WaitForDb::No).await?;
 	let names: Vec<&str> = args.names.iter().map(String::as_str).collect();
-	let matched = services::match_names(&expectations, &names, false)?;
+	let matched = services::match_names(&expectations, &names, false)
+		.whatever_context("matching service names")?;
 	let discovered = lifecycle::discover(supervisor).await?;
 	let mut groups = lifecycle::group_by_expectation(supervisor, &matched, &discovered);
 	if matches!(supervisor, Supervisor::Systemd) {
@@ -125,10 +132,11 @@ pub async fn run(args: StatusArgs, ctx: Context) -> Result<()> {
 		let report = build_report(&groups, &probe);
 		println!(
 			"{}",
-			serde_json::to_string_pretty(&report).into_diagnostic()?
+			serde_json::to_string_pretty(&report)
+				.whatever_context("serialising the status report")?
 		);
 		if report.any_short {
-			bail!("some expectations are not met");
+			whatever!("some expectations are not met");
 		}
 		return Ok(());
 	}
@@ -144,7 +152,7 @@ pub async fn run(args: StatusArgs, ctx: Context) -> Result<()> {
 	}
 
 	if any_short {
-		bail!("some expectations are not met");
+		whatever!("some expectations are not met");
 	}
 	Ok(())
 }
@@ -799,7 +807,10 @@ mod tests {
 			rendered.contains("features.patientPortal"),
 			"reason column should show portal's DB reason"
 		);
-		assert!(rendered.contains("Version"), "Version column header present");
+		assert!(
+			rendered.contains("Version"),
+			"Version column header present"
+		);
 	}
 
 	#[test]
@@ -895,7 +906,10 @@ mod tests {
 		let probe = probe_with("v2.10.0", &[]);
 		let report = build_report(&groups, &probe);
 		assert!(!report.any_short, "unknown isn't a failure");
-		assert_eq!(report.expectations[0].instances[0].version_status, "unknown");
+		assert_eq!(
+			report.expectations[0].instances[0].version_status,
+			"unknown"
+		);
 	}
 
 	#[test]

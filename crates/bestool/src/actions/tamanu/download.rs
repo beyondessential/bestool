@@ -1,13 +1,14 @@
 use std::path::{Path, PathBuf};
 
+use bes_errors::Result;
 use binstalk_downloader::download::{Download, PkgFmt};
 use clap::Parser;
-use miette::{bail, IntoDiagnostic, Result};
+use snafu::{ResultExt as _, whatever};
 
 use crate::{
 	actions::{
-		tamanu::artifacts::{get_artifacts, Platform},
 		Context,
+		tamanu::artifacts::{Platform, get_artifacts},
 	},
 	download::client,
 };
@@ -69,7 +70,7 @@ pub async fn run(args: DownloadArgs, _ctx: Context) -> Result<()> {
 	} = args;
 
 	if platform == Platform::Match("container".into()) {
-		bail!("Cannot download container artifacts");
+		whatever!("Cannot download container artifacts");
 	}
 
 	let artifact_type = match kind.to_ascii_lowercase().as_str() {
@@ -84,7 +85,7 @@ pub async fn run(args: DownloadArgs, _ctx: Context) -> Result<()> {
 		.into_iter()
 		.find(|artifact| artifact.artifact_type == artifact_type)
 	else {
-		bail!("No such artifact found");
+		whatever!("No such artifact found");
 	};
 
 	if url_only {
@@ -111,7 +112,7 @@ pub async fn run(args: DownloadArgs, _ctx: Context) -> Result<()> {
 			)
 		));
 		if file.exists() {
-			bail!("{file:?} already exists, refusing to overwrite");
+			whatever!("{file:?} already exists, refusing to overwrite");
 		}
 		file
 	} else {
@@ -124,6 +125,6 @@ pub async fn run(args: DownloadArgs, _ctx: Context) -> Result<()> {
 	Download::new(client, artifact.download_url)
 		.and_extract(fmt, &path)
 		.await
-		.into_diagnostic()?;
+		.whatever_context("downloading the artifact")?;
 	Ok(())
 }

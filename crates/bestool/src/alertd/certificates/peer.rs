@@ -24,7 +24,9 @@
 
 use std::net::SocketAddr;
 
-use miette::{Result, miette};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
+
+use bes_errors::Result;
 
 /// The superuser, who may always fetch a certificate.
 const ROOT_UID: u32 = 0;
@@ -61,7 +63,7 @@ pub fn resolve_user(spec: &str) -> Result<u32> {
 	}
 
 	let passwd = std::fs::read_to_string("/etc/passwd")
-		.map_err(|err| miette!("could not read /etc/passwd to resolve {spec:?}: {err}"))?;
+		.with_whatever_context(|_| format!("could not read /etc/passwd to resolve {spec:?}"))?;
 	passwd
 		.lines()
 		.filter_map(|line| {
@@ -71,7 +73,9 @@ pub fn resolve_user(spec: &str) -> Result<u32> {
 			(name == spec).then_some(uid)
 		})
 		.next()
-		.ok_or_else(|| miette!("no user {spec:?} on this host; give a numeric uid instead"))
+		.with_whatever_context(|| {
+			format!("no user {spec:?} on this host; give a numeric uid instead")
+		})
 }
 
 /// Whether the peer of a connection may fetch a certificate.
@@ -93,13 +97,13 @@ pub async fn caller_permitted(
 	// it, and a burst of handshakes multiplies that.
 	let uid = tokio::task::spawn_blocking(move || socket_owner(peer, local))
 		.await
-		.map_err(|err| miette!("looking up the caller's socket did not complete: {err}"))??;
+		.whatever_context("looking up the caller's socket did not complete")??;
 	if permitted.admits(uid) {
 		Ok(())
 	} else {
-		Err(miette!(
+		whatever!(
 			"uid {uid} may not fetch a certificate; configure --permit-cert-user if this is the user the front end runs as"
-		))
+		)
 	}
 }
 
@@ -109,9 +113,9 @@ pub async fn caller_permitted(
 	_peer: SocketAddr,
 	_local: SocketAddr,
 ) -> Result<()> {
-	Err(miette!(
+	whatever!(
 		"identifying the caller of the certificate endpoint is not implemented on this platform"
-	))
+	)
 }
 
 /// The uid owning the socket at the far end of this connection.
@@ -143,9 +147,7 @@ fn socket_owner(peer: SocketAddr, local: SocketAddr) -> Result<u32> {
 			return Ok(uid);
 		}
 	}
-	Err(miette!(
-		"could not find the caller's socket ({peer} -> {local}) in the kernel's table"
-	))
+	whatever!("could not find the caller's socket ({peer} -> {local}) in the kernel's table")
 }
 
 /// `TCP_ESTABLISHED`, as the kernel's table spells it.

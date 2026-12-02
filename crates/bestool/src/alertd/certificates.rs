@@ -27,34 +27,24 @@ use std::{
 	time::Duration,
 };
 
+use bes_errors::{AppError, Result, one_line};
 use bestool_alertd::ownership::{self, CaddySites, HostApplication, Ownership};
 use bestool_canopy::{
+	CanopyClient,
 	certificates::{self as certs, KeyPair, KeyStore, StoredRefusal},
 	names::{AppEntitlement, Entitlement, Refusal, RefusalKind},
 	schema::{ApplicationType, RegisterNameArgs, RegisteredName, RequestCertificateArgs},
 };
 use futures::future::BoxFuture;
 use jiff::Timestamp;
-use miette::{IntoDiagnostic as _, Result, WrapErr as _, miette};
 use serde_json::{Value, json};
+use snafu::{FromString as _, OptionExt as _, ResultExt as _, whatever};
 use tokio::sync::{Mutex, RwLock};
 use tracing::{debug, info, warn};
 
 use crate::alertd::{
 	BackgroundTask, TaskContext, TaskEndpoint, TaskEndpointResponse, tasks::TaskEndpointHandler,
 };
-
-/// A report's whole cause chain, joined.
-///
-/// A bare `Display` gives only the outermost wrap — "asking canopy what this
-/// server may do" — which says what was being done and nothing about what went
-/// wrong. What an operator needs is the cause underneath it.
-fn why(err: &miette::Report) -> String {
-	err.chain()
-		.map(ToString::to_string)
-		.collect::<Vec<_>>()
-		.join(": ")
-}
 
 pub mod delivery;
 pub mod peer;
@@ -200,14 +190,14 @@ fn permit(
 					.iter()
 					.filter_map(|app| app.type_slug.as_deref())
 					.collect();
-				return Err(miette!(
+				whatever!(
 					"this machine hosts no {t} application; it hosts {}",
 					if hosted.is_empty() {
 						"none canopy knows of".to_owned()
 					} else {
 						hosted.join(", ")
 					}
-				));
+				);
 			}
 		},
 		None => None,
@@ -215,34 +205,39 @@ fn permit(
 	match named {
 		Some((application_type, app)) => {
 			if app.paused {
-				return Err(miette!(
+				whatever!(
 					"the {application_type} application is paused in canopy; nothing is asked for until the pause is lifted"
-				));
+				);
 			}
 			if !grant.held_by(app) {
-				return Err(miette!(
+				whatever!(
 					"the {application_type} application may not {}",
 					grant.describe()
-				));
+				);
 			}
 			if !app.covers(name) {
-				return Err(miette!(
+				whatever!(
 					"{name} is not within a domain the {application_type} application's group controls"
-				));
+				);
 			}
 		}
 		None => {
 			if !grant.held_by_any(entitlement) {
-				return Err(miette!("this server may not {}", grant.describe()));
+				whatever!("this server may not {}", grant.describe());
 			}
 			if !entitlement.covers(name) {
-				return Err(miette!(
-					"{name} is not within a domain this server's group controls"
-				));
+				whatever!("{name} is not within a domain this server's group controls");
 			}
 		}
 	}
 	Ok(())
+}
+
+/// The canopy client, which a host that is not enrolled has none of.
+fn enrolled(ctx: &TaskContext) -> Result<&CanopyClient> {
+	ctx.canopy_client
+		.as_deref()
+		.whatever_context("no canopy client; this host is not enrolled")
 }
 
 /// The order state a DNS name canopy refused shows as.
@@ -267,11 +262,11 @@ struct Target {
 struct Failure {
 	/// How canopy refused, where it answered with a refusal.
 	refusal: Option<Refusal>,
-	report: miette::Report,
+	report: AppError,
 }
 
-impl From<miette::Report> for Failure {
-	fn from(report: miette::Report) -> Self {
+impl From<AppError> for Failure {
+	fn from(report: AppError) -> Self {
 		Self {
 			refusal: None,
 			report,
@@ -459,9 +454,9 @@ impl CertificateState {
 		{
 			let mut explicit = self.explicit.lock().await;
 			if explicit.len() >= EXPLICIT_LIMIT && !explicit.contains_key(name) {
-				return Err(miette!(
+				whatever!(
 					"{EXPLICIT_LIMIT} DNS names requested by command are already being collected; no more can be requested until some are"
-				));
+				);
 			}
 			explicit.insert(name.to_owned(), application_type);
 		}
@@ -480,7 +475,9 @@ impl CertificateState {
 		}
 		match certs::store_requests(&self.dir, &now).await {
 			Ok(()) => *persisted = now,
-			Err(err) => warn!(%err, "could not keep the DNS names requested by command"),
+			Err(err) => {
+				warn!(err = %one_line(&err), "could not keep the DNS names requested by command")
+			}
 		}
 	}
 
@@ -494,8 +491,12 @@ impl CertificateState {
 			return Ok(());
 		}
 
-		let store = certs::load_keys(&self.dir).await?;
-		let chains = certs::load_chains(&self.dir).await?;
+		let store = certs::load_keys(&self.dir)
+			.await
+			.whatever_context("loading the certificate keys")?;
+		let chains = certs::load_chains(&self.dir)
+			.await
+			.whatever_context("loading the held chains")?;
 
 		let mut held = self.held.write().await;
 		for (name, chain) in chains {
@@ -595,7 +596,7 @@ impl CertificateState {
 		}
 		match certs::store_refusals(&self.dir, &now).await {
 			Ok(()) => *persisted = now,
-			Err(err) => warn!(%err, "could not keep the refusals canopy gave"),
+			Err(err) => warn!(err = %one_line(&err), "could not keep the refusals canopy gave"),
 		}
 	}
 
@@ -667,15 +668,11 @@ impl CertificateState {
 
 	/// Ask canopy what this server may do, and keep the answer.
 	async fn refresh_entitlement(&self, ctx: &TaskContext) -> Result<Entitlement> {
-		let client = ctx
-			.canopy_client
-			.as_ref()
-			.ok_or_else(|| miette!("no canopy client; this host is not enrolled"))?;
+		let client = enrolled(ctx)?;
 		let wire = client
 			.names_entitlements()
 			.await
-			.into_diagnostic()
-			.wrap_err("asking canopy what this server may do")?;
+			.whatever_context("asking canopy what this server may do")?;
 		let entitlement = Entitlement::from_wire(&wire);
 		*self.entitlement.write().await = Some(entitlement.clone());
 		Ok(entitlement)
@@ -759,14 +756,16 @@ impl CertificateState {
 					"canopy needs an operator to act on this DNS name"
 				);
 			}
-			_ => warn!(name = target.name, err = %why(&report), "could not collect a certificate"),
+			_ => {
+				warn!(name = target.name, err = %one_line(&report), "could not collect a certificate")
+			}
 		}
 
 		let mut orders = self.orders.write().await;
 		let order = orders.entry(target.name.clone()).or_default();
 		order.application_type = Some(target.application_type.clone());
 		order.asked_at = Some(now);
-		order.last_error = Some(why(&report));
+		order.last_error = Some(one_line(&report).to_string());
 		// A failure that is not an answer about the DNS name leaves what canopy
 		// last said standing.
 		//
@@ -887,7 +886,7 @@ impl CertificateState {
 		let sites = match delivery::caddy_sites().await {
 			Ok(sites) => sites,
 			Err(err) => {
-				warn!(%err, "could not read Caddy's configuration; ordering only DNS names requested by command");
+				warn!(err = %one_line(&err), "could not read Caddy's configuration; ordering only DNS names requested by command");
 				return (self.explicit_targets(entitlement).await, false);
 			}
 		};
@@ -1012,13 +1011,9 @@ impl CertificateState {
 	/// holds rather than ordered again.
 	async fn collect_one(&self, ctx: &TaskContext, target: &Target) -> Result<(), Failure> {
 		let name = target.name.as_str();
-		let client = ctx
-			.canopy_client
-			.as_ref()
-			.ok_or_else(|| miette!("no canopy client; this host is not enrolled"))?;
+		let client = enrolled(ctx)?;
 
-		let key = self.key_for(name).await?;
-		let csr = certs::signing_request(name, &key)?;
+		let csr = self.signing_request(name).await?;
 		let answer = match client
 			.certificates_request(
 				&RequestCertificateArgs::builder()
@@ -1032,10 +1027,10 @@ impl CertificateState {
 			Ok(answer) => answer,
 			Err(err) => {
 				let refusal = Refusal::from_error(&err);
-				let report = Result::<(), _>::Err(err)
-					.into_diagnostic()
-					.wrap_err_with(|| format!("asking canopy to certify {name}"))
-					.unwrap_err();
+				let report = AppError::with_source(
+					Box::new(err),
+					format!("asking canopy to certify {name}"),
+				);
 				return Err(Failure { refusal, report });
 			}
 		};
@@ -1092,29 +1087,40 @@ impl CertificateState {
 		Ok(())
 	}
 
+	/// A signing request for `name`, under the key held for it.
+	async fn signing_request(&self, name: &str) -> Result<String> {
+		let key = self.key_for(name).await?;
+		certs::signing_request(name, &key)
+			.with_whatever_context(|_| format!("building a signing request for {name}"))
+	}
+
 	/// The key for `name`, generating and storing one where there is none.
 	async fn key_for(&self, name: &str) -> Result<KeyPair> {
 		let mut keys = self.keys.lock().await;
 		let store = keys.get_or_insert_with(KeyStore::default);
 		if let Some(key) = store.key(name) {
-			return key;
+			return key.with_whatever_context(|_| format!("reading the key for {name}"));
 		}
 
-		let key = certs::generate_key()?;
+		let key = certs::generate_key().whatever_context("generating a key")?;
 		store.replace(name, &key);
-		certs::store_keys(&self.dir, store).await?;
+		certs::store_keys(&self.dir, store)
+			.await
+			.whatever_context("storing the certificate keys")?;
 		info!(name, "generated a key for this name");
 		Ok(key)
 	}
 
 	/// Replace the key held for `name`, and drop what it covered.
 	async fn replace_key(&self, name: &str) -> Result<()> {
-		let key = certs::generate_key()?;
+		let key = certs::generate_key().whatever_context("generating a key")?;
 		{
 			let mut keys = self.keys.lock().await;
 			let store = keys.get_or_insert_with(KeyStore::default);
 			store.replace(name, &key);
-			certs::store_keys(&self.dir, store).await?;
+			certs::store_keys(&self.dir, store)
+				.await
+				.whatever_context("storing the certificate keys")?;
 		}
 		// The chain covered the condemned key, so it goes with it.
 		self.drop_held(name).await
@@ -1132,7 +1138,9 @@ impl CertificateState {
 			let keys = self.keys.lock().await;
 			keys.as_ref()
 				.and_then(|store| store.key_pem(name).map(ToOwned::to_owned))
-				.ok_or_else(|| miette!("collected a chain for {name} with no key to serve it"))?
+				.with_whatever_context(|| {
+					format!("collected a chain for {name} with no key to serve it")
+				})?
 		};
 
 		let replacing = self
@@ -1141,7 +1149,9 @@ impl CertificateState {
 			.await
 			.get(name)
 			.is_some_and(|held| held.chain != chain);
-		certs::store_chain(&self.dir, name, &chain).await?;
+		certs::store_chain(&self.dir, name, &chain)
+			.await
+			.with_whatever_context(|_| format!("storing the chain for {name}"))?;
 		self.held.write().await.insert(
 			name.to_owned(),
 			Held {
@@ -1163,7 +1173,9 @@ impl CertificateState {
 	/// Take a name's chain out of service and off the disk.
 	async fn drop_held(&self, name: &str) -> Result<()> {
 		self.held.write().await.remove(name);
-		certs::forget_chain(&self.dir, name).await?;
+		certs::forget_chain(&self.dir, name)
+			.await
+			.with_whatever_context(|_| format!("forgetting the chain for {name}"))?;
 		Ok(())
 	}
 
@@ -1246,7 +1258,7 @@ impl CertificateState {
 		application_type: Option<&str>,
 		addresses: Vec<String>,
 	) -> Result<RegisteredName> {
-		certs::plausible_name(name)?;
+		certs::plausible_name(name).whatever_context("checking the DNS name")?;
 		// The daemon is the component holding the DNS grant, so it is where an
 		// address is tested rather than at whichever client happened to call:
 		// canopy publishes what it is given, and the CLI is not the only way
@@ -1258,14 +1270,13 @@ impl CertificateState {
 				address
 					.parse::<std::net::IpAddr>()
 					.map(|parsed| parsed.to_string())
-					.map_err(|_| miette!("{address:?} is not an IP address"))
+					.map_err(|_| {
+						AppError::without_source(format!("{address:?} is not an IP address"))
+					})
 			})
 			.collect::<Result<Vec<String>>>()?;
 
-		let client = ctx
-			.canopy_client
-			.as_ref()
-			.ok_or_else(|| miette!("no canopy client; this host is not enrolled"))?;
+		let client = enrolled(ctx)?;
 
 		let entitlement = self.entitlement(ctx).await?;
 		permit(&entitlement, name, application_type, Grant::Dns)?;
@@ -1281,8 +1292,7 @@ impl CertificateState {
 					.build(),
 			)
 			.await
-			.into_diagnostic()
-			.wrap_err_with(|| format!("registering {name} with canopy"))?;
+			.with_whatever_context(|_| format!("registering {name} with canopy"))?;
 
 		// The registration changed what canopy holds for this server, so the
 		// cached answer is stale.
@@ -1372,7 +1382,7 @@ impl BackgroundTask for CanopyNames {
 			// Chains are loaded whatever else happens, so a restart serves what
 			// it held even where canopy cannot be reached at all.
 			if let Err(err) = self.state.load_from_disk().await {
-				warn!(%err, "could not load the chains this host holds");
+				warn!(err = %one_line(&err), "could not load the chains this host holds");
 			}
 
 			if !self.state.pass_due().await {
@@ -1391,8 +1401,9 @@ impl BackgroundTask for CanopyNames {
 					*self.state.last_error.write().await = None;
 				}
 				Err(err) => {
-					warn!(%err, "certificate collection pass failed");
-					*self.state.last_error.write().await = Some(why(&err));
+					warn!(err = %one_line(&err), "certificate collection pass failed");
+					let why = one_line(&err).to_string();
+					*self.state.last_error.write().await = Some(why);
 				}
 			}
 			if steady {
@@ -1417,7 +1428,7 @@ impl BackgroundTask for CanopyNames {
 			guarded_endpoint("request", self.state.clone(), |state, ctx| {
 				Box::pin(async move {
 					let name = required(&ctx, "name")?;
-					certs::plausible_name(&name)?;
+					certs::plausible_name(&name).whatever_context("checking the DNS name")?;
 					let name = name.to_ascii_lowercase();
 					// A DNS name cannot be attributed from Caddy's configuration
 					// ahead of its site, so the command says which application it is
@@ -1453,9 +1464,9 @@ impl BackgroundTask for CanopyNames {
 					// like a publish that had worked. Withdrawing is its own
 					// endpoint, asked for deliberately.
 					if addresses.is_empty() {
-						return Err(miette!(
+						whatever!(
 							"registering {name} needs at least one address; use dns-withdraw to take its records down"
-						));
+						);
 					}
 					let application_type = required(&ctx, "type")?;
 					let answer = state
@@ -1492,7 +1503,7 @@ fn required(ctx: &TaskContext, key: &str) -> Result<String> {
 		.get(key)
 		.filter(|value| !value.is_empty())
 		.cloned()
-		.ok_or_else(|| miette!("this endpoint needs a `{key}` query parameter"))
+		.with_whatever_context(|| format!("this endpoint needs a `{key}` query parameter"))
 }
 
 /// Wire one endpoint, turning a failure into a 400 with its message.
@@ -1533,7 +1544,7 @@ fn wrap(
 				Ok(value) => TaskEndpointResponse::Json(value),
 				Err(err) => TaskEndpointResponse::Error {
 					status: 400,
-					message: why(&err),
+					message: one_line(&err).to_string(),
 				},
 			}
 		})
@@ -1663,7 +1674,9 @@ mod tests {
 				kind,
 				reason: reason.into(),
 			}),
-			report: miette!("asking canopy to certify: canopy returned 403 Forbidden: {reason}"),
+			report: AppError::without_source(format!(
+				"asking canopy to certify: canopy returned 403 Forbidden: {reason}"
+			)),
 		}
 	}
 
@@ -2078,9 +2091,9 @@ mod tests {
 			.await
 			.unwrap_err();
 		assert!(
-			why(&err).contains("not-an-address"),
+			one_line(&err).to_string().contains("not-an-address"),
 			"the offending value must be named: {}",
-			why(&err)
+			one_line(&err)
 		);
 
 		// Well-formed addresses get past the parse and fail for the reason they
@@ -2094,7 +2107,11 @@ mod tests {
 			)
 			.await
 			.unwrap_err();
-		assert!(!why(&err).contains("is not an IP address"), "{}", why(&err));
+		assert!(
+			!one_line(&err).to_string().contains("is not an IP address"),
+			"{}",
+			one_line(&err)
+		);
 	}
 
 	/// A grant withdrawn under an incident, and a pause, both stop new requests
@@ -2732,7 +2749,7 @@ mod tests {
 				&target("app.example.com"),
 				Failure {
 					refusal: None,
-					report: miette!("reaching canopy: timed out"),
+					report: AppError::without_source("reaching canopy: timed out".into()),
 				},
 				Timestamp::now(),
 			)
@@ -2766,7 +2783,7 @@ mod tests {
 				&target("app.example.com"),
 				Failure {
 					refusal: None,
-					report: miette!("reaching canopy: timed out"),
+					report: AppError::without_source("reaching canopy: timed out".into()),
 				},
 				Timestamp::now(),
 			)

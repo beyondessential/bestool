@@ -1,16 +1,18 @@
+use bes_errors::Result;
 use clap::Parser;
-use miette::{Result, bail};
+use snafu::ResultExt as _;
 
 use bestool_tamanu::{
 	seedling,
-	services::{self, ExpectedState, Expectation, Supervisor},
+	services::{self, Expectation, ExpectedState, Supervisor},
 };
 
 use crate::actions::{
 	Context,
-	tamanu::{on_seedling, 
+	tamanu::{
 		TamanuArgs,
 		lifecycle::{self, Instance, WaitForDb},
+		on_seedling,
 	},
 };
 
@@ -38,14 +40,17 @@ pub async fn run(args: StopArgs, ctx: Context) -> Result<()> {
 			let app = on_seedling::app(&ctl, None).await?;
 			return on_seedling::stop(&app, &ctl, &args.names).await;
 		}
-		seedling::Reach::Unreachable(why) => bail!("{why}"),
+		seedling::Reach::Unreachable(why) => {
+			return Err(why).whatever_context("connecting to the Seedling daemon");
+		}
 		seedling::Reach::Host => {}
 	}
 
 	let (supervisor, expectations) =
 		lifecycle::config_and_expectations(tamanu, WaitForDb::No).await?;
 	let names: Vec<&str> = args.names.iter().map(String::as_str).collect();
-	let matched = services::match_names(&expectations, &names, false)?;
+	let matched = services::match_names(&expectations, &names, false)
+		.whatever_context("matching service names")?;
 	lifecycle::warn_unknown_expectations(&matched);
 	let discovered = lifecycle::discover(supervisor).await?;
 	let groups = lifecycle::group_by_expectation(supervisor, &matched, &discovered);
@@ -64,10 +69,7 @@ pub async fn run(args: StopArgs, ctx: Context) -> Result<()> {
 	Ok(())
 }
 
-fn plan_stop(
-	supervisor: Supervisor,
-	groups: &[(&Expectation, Vec<Instance>)],
-) -> Vec<String> {
+fn plan_stop(supervisor: Supervisor, groups: &[(&Expectation, Vec<Instance>)]) -> Vec<String> {
 	let mut targets = Vec::new();
 	for (exp, instances) in groups {
 		if exp.state != ExpectedState::Up {
@@ -86,4 +88,3 @@ fn plan_stop(
 	}
 	targets
 }
-
