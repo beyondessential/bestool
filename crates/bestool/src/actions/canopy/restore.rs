@@ -29,7 +29,13 @@ use bestool_canopy::{
 };
 use bestool_kopia::{
 	CacheProfile, RunAs, S3KopiaEnv, Snapshot, args_snapshot_list, args_snapshot_restore,
-	build_kopia_command_with_s3, find_kopia_binary, proxy::TrafficStats,
+	build_kopia_command_with_s3,
+	canopy::{
+		ProgressReporter, connect_repo, run_kopia, run_kopia_visible, spawn_proxy,
+		transient_config_dir, trim_error,
+	},
+	find_kopia_binary,
+	proxy::TrafficStats,
 };
 use clap::Parser;
 use snafu::{OptionExt as _, ResultExt as _, whatever};
@@ -37,9 +43,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::backup::{
-	base_url_of, build_client, config, connect_repo, hold, load_registration, method::RestoreOpts,
-	progress::ProgressReporter, run_kopia, run_kopia_visible, spawn_proxy, transient_config_dir,
-	trim_error,
+	base_url_of, build_client, config, hold, load_registration, method::RestoreOpts,
 };
 use crate::actions::Context;
 

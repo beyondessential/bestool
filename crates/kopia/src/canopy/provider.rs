@@ -12,19 +12,22 @@ use bestool_canopy::{
 	CanopyClient,
 	schema::{BackupCredentialsArgs, BackupPurpose, CredentialProcessOutput},
 };
-use bestool_kopia::proxy::{BoxError, CredentialProvider, Credentials};
-use futures::future::BoxFuture;
 use jiff::{Timestamp, ToSpan};
 use tokio::sync::Mutex;
 use uuid::Uuid;
+
+use crate::proxy::{BoxError, CredentialProvider, Credentials};
 
 /// Refresh creds this far ahead of their `Expiration`.
 const REFRESH_MARGIN_MINUTES: i64 = 2;
 
 /// Fetches a fresh set of creds from Canopy. Boxed so the provider is testable
 /// without a live `CanopyClient`.
-type Refresher =
-	Arc<dyn Fn() -> BoxFuture<'static, Result<CredentialProcessOutput, String>> + Send + Sync>;
+type Refresher = Arc<
+	dyn Fn() -> Pin<Box<dyn Future<Output = Result<CredentialProcessOutput, String>> + Send>>
+		+ Send
+		+ Sync,
+>;
 
 /// A [`CredentialProvider`] that draws backup credentials from Canopy.
 pub struct CanopyCredentialProvider {

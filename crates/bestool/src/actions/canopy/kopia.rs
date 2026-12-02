@@ -12,14 +12,14 @@ use std::path::PathBuf;
 use bes_errors::Result;
 use bestool_canopy::{TargetOutcome, schema::BackupPurpose};
 use bestool_kopia::{
-	CacheProfile, RunAs, S3KopiaEnv, build_kopia_command_with_s3, find_kopia_binary,
+	CacheProfile, RunAs, S3KopiaEnv, build_kopia_command_with_s3,
+	canopy::{connect_repo, spawn_proxy, transient_config_dir},
+	find_kopia_binary,
 };
 use clap::{Parser, ValueEnum};
 use snafu::{OptionExt as _, ResultExt as _, whatever};
 
-use super::backup::{
-	base_url_of, build_client, connect_repo, load_registration, spawn_proxy, transient_config_dir,
-};
+use super::backup::{base_url_of, build_client, load_registration};
 use crate::actions::Context;
 
 /// Run a kopia command against Canopy's repository.

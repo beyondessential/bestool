@@ -35,6 +35,8 @@ pub use self::cache::{Error as CacheError, *};
 #[cfg(feature = "barman")]
 pub mod barman;
 mod cache;
+#[cfg(feature = "canopy")]
+pub mod canopy;
 pub mod progress;
 #[cfg(feature = "proxy")]
 pub mod proxy;
