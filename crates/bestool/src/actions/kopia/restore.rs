@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use bes_errors::Result;
 use bestool_kopia::{SnapshotSelectorArgs, format_snapshot_line, human_bytes};
 use clap::Parser;
-use miette::{Context as _, IntoDiagnostic as _, Result, bail};
+use snafu::{ResultExt as _, whatever};
 use sysinfo::Disks;
 use tracing::{info, warn};
 
@@ -61,12 +62,12 @@ pub async fn run(args: RestoreArgs, ctx: Context) -> Result<()> {
 
 	let chosen = args
 		.selector
-		.resolve(&bin, current_hostname(), "Choose a snapshot to restore")?;
+		.resolve(&bin, current_hostname(), "Choose a snapshot to restore")
+		.whatever_context("choosing a snapshot")?;
 
 	if args.json {
 		serde_json::to_writer_pretty(std::io::stdout().lock(), &chosen)
-			.into_diagnostic()
-			.wrap_err("emitting JSON")?;
+			.whatever_context("emitting JSON")?;
 		println!();
 	}
 
@@ -107,7 +108,7 @@ fn check_disk_space(destination: &Path, snapshot_size: Option<i64>) -> Result<()
 	};
 
 	if size as u64 > free {
-		bail!(
+		whatever!(
 			"snapshot is {} but only {} free at {} — pass --no-space-check to proceed anyway (kopia dedup can mean the actual on-disk size is smaller)",
 			human_bytes(size),
 			human_bytes(free as i64),
@@ -167,8 +168,7 @@ fn invoke_kopia_restore(
 
 	let status = cmd
 		.status()
-		.into_diagnostic()
-		.wrap_err_with(|| format!("invoking {}", bin.display()))?;
+		.with_whatever_context(|_| format!("invoking {}", bin.display()))?;
 	if !status.success() {
 		std::process::exit(status.code().unwrap_or(1));
 	}

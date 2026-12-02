@@ -4,17 +4,18 @@
 //! this subcommand share one implementation; leaf commands import the
 //! pieces they need from `bestool_kopia` directly.
 
+use bes_errors::Result;
 use bestool_kopia::{Elevation, LINUX_KOPIA_USER, find_kopia_binary, linux_elevation};
-use miette::{Result, miette};
+use snafu::{OptionExt as _, whatever};
 use tracing::debug;
 
 use super::KopiaArgs;
 
 /// Resolve the kopia binary to invoke, honouring `--kopia-bin` on `KopiaArgs`.
 pub fn kopia_binary(args: &KopiaArgs) -> Result<std::path::PathBuf> {
-	find_kopia_binary(args.kopia_bin.as_deref()).ok_or_else(|| {
-		miette!("could not find a `kopia` binary in PATH; install kopia or pass --kopia-bin")
-	})
+	find_kopia_binary(args.kopia_bin.as_deref()).whatever_context(
+		"could not find a `kopia` binary in PATH; install kopia or pass --kopia-bin",
+	)
 }
 
 /// Current host's name, used as the default `--source-host` filter by the
@@ -63,15 +64,16 @@ pub fn maybe_reexec_as_kopia(args: &KopiaArgs) -> Result<()> {
 fn exec_as_kopia(mut cmd: std::process::Command) -> Result<()> {
 	use std::os::unix::process::CommandExt;
 
+	use snafu::ResultExt as _;
+
 	let argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
 	let Some((exe, rest)) = argv.split_first() else {
-		return Err(miette!("no argv to re-exec"));
+		whatever!("no argv to re-exec");
 	};
 	cmd.arg(exe).args(rest);
 	cmd.env("HOME", bestool_kopia::LINUX_KOPIA_HOME);
 	cmd.env_remove("XDG_CACHE_HOME");
-	let err = cmd.exec();
-	Err(miette!("failed to re-exec as the kopia user: {err}"))
+	Err(cmd.exec()).whatever_context("failed to re-exec as the kopia user")
 }
 
 /// `setpriv --reuid <user> --regid <user> --init-groups -- <argv>` (root drops
@@ -85,7 +87,7 @@ fn exec_under_setpriv(user: &str) -> Result<()> {
 
 #[cfg(not(unix))]
 fn exec_under_setpriv(_user: &str) -> Result<()> {
-	Err(miette!("setpriv re-exec only supported on Unix"))
+	whatever!("setpriv re-exec only supported on Unix")
 }
 
 /// `sudo -u <user> -- <argv>` (non-root escalation).
@@ -98,5 +100,5 @@ fn exec_under_sudo(user: &str) -> Result<()> {
 
 #[cfg(not(unix))]
 fn exec_under_sudo(_user: &str) -> Result<()> {
-	Err(miette!("sudo re-exec only supported on Unix"))
+	whatever!("sudo re-exec only supported on Unix")
 }

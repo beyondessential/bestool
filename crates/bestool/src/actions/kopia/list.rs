@@ -1,11 +1,12 @@
+use bes_errors::Result;
 use bestool_kopia::{
-	Snapshot, build_filter, fetch_snapshots, format_tags, format_taken, human_bytes, parse_tag_kv,
-	parse_tags, short_id,
+	InvalidTag, Snapshot, build_filter, fetch_snapshots, format_tags, format_taken, human_bytes,
+	parse_tag_kv, parse_tags, short_id,
 };
 use clap::Parser;
 use comfy_table::{ContentArrangement, Table, modifiers::UTF8_ROUND_CORNERS, presets::UTF8_FULL};
 use jiff::Timestamp;
-use miette::{Context as _, IntoDiagnostic as _, Result};
+use snafu::ResultExt as _;
 
 use super::{
 	KopiaArgs,
@@ -45,7 +46,7 @@ pub struct ListArgs {
 	pub json: bool,
 }
 
-fn parse_tag_arg(s: &str) -> Result<String, String> {
+fn parse_tag_arg(s: &str) -> Result<String, InvalidTag> {
 	parse_tag_kv(s).map(|_| s.to_string())
 }
 
@@ -53,7 +54,8 @@ pub async fn run(args: ListArgs, ctx: Context) -> Result<()> {
 	let kopia = ctx.require::<KopiaArgs>();
 	let bin = kopia_binary(kopia)?;
 
-	let snapshots = fetch_snapshots(&bin, &parse_tags(&args.tags)?)?;
+	let tags = parse_tags(&args.tags).whatever_context("parsing --tag filters")?;
+	let snapshots = fetch_snapshots(&bin, &tags).whatever_context("listing snapshots")?;
 
 	let filter = build_filter(
 		args.all,
@@ -62,15 +64,15 @@ pub async fn run(args: ListArgs, ctx: Context) -> Result<()> {
 		args.path,
 		args.since.as_deref(),
 		args.limit,
-	)?;
+	)
+	.whatever_context("building the snapshot filter")?;
 
 	let now = Timestamp::now();
 	let matches = filter.apply(&snapshots, now);
 
 	if args.json {
 		serde_json::to_writer_pretty(std::io::stdout().lock(), &matches)
-			.into_diagnostic()
-			.wrap_err("emitting JSON")?;
+			.whatever_context("emitting JSON")?;
 		println!();
 	} else {
 		render_table(&matches);
