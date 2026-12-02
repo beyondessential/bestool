@@ -24,8 +24,9 @@ pub enum Unlock {
 	Tpm,
 	/// A key file, which sits on the machine's own disk.
 	Keyfile,
-	Passphrase,
-	/// No entry names the volume, or the table could not be read.
+	/// No entry names the volume, the table could not be read, or the entry
+	/// leaves the unlock to a script, a token or a prompt, which it cannot tell
+	/// apart.
 	Unknown,
 }
 
@@ -34,7 +35,6 @@ impl Unlock {
 		match self {
 			Self::Tpm => "tpm",
 			Self::Keyfile => "keyfile",
-			Self::Passphrase => "passphrase",
 			Self::Unknown => "unknown",
 		}
 	}
@@ -138,7 +138,7 @@ fn instance(fs: &Filesystem) -> Instance {
 fn ec2_skip() -> Check {
 	Check::skip(
 		NAME,
-		"storage is encrypted by the cloud provider",
+		"encryption is the cloud provider's, not visible from the machine",
 		"on EC2 the volumes are encrypted beneath the machine, where it cannot be read",
 	)
 }
@@ -291,7 +291,7 @@ mod linux {
 				return Unlock::Unknown;
 			}
 			return match key {
-				"none" | "-" => Unlock::Passphrase,
+				"none" | "-" => Unlock::Unknown,
 				_ => Unlock::Keyfile,
 			};
 		}
@@ -352,13 +352,14 @@ mod windows {
 			return Err(super::ec2_skip());
 		}
 		let mut found: Vec<Filesystem> = Vec::new();
-		for drive in paths.iter().filter_map(|p| drive_of(&p.to_string_lossy())) {
-			let mount = format!("{drive}\\");
+		for path in paths {
+			let path = path.to_string_lossy();
+			let (mount, reading) = match drive_of(&path) {
+				Some(drive) => (format!("{drive}\\"), reading_for(&stdout, &drive)),
+				None => (path.into_owned(), Err("not on a drive letter".to_string())),
+			};
 			if !found.iter().any(|fs| fs.mount == mount) {
-				found.push(Filesystem {
-					reading: reading_for(&stdout, &drive),
-					mount,
-				});
+				found.push(Filesystem { reading, mount });
 			}
 		}
 		Ok(found)
@@ -494,7 +495,7 @@ mod tests {
 			token /dev/sde1 none luks,fido2-device=auto\n";
 		assert_eq!(unlock_of(tab, "root"), Unlock::Tpm);
 		assert_eq!(unlock_of(tab, "data"), Unlock::Keyfile);
-		assert_eq!(unlock_of(tab, "home"), Unlock::Passphrase);
+		assert_eq!(unlock_of(tab, "home"), Unlock::Unknown);
 		assert_eq!(unlock_of(tab, "auto"), Unlock::Unknown);
 		assert_eq!(unlock_of(tab, "token"), Unlock::Unknown);
 		assert_eq!(unlock_of(tab, "other"), Unlock::Unknown);
