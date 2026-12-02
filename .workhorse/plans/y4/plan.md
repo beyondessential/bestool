@@ -105,18 +105,17 @@ release-plz versions from the commits; each affected crate needs its breaking bu
 
 rpi-st7789v2-driver's `miette` feature is removed along with its `help` strings; bestool stops enabling it.
 
-## Sequencing (proposed)
+## Sequencing (decided)
 
-miette's `Report` and anyhow's `Error` do not convert into each other (neither implements `std::error::Error`), so converting one crate at a time needs a bridge at every call from an unconverted crate into a converted one, and those bridges lose downcasting.
-Rather than build and then remove those bridges:
+Many small commits, each one kind of change over whatever slice of the code it suits (one module, one pattern across several crates, one helper and its callers), not crate by crate and not one sweeping rewrite.
+Intermediate commits do not have to build: the tree only has to be green at the end of the card, so no temporary bridges between miette's and the new report type are written at crate boundaries.
 
-1. Delete the orphaned psql `error.rs` and `pool.rs`.
-2. One mechanical commit across the workspace: swap the dependency, rewrite imports, `miette::Result` → `anyhow::Result`, `Report` → `anyhow::Error`, `miette!` → `anyhow!`, `wrap_err[_with]` → `[with_]context`, and drop `.into_diagnostic()`, with the hand fixes needed for it to compile folded in. Its message records the rewrite recipe so it can be reviewed as a recipe.
-3. Hand-written follow-ups, one commit each: `PgDatabaseError` rendering, `LogError` and the chain-joining helpers, `{err:?}` → `{err:#}` on reports, the rpi driver feature, algae-cli's doc examples.
-4. Re-check under the current toolchain that `semicolon_in_expressions_from_non_local_macros` no longer fires anywhere, plus clippy, fmt, and a Windows GNU `cargo check` (alertd and bestool have Windows-only modules that use miette).
+Each commit stays reviewable on its own: one kind of rewrite or one hand-written change, with the subject naming which.
+The pieces that are hand-written rather than mechanical each get their own commit: `PgDatabaseError` rendering with annotate-snippets, `LogError` and the chain-joining helpers, `{err:?}` on reports in log lines, the rpi driver's `miette` feature, algae-cli's doc examples, and deleting the orphaned psql files.
+
+At the end: no `semicolon_in_expressions_from_non_local_macros` warnings anywhere, clippy and fmt clean, and a Windows GNU `cargo check` (alertd and bestool have Windows-only modules that use miette).
 
 ## Open questions
 
 - Report type: anyhow, snafu or exn (see the comparison).
 - Library crates: the chosen report type in their public APIs for this card, or typed thiserror errors.
-- Sequencing: workspace-wide mechanical commit as proposed, or per-crate.
