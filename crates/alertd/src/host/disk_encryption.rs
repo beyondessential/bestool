@@ -134,6 +134,15 @@ fn instance(fs: &Filesystem) -> Instance {
 	.with_detail("mountpoint", mount)
 }
 
+#[cfg(any(target_os = "linux", windows))]
+fn ec2_skip() -> Check {
+	Check::skip(
+		NAME,
+		"storage is encrypted by the cloud provider",
+		"on EC2 the volumes are encrypted beneath the machine, where it cannot be read",
+	)
+}
+
 #[cfg(any(target_os = "linux", test))]
 mod linux {
 	use std::{
@@ -152,11 +161,7 @@ mod linux {
 	pub async fn gather(paths: &[PathBuf]) -> Result<Vec<Filesystem>, Check> {
 		let sys = Path::new("/sys");
 		if is_ec2(sys) {
-			return Err(Check::skip(
-				NAME,
-				"storage is encrypted by the cloud provider",
-				"on EC2 the volumes are encrypted beneath the machine, where it cannot be read",
-			));
+			return Err(super::ec2_skip());
 		}
 		let mounts = mountinfo::read().await.map_err(|err| {
 			Check::broken(
@@ -278,6 +283,9 @@ mod linux {
 			if options.split(',').any(|o| o.starts_with("tpm2-device")) {
 				return Unlock::Tpm;
 			}
+			if options.split(',').any(|o| o.starts_with("keyscript=")) {
+				return Unlock::Unknown;
+			}
 			return match key {
 				"none" | "-" => Unlock::Passphrase,
 				_ => Unlock::Keyfile,
@@ -298,10 +306,12 @@ mod windows {
 	#[cfg(windows)]
 	use crate::check::Check;
 
-	/// Prints `absent` when BitLocker is not installed, else `<drive>=<status>`
-	/// per volume, the status being `Win32_EncryptableVolume.ProtectionStatus`.
+	/// Prints `ec2` on an EC2 instance, `absent` when BitLocker is not
+	/// installed, else `<drive>=<status>` per volume, the status being
+	/// `Win32_EncryptableVolume.ProtectionStatus`.
 	#[cfg(windows)]
 	const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
+		if ((Get-CimInstance Win32_ComputerSystem).Manufacturer -eq 'Amazon EC2') { 'ec2'; exit 0 }; \
 		if (-not (Get-CimInstance -Namespace root/cimv2/security -ClassName __NAMESPACE \
 			-Filter \"Name='MicrosoftVolumeEncryption'\")) { 'absent'; exit 0 }; \
 		Get-CimInstance -Namespace root/cimv2/security/microsoftvolumeencryption \
@@ -334,6 +344,9 @@ mod windows {
 			}
 		};
 		let stdout = String::from_utf8_lossy(&output.stdout);
+		if stdout.trim() == "ec2" {
+			return Err(super::ec2_skip());
+		}
 		let mut found: Vec<Filesystem> = Vec::new();
 		for drive in paths.iter().filter_map(|p| drive_of(&p.to_string_lossy())) {
 			let mount = format!("{drive}\\");
@@ -472,10 +485,12 @@ mod tests {
 		let tab = "# <name> <device> <keyfile> <options>\n\
 			root /dev/disk/by-partlabel/root none force,luks,discard,tpm2-device=auto\n\
 			data /dev/sdb1 /etc/luks/data.key luks\n\
-			home /dev/sdc1 none luks\n";
+			home /dev/sdc1 none luks\n\
+			auto /dev/sdd1 none luks,keyscript=/usr/local/bin/unlock\n";
 		assert_eq!(unlock_of(tab, "root"), Unlock::Tpm);
 		assert_eq!(unlock_of(tab, "data"), Unlock::Keyfile);
 		assert_eq!(unlock_of(tab, "home"), Unlock::Passphrase);
+		assert_eq!(unlock_of(tab, "auto"), Unlock::Unknown);
 		assert_eq!(unlock_of(tab, "other"), Unlock::Unknown);
 		assert_eq!(unlock_of("", "root"), Unlock::Unknown);
 	}
