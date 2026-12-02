@@ -7,12 +7,13 @@
 use std::{
 	fs, io,
 	path::{Path, PathBuf},
-	process::Command,
+	process::{Command, ExitStatus},
 	time::{Duration, SystemTime},
 };
 
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
+use snafu::{ResultExt as _, Snafu, ensure};
 use tracing::{debug, info, warn};
 
 /// What a connection is for, which decides how the cache budget is split and
@@ -421,16 +422,46 @@ pub fn stale_caches(
 	Ok(stale)
 }
 
+/// Why sweeping the kopia caches failed.
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("listing {}", root.display()))]
+	ListCaches { root: PathBuf, source: io::Error },
+	#[snafu(display("cannot remove the caches as the kopia user: {reason}"))]
+	Elevate { reason: String },
+	#[snafu(display("could not run {program}"))]
+	Spawn {
+		program: &'static str,
+		source: io::Error,
+	},
+	#[snafu(display("{program} failed ({status}): {stderr}"))]
+	Exit {
+		program: &'static str,
+		status: ExitStatus,
+		stderr: String,
+	},
+	#[snafu(display(
+		"removing {}",
+		failures
+			.iter()
+			.map(|(dir, err)| format!("{}: {err}", dir.display()))
+			.collect::<Vec<_>>()
+			.join("; ")
+	))]
+	RemoveCaches { failures: Vec<(PathBuf, io::Error)> },
+}
+
 /// Remove the caches under `root` that no connection uses any more (see
 /// [`stale_caches`]), returning the ones removed.
-pub fn sweep_caches(root: &Path, current_push: &Path) -> Result<Vec<PathBuf>, String> {
+pub fn sweep_caches(root: &Path, current_push: &Path) -> Result<Vec<PathBuf>, Error> {
 	let stale = stale_caches(
 		root,
 		current_push,
 		config_root().as_deref(),
 		SystemTime::now(),
 	)
-	.map_err(|err| format!("listing {}: {err}", root.display()))?;
+	.context(ListCachesSnafu { root })?;
 	if !stale.is_empty() {
 		info!(count = stale.len(), dirs = ?stale, "removing kopia caches no longer in use");
 		remove_cache_dirs(&stale)?;
@@ -445,7 +476,7 @@ pub fn sweep_caches(root: &Path, current_push: &Path) -> Result<Vec<PathBuf>, St
 /// user first (which also covers root-owned files a restore left), and is then
 /// removed as that user.
 #[cfg(target_os = "linux")]
-fn remove_cache_dirs(dirs: &[PathBuf]) -> Result<(), String> {
+fn remove_cache_dirs(dirs: &[PathBuf]) -> Result<(), Error> {
 	use super::{Elevation, LINUX_KOPIA_USER, canopy_elevation, setpriv_as_kopia, sudo_as_kopia};
 
 	let mut rm = match canopy_elevation() {
@@ -461,47 +492,38 @@ fn remove_cache_dirs(dirs: &[PathBuf]) -> Result<(), String> {
 			setpriv_as_kopia(Path::new("rm"))
 		}
 		Elevation::Sudo => sudo_as_kopia(Path::new("rm"), None),
-		Elevation::Skip(reason) => return Err(reason),
+		Elevation::Skip(reason) => return ElevateSnafu { reason }.fail(),
 	};
 	rm.args(["-rf", "--"]).args(dirs);
 	run(rm, "rm")
 }
 
 #[cfg(not(target_os = "linux"))]
-fn remove_cache_dirs(dirs: &[PathBuf]) -> Result<(), String> {
+fn remove_cache_dirs(dirs: &[PathBuf]) -> Result<(), Error> {
 	remove_in_process(dirs)
 }
 
-fn remove_in_process(dirs: &[PathBuf]) -> Result<(), String> {
-	let errors: Vec<String> = dirs
+fn remove_in_process(dirs: &[PathBuf]) -> Result<(), Error> {
+	let failures: Vec<(PathBuf, io::Error)> = dirs
 		.iter()
-		.filter_map(|dir| {
-			fs::remove_dir_all(dir)
-				.err()
-				.map(|err| format!("{}: {err}", dir.display()))
-		})
+		.filter_map(|dir| fs::remove_dir_all(dir).err().map(|err| (dir.clone(), err)))
 		.collect();
-	if errors.is_empty() {
-		Ok(())
-	} else {
-		Err(errors.join("; "))
-	}
+	ensure!(failures.is_empty(), RemoveCachesSnafu { failures });
+	Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn run(mut cmd: Command, what: &str) -> Result<(), String> {
-	let output = cmd
-		.output()
-		.map_err(|err| format!("could not run {what}: {err}"))?;
-	if output.status.success() {
-		Ok(())
-	} else {
-		Err(format!(
-			"{what} failed ({}): {}",
-			output.status,
-			String::from_utf8_lossy(&output.stderr).trim()
-		))
-	}
+fn run(mut cmd: Command, program: &'static str) -> Result<(), Error> {
+	let output = cmd.output().context(SpawnSnafu { program })?;
+	ensure!(
+		output.status.success(),
+		ExitSnafu {
+			program,
+			status: output.status,
+			stderr: String::from_utf8_lossy(&output.stderr).trim(),
+		}
+	);
+	Ok(())
 }
 
 /// Sweep at 80% of the hard limit, so the hard limit is the backstop rather
@@ -781,7 +803,12 @@ mod tests {
 		remove_in_process(std::slice::from_ref(&there)).unwrap();
 		assert!(!there.exists());
 
-		let err = remove_in_process(&[tmp.path().join("gone")]).unwrap_err();
-		assert!(err.contains("gone"), "{err}");
+		let gone = tmp.path().join("gone");
+		let err = remove_in_process(std::slice::from_ref(&gone)).unwrap_err();
+		assert!(
+			matches!(&err, Error::RemoveCaches { failures } if failures.len() == 1 && failures[0].0 == gone),
+			"{err:?}"
+		);
+		assert!(err.to_string().contains("gone"), "{err}");
 	}
 }
