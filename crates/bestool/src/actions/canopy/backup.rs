@@ -33,7 +33,7 @@ use bes_errors::Result;
 use bestool_canopy::{CanopyClient, DEFAULT_CANOPY_URL, ReqwestTransport, connect_to, registration::Registration};
 use bestool_kopia::RunAs;
 use bestool_kopia::canopy::{
-	BackupRun, ProgressLines, RotationRetry, RunIdentity, SnapshotResult, Source, trim_error,
+	BackupRun, ProgressLines, RotationRetry, RunIdentity, Start, SnapshotResult, Source, trim_error,
 };
 use clap::Parser;
 use reqwest::Url;
@@ -509,7 +509,7 @@ async fn backup_after_start(
 
 	let client = build_client(base_url_of(&reg)?, reg.device_key.as_deref()).await?;
 
-	let Some(run) = BackupRun::start(
+	let run = match BackupRun::start(
 		client,
 		RunIdentity {
 			backup_type,
@@ -520,12 +520,16 @@ async fn backup_after_start(
 		},
 	)
 	.await?
-	else {
-		info!(
-			backup_type,
-			"nothing to do: device not yet authorised for backups"
-		);
-		return Ok(RunEnd::Idle);
+	{
+		Start::Started(run) => run,
+		Start::Dormant(dormant) => {
+			info!(
+				backup_type,
+				reason = %dormant,
+				"nothing to do: device not yet authorised for backups"
+			);
+			return Ok(RunEnd::Idle);
+		}
 	};
 
 	let outcome = run_kopia_backup(def, &run, progress, hold, shared).await;

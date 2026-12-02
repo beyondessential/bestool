@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use bes_errors::Result;
 use bestool_canopy::{
-	CanopyClient, CanopyTransport, TargetOutcome,
+	CanopyClient, CanopyTransport,
 	schema::{BackupPurpose, BackupTarget, ReportArgs, RunOutcome},
 };
 use jiff::Timestamp;
@@ -64,6 +64,75 @@ pub struct Source<'a> {
 	pub run_as: RunAs,
 }
 
+/// What starting a run came to.
+#[expect(
+	clippy::large_enum_variant,
+	reason = "one of these exists per run; boxing the run would only burden the caller"
+)]
+pub enum Start<T: CanopyTransport + 'static> {
+	/// The run is under way.
+	Started(BackupRun<T>),
+	/// Canopy has no backup for this device to take yet.
+	Dormant(Dormant),
+}
+
+/// Why Canopy declined to hand out a backup target, from its problem details.
+///
+/// A 412 means the device belongs to no live machine; a 409 means the machine
+/// belongs to no group, or the group's backup configuration is missing or not
+/// ready.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dormant {
+	/// The HTTP status Canopy answered with.
+	pub status: u16,
+	/// The problem's short title, where the response carried one.
+	pub title: Option<String>,
+	/// The problem's detail for this occurrence, where the response carried one.
+	pub detail: Option<String>,
+}
+
+impl Dormant {
+	/// Read a `/backup-target` error as a dormant outcome, or `None` for any
+	/// error that isn't one.
+	fn from_error(err: &bestool_canopy::Error) -> Option<Self> {
+		let http = err.http()?;
+		if !matches!(
+			http.status,
+			bestool_canopy::http::StatusCode::PRECONDITION_FAILED
+				| bestool_canopy::http::StatusCode::CONFLICT
+		) {
+			return None;
+		}
+		let document: serde_json::Value = serde_json::from_slice(&http.body).unwrap_or_default();
+		let text = |key: &str| {
+			document
+				.get(key)
+				.and_then(|v| v.as_str())
+				.map(str::trim)
+				.filter(|s| !s.is_empty())
+				.map(str::to_owned)
+		};
+		Some(Self {
+			status: http.status.as_u16(),
+			title: text("title"),
+			detail: text("detail"),
+		})
+	}
+}
+
+impl std::fmt::Display for Dormant {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		write!(f, "canopy answered {}", self.status)?;
+		if let Some(title) = &self.title {
+			write!(f, ": {title}")?;
+		}
+		if let Some(detail) = &self.detail {
+			write!(f, " ({detail})")?;
+		}
+		Ok(())
+	}
+}
+
 /// A backup run in flight, over the caller's own Canopy transport `T`: the repository's proxy serving, and progress being
 /// sampled to Canopy.
 ///
@@ -90,25 +159,28 @@ struct OwnedIdentity {
 impl<T: CanopyTransport + 'static> BackupRun<T> {
 	/// Fetch the backup target from Canopy and get ready to snapshot into it.
 	///
-	/// Returns `None` when the device isn't authorised for backups yet: there is
-	/// nothing to do, and nothing to report.
+	/// Returns [`Start::Dormant`] when Canopy says the device isn't authorised for
+	/// backups yet: there is nothing to do, and nothing to report. It carries
+	/// Canopy's reason, so the caller can show an operator why.
 	///
 	/// The returned run is already sampling progress, so do this before preparing
 	/// the source and a slow preparation shows up in Canopy as a run in flight.
 	pub async fn start(
 		client: Arc<CanopyClient<T>>,
 		identity: RunIdentity<'_>,
-	) -> Result<Option<Self>> {
-		let target = match TargetOutcome::from_result(
-			identity
-				.rotation_retry
-				.run("backup target", || client.backup_target())
-				.await,
-		)
-		.whatever_context("fetching the backup target from canopy")?
+	) -> Result<Start<T>> {
+		let target = match identity
+			.rotation_retry
+			.run("backup target", || client.backup_target())
+			.await
 		{
-			TargetOutcome::Dormant => return Ok(None),
-			TargetOutcome::Ready(target) => target,
+			Ok(target) => target,
+			Err(err) => {
+				return match Dormant::from_error(&err) {
+					Some(dormant) => Ok(Start::Dormant(dormant)),
+					None => Err(err).whatever_context("fetching the backup target from canopy"),
+				};
+			}
 		};
 
 		// The proxy serves for the whole run. The run id is carried on every
@@ -136,7 +208,7 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 			Some(cell.clone()),
 		);
 
-		Ok(Some(Self {
+		Ok(Start::Started(Self {
 			client,
 			identity: OwnedIdentity {
 				backup_type: identity.backup_type.to_owned(),
@@ -284,7 +356,7 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 		// outcomes (prepare may succeed and the snapshot then fail); Canopy records it
 		// write-once, so a value already sent on a progress sample still stands.
 		let snapshot_taken_at = self.cell.taken_at();
-		let report = match outcome {
+		match outcome {
 			Ok(snapshot) => ReportArgs::builder()
 				.run_id(self.identity.run_id)
 				.type_(self.identity.backup_type.clone())
@@ -310,8 +382,7 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 				.maybe_s3_received_raw_bytes(s3_received_raw_bytes)
 				.maybe_s3_received_payload_bytes(s3_received_payload_bytes)
 				.build(),
-		};
-		report
+		}
 	}
 }
 
@@ -445,7 +516,41 @@ pub async fn connect_repo(
 
 #[cfg(test)]
 mod tests {
+	use bestool_canopy::CanopyHttpError;
+
 	use super::*;
+
+	fn http_error(status: u16, body: &str) -> bestool_canopy::Error {
+		bestool_canopy::Error::Http(CanopyHttpError {
+			status: bestool_canopy::http::StatusCode::from_u16(status).unwrap(),
+			path: "/backup-target".into(),
+			body: body.to_owned().into(),
+		})
+	}
+
+	#[test]
+	fn dormant_carries_canopys_reason() {
+		let err = http_error(
+			409,
+			r#"{"type":"/errors/x","title":"Machine has no group","detail":"  ","status":409}"#,
+		);
+		let dormant = Dormant::from_error(&err).unwrap();
+		assert_eq!(dormant.status, 409);
+		assert_eq!(dormant.title.as_deref(), Some("Machine has no group"));
+		assert_eq!(dormant.detail, None);
+	}
+
+	#[test]
+	fn dormant_tolerates_an_unreadable_body() {
+		let dormant = Dormant::from_error(&http_error(412, "not json")).unwrap();
+		assert_eq!(dormant.status, 412);
+		assert_eq!(dormant.title, None);
+	}
+
+	#[test]
+	fn other_errors_are_not_dormant() {
+		assert!(Dormant::from_error(&http_error(500, "{}")).is_none());
+	}
 
 	#[test]
 	fn upstream_host_formats() {

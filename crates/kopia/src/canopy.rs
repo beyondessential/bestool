@@ -17,7 +17,7 @@ pub use self::{
 	progress::{ProgressCell, ProgressReporter},
 	provider::CanopyCredentialProvider,
 	retry::{RotationRetry, is_rotation_in_progress},
-	run::{BackupRun, RunIdentity, Source, connect_repo, spawn_proxy},
+	run::{BackupRun, Dormant, RunIdentity, Source, Start, connect_repo, spawn_proxy},
 };
 
 mod exec;
