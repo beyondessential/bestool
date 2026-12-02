@@ -5,8 +5,12 @@
 
 use std::{
 	fs::File,
-	io,
+	io::{self, Read},
 	path::{Path, PathBuf},
+	sync::{
+		Arc,
+		atomic::{AtomicU64, Ordering},
+	},
 };
 
 use futures::stream::{self, StreamExt as _};
@@ -43,6 +47,43 @@ pub enum ArchiveOutcome {
 	},
 }
 
+/// How much of a file [`archive`] has read, across both of its passes over it.
+///
+/// The upload pass reads a file only as fast as the store takes it, so a count
+/// that stops rising means the store has stopped taking the body. Cloning
+/// shares the count.
+#[derive(Debug, Clone, Default)]
+pub struct ReadProgress(Arc<AtomicU64>);
+
+impl ReadProgress {
+	/// Bytes read from the file so far, summed over the checksum pass and the
+	/// upload pass.
+	pub fn bytes(&self) -> u64 {
+		self.0.load(Ordering::Relaxed)
+	}
+
+	fn counting<R>(&self, inner: R) -> Counting<R> {
+		Counting {
+			inner,
+			progress: self.0.clone(),
+		}
+	}
+}
+
+/// Adds what is read through it to a [`ReadProgress`].
+struct Counting<R> {
+	inner: R,
+	progress: Arc<AtomicU64>,
+}
+
+impl<R: Read> Read for Counting<R> {
+	fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+		let read = self.inner.read(buf)?;
+		self.progress.fetch_add(read as u64, Ordering::Relaxed);
+		Ok(read)
+	}
+}
+
 #[derive(Debug, Snafu)]
 #[non_exhaustive]
 pub enum ArchiveError {
@@ -63,7 +104,7 @@ pub enum ArchiveError {
 /// compared by checksum without being downloaded. Otherwise it is read again
 /// to compress, encrypt and upload it in parts, and the upload completes only
 /// if no object has appeared at the key meanwhile. Nothing is written to
-/// local disk.
+/// local disk. `progress` counts the bytes read in both passes.
 ///
 /// When completing is refused but no object is found at the key afterwards,
 /// the upload is tried once more; a second such refusal is a store failure.
@@ -72,6 +113,7 @@ pub async fn archive(
 	server: &ServerName,
 	path: &Path,
 	recipients: &Recipients,
+	progress: &ReadProgress,
 ) -> Result<ArchiveOutcome, ArchiveError> {
 	let file: WalFile = path
 		.file_name()
@@ -80,12 +122,12 @@ pub async fn archive(
 		.context(InvalidNameSnafu { path })?;
 	let key = key(&client.destination().server_root(server), &file);
 
-	let ours = checksums(path, recipients).await?;
+	let ours = checksums(path, recipients, progress).await?;
 	for _ in 0..2 {
 		if let Some(existing) = client.head(&key).await? {
 			return Ok(compare(key, ours, existing.checksums));
 		}
-		if upload(client, &key, path, recipients, &ours).await? == PutOutcome::Created {
+		if upload(client, &key, path, recipients, &ours, progress).await? == PutOutcome::Created {
 			return Ok(ArchiveOutcome::Archived);
 		}
 		tracing::debug!(key, "completing the upload was refused; comparing again");
@@ -99,13 +141,18 @@ pub async fn archive(
 }
 
 /// The file's checksums under every recipient's checksum key.
-async fn checksums(path: &Path, recipients: &Recipients) -> Result<Checksums, ArchiveError> {
+async fn checksums(
+	path: &Path,
+	recipients: &Recipients,
+	progress: &ReadProgress,
+) -> Result<Checksums, ArchiveError> {
 	let source = path.to_owned();
+	let counted = progress.clone();
 	let mut checksummer = recipients.checksummer();
 	transfer::joined(spawn_blocking(move || {
 		io::copy(
 			&mut Tee {
-				inner: File::open(source)?,
+				inner: counted.counting(File::open(source)?),
 				checksummer: &mut checksummer,
 			},
 			&mut io::sink(),
@@ -139,9 +186,10 @@ async fn upload(
 	path: &Path,
 	recipients: &Recipients,
 	ours: &Checksums,
+	progress: &ReadProgress,
 ) -> Result<PutOutcome, ArchiveError> {
 	let upload_id = client.create_multipart_upload(key, ours).await?;
-	let outcome = upload_parts(client, key, &upload_id, path, recipients, ours).await;
+	let outcome = upload_parts(client, key, &upload_id, path, recipients, ours, progress).await;
 	if !matches!(outcome, Ok(PutOutcome::Created))
 		&& let Err(err) = client.abort_multipart_upload(key, &upload_id).await
 	{
@@ -160,15 +208,17 @@ async fn upload_parts(
 	path: &Path,
 	recipients: &Recipients,
 	ours: &Checksums,
+	progress: &ReadProgress,
 ) -> Result<PutOutcome, ArchiveError> {
 	let (tx, rx) = mpsc::channel::<Part>(1);
 	let source = path.to_owned();
 	let sealing_recipients = recipients.clone();
+	let counted = progress.clone();
 	let sealing = spawn_blocking(move || {
 		let mut checksummer = sealing_recipients.checksummer();
 		let sink = seal(
 			Tee {
-				inner: File::open(source)?,
+				inner: counted.counting(File::open(source)?),
 				checksummer: &mut checksummer,
 			},
 			&sealing_recipients,
@@ -262,7 +312,7 @@ mod tests {
 			let path = Path::new("/nonexistent/pg_wal").join(name);
 			assert!(
 				matches!(
-					archive(&client, &server, &path, &recipients()).await,
+					archive(&client, &server, &path, &recipients(), &ReadProgress::default()).await,
 					Err(ArchiveError::InvalidName { path: refused }) if refused == path
 				),
 				"{name}"
@@ -277,9 +327,110 @@ mod tests {
 		let dir = tempfile::tempdir().unwrap();
 		let path = dir.path().join("000000010000000000000001");
 		assert!(matches!(
-			archive(&client, &server, &path, &recipients()).await,
+			archive(&client, &server, &path, &recipients(), &ReadProgress::default()).await,
 			Err(ArchiveError::Read { path: unread, .. }) if unread == path
 		));
+	}
+
+	#[tokio::test]
+	async fn progress_counts_the_checksum_pass() {
+		let client = offline_client();
+		let server = ServerName::new("db").unwrap();
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("000000010000000000000001");
+		let content = vec![7u8; 1 << 20];
+		std::fs::write(&path, &content).unwrap();
+
+		let progress = ReadProgress::default();
+		assert!(
+			archive(&client, &server, &path, &recipients(), &progress)
+				.await
+				.is_err(),
+			"nothing listens, so the upload fails"
+		);
+		assert!(
+			progress.bytes() >= content.len() as u64,
+			"the checksum pass reads the whole file: {} of {}",
+			progress.bytes(),
+			content.len()
+		);
+	}
+
+	#[tokio::test]
+	async fn progress_stops_when_the_store_stops_reading() {
+		use std::time::Duration;
+
+		use tokio::{net::TcpListener, time::sleep};
+
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let addr = listener.local_addr().unwrap();
+		let held = tokio::spawn(async move {
+			let mut held = Vec::new();
+			while let Ok((stream, _)) = listener.accept().await {
+				held.push(stream);
+			}
+		});
+
+		let client = Client::new(
+			Destination {
+				bucket: "bucket".into(),
+				prefix: "wal".into(),
+				region: "us-east-1".into(),
+				endpoint: format!("http://{addr}"),
+				host: addr.to_string(),
+			},
+			Arc::new(StaticCredentialProvider(Credentials {
+				access_key: "access".into(),
+				secret_key: "secret".into(),
+				session_token: None,
+			})),
+		)
+		.unwrap();
+		let server = ServerName::new("db").unwrap();
+		let dir = tempfile::tempdir().unwrap();
+		let path = dir.path().join("000000010000000000000001");
+		let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+		let content: Vec<u8> = (0..64 << 20)
+			.map(|_| {
+				state ^= state << 13;
+				state ^= state >> 7;
+				state ^= state << 17;
+				(state >> 32) as u8
+			})
+			.collect();
+		std::fs::write(&path, &content).unwrap();
+
+		let progress = ReadProgress::default();
+		let archiving = {
+			let progress = progress.clone();
+			let recipients = recipients();
+			tokio::spawn(
+				async move { archive(&client, &server, &path, &recipients, &progress).await },
+			)
+		};
+
+		let size = content.len() as u64;
+		let mut waited = 0;
+		while progress.bytes() < size {
+			assert!(waited < 120, "the checksum pass finished");
+			sleep(Duration::from_secs(1)).await;
+			waited += 1;
+		}
+
+		let mut last = progress.bytes();
+		let mut steady = 0;
+		while steady < 2 {
+			assert!(waited < 180, "progress stalls with the store");
+			sleep(Duration::from_secs(1)).await;
+			waited += 1;
+			let now = progress.bytes();
+			steady = if now == last { steady + 1 } else { 0 };
+			last = now;
+		}
+		assert!(last < 2 * size, "the upload pass did not finish");
+
+		archiving.abort();
+		held.abort();
 	}
 
 	fn id(n: u8) -> KeyId {

@@ -33,9 +33,9 @@ use std::{
 use bestool_kopia::{
 	barman::{
 		ArchiveError, ArchiveOutcome, Checksums, Classified, Client, Corruption, Destination,
-		Error, FetchError, FetchOutcome, Gap, Identities, Identity, Recipients, SegmentSize,
-		ServerName, Start, Timeline, TimelineHistory, WalFile, WalPosition, archive, fetch, key,
-		list, reachability, servers,
+		Error, FetchError, FetchOutcome, Gap, Identities, Identity, ReadProgress, Recipients,
+		SegmentSize, ServerName, Start, Timeline, TimelineHistory, WalFile, WalPosition, archive,
+		fetch, key, list, reachability, servers,
 	},
 	proxy::{BoxError, CredentialProvider, Credentials, StaticCredentialProvider, sigv4},
 };
@@ -282,6 +282,7 @@ impl Fixture {
 			&self.server,
 			&self.file(name, content),
 			recipients,
+			&ReadProgress::default(),
 		)
 		.await
 		.expect("archive")
@@ -643,7 +644,14 @@ async fn an_upload_failing_partway_leaves_nothing() {
 	let recipients = to(&[&fx.a]);
 
 	assert!(matches!(
-		archive(&failing, &fx.server, &path, &recipients).await,
+		archive(
+			&failing,
+			&fx.server,
+			&path,
+			&recipients,
+			&ReadProgress::default()
+		)
+		.await,
 		Err(ArchiveError::Request {
 			source: Error::Credentials { .. }
 		})
@@ -652,9 +660,15 @@ async fn an_upload_failing_partway_leaves_nothing() {
 	assert_eq!(list(&fx.client, &fx.server).await.unwrap(), []);
 
 	assert_eq!(
-		archive(&fx.client, &fx.server, &path, &recipients)
-			.await
-			.unwrap(),
+		archive(
+			&fx.client,
+			&fx.server,
+			&path,
+			&recipients,
+			&ReadProgress::default()
+		)
+		.await
+		.unwrap(),
 		ArchiveOutcome::Archived
 	);
 	assert!(fx.fetch(SEG_1, &with(&[&fx.a])).await.content() == content);
@@ -684,7 +698,14 @@ async fn a_file_changing_between_reads_is_not_stored() {
 		std::fs::write(&writer_path, pseudo_random(100_000, 9)).unwrap();
 	});
 
-	let result = archive(&fx.client, &fx.server, &path, &to(&[&fx.a])).await;
+	let result = archive(
+		&fx.client,
+		&fx.server,
+		&path,
+		&to(&[&fx.a]),
+		&ReadProgress::default(),
+	)
+	.await;
 	assert!(
 		matches!(&result, Err(ArchiveError::Changed { path: changed }) if *changed == path),
 		"{result:?}"
@@ -952,7 +973,15 @@ async fn lists_the_servers_under_a_destination() {
 	for name in names {
 		let server = ServerName::new(name).unwrap();
 		assert_eq!(
-			archive(&client, &server, &path, &recipients).await.unwrap(),
+			archive(
+				&client,
+				&server,
+				&path,
+				&recipients,
+				&ReadProgress::default()
+			)
+			.await
+			.unwrap(),
 			ArchiveOutcome::Archived
 		);
 	}
@@ -1007,6 +1036,7 @@ async fn rejected_credentials_are_a_store_failure() {
 		&fx.server,
 		&fx.file(SEG_1, b"segment"),
 		&to(&[&fx.a]),
+		&ReadProgress::default(),
 	)
 	.await
 	{
@@ -1049,7 +1079,8 @@ async fn failing_credential_provider_is_a_credentials_failure() {
 			&client,
 			&fx.server,
 			&fx.file(SEG_1, b"segment"),
-			&to(&[&fx.a])
+			&to(&[&fx.a]),
+			&ReadProgress::default()
 		)
 		.await,
 		Err(ArchiveError::Request {
@@ -1095,7 +1126,8 @@ async fn unreachable_endpoint_is_a_transport_failure() {
 			&client,
 			&fx.server,
 			&fx.file(SEG_1, b"segment"),
-			&to(&[&fx.a])
+			&to(&[&fx.a]),
+			&ReadProgress::default()
 		)
 		.await,
 		Err(ArchiveError::Request {

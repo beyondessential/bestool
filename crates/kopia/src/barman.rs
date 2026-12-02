@@ -14,7 +14,7 @@
 #[cfg(any(test, feature = "unstable-test-vectors"))]
 pub use self::keys::test_vectors;
 pub use self::{
-	archive::{ArchiveError, ArchiveOutcome, archive},
+	archive::{ArchiveError, ArchiveOutcome, ReadProgress, archive},
 	client::{
 		Client, Error, ListedObject, Listing, Object, ObjectBody, ObjectMeta, PutOutcome,
 		SetupError, UploadedPart,
