@@ -909,7 +909,6 @@ dependencies = [
  "duct",
  "futures",
  "glob",
- "itertools 0.15.0",
  "jiff",
  "json5",
  "leon",
