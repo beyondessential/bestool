@@ -6,10 +6,10 @@ use base64::{
 	Engine as _,
 	engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
+use bes_errors::Result;
 use clap::{Parser, Subcommand};
 #[cfg(any(feature = "canopy-register", feature = "canopy-import"))]
-use miette::{IntoDiagnostic as _, bail, miette};
-use miette::Result;
+use snafu::{ResultExt as _, whatever};
 
 #[cfg(any(feature = "canopy-backup", feature = "canopy-restore"))]
 pub mod space;
@@ -66,7 +66,8 @@ super::subcommands! {
 #[cfg(any(feature = "canopy-register", feature = "canopy-export"))]
 async fn load_registration(
 	config: Option<&std::path::Path>,
-) -> Result<Option<bestool_canopy::registration::Registration>> {
+) -> Result<Option<bestool_canopy::registration::Registration>, bestool_canopy::registration::Error>
+{
 	match config {
 		Some(dir) => bestool_canopy::registration::load_from(dir).await,
 		None => bestool_canopy::registration::load().await,
@@ -89,7 +90,7 @@ async fn load_registration(
 async fn restart_daemon_for_registration_change() {
 	let addrs = crate::alertd::commands::default_server_addrs();
 	if let Err(err) = crate::alertd::commands::restart(&addrs).await {
-		tracing::debug!(%err, "alertd daemon not reachable");
+		tracing::debug!(err = %bes_errors::one_line(&err), "alertd daemon not reachable");
 		println!("(alertd daemon not reachable; it will re-read the registration on next start)");
 	}
 }
@@ -135,7 +136,7 @@ fn ensure_writable_or_reexec(dir: &std::path::Path) -> Result<()> {
 	let status = std::process::Command::new("sudo")
 		.args(args)
 		.status()
-		.into_diagnostic()?;
+		.whatever_context("re-executing under sudo")?;
 	std::process::exit(status.code().unwrap_or(1));
 }
 
@@ -191,10 +192,9 @@ fn read_stdin(what: &str) -> Result<String> {
 	let mut buf = String::new();
 	std::io::stdin()
 		.read_to_string(&mut buf)
-		.into_diagnostic()
-		.map_err(|e| miette!("reading {what} from stdin: {e}"))?;
+		.with_whatever_context(|_| format!("reading {what} from stdin"))?;
 	if buf.trim().is_empty() {
-		bail!("no {what} given on the command line or stdin");
+		whatever!("no {what} given on the command line or stdin");
 	}
 	Ok(buf)
 }
@@ -208,7 +208,7 @@ fn decode_base64(input: &str) -> Result<Vec<u8>> {
 			return Ok(bytes);
 		}
 	}
-	Err(miette!("input is not valid base64"))
+	whatever!("input is not valid base64")
 }
 
 /// Remove the *legacy* identity stores that predate the encrypted registration —
@@ -236,13 +236,19 @@ async fn clear_legacy_identity(tags_path: &std::path::Path) -> Vec<String> {
 		match std::fs::remove_file(&path) {
 			Ok(()) => removed.push(path.display().to_string()),
 			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-			Err(err) => tracing::warn!("could not remove {}: {err}", path.display()),
+			Err(err) => tracing::warn!(
+				"could not remove {}: {}",
+				path.display(),
+				bes_errors::one_line(&err)
+			),
 		}
 	}
 
 	match delete_identity_db_rows().await {
 		DbOutcome::Deleted(n) if n > 0 => {
-			removed.push(format!("{n} local_system_facts row(s) (deviceKey/metaServerId)"));
+			removed.push(format!(
+				"{n} local_system_facts row(s) (deviceKey/metaServerId)"
+			));
 		}
 		DbOutcome::Deleted(_) => {}
 		DbOutcome::Skipped(why) => {
@@ -272,13 +278,16 @@ async fn delete_identity_db_rows() -> DbOutcome {
 		Err(why) => return DbOutcome::Skipped(why),
 	};
 
-	let client = match bestool_postgres::pool::connect_one(&url, "bestool-canopy-identity-cleanup").await
-	{
-		Ok(client) => client,
-		Err(err) => {
-			return DbOutcome::Skipped(format!("could not connect to the Tamanu database: {err}"));
-		}
-	};
+	let client =
+		match bestool_postgres::pool::connect_one(&url, "bestool-canopy-identity-cleanup").await {
+			Ok(client) => client,
+			Err(err) => {
+				return DbOutcome::Skipped(format!(
+					"could not connect to the Tamanu database: {}",
+					bes_errors::one_line(&err)
+				));
+			}
+		};
 
 	match client
 		.execute(
@@ -288,7 +297,10 @@ async fn delete_identity_db_rows() -> DbOutcome {
 		.await
 	{
 		Ok(n) => DbOutcome::Deleted(n),
-		Err(err) => DbOutcome::Skipped(format!("could not delete the DB rows: {err}")),
+		Err(err) => DbOutcome::Skipped(format!(
+			"could not delete the DB rows: {}",
+			bes_errors::one_line(&err)
+		)),
 	}
 }
 
@@ -306,10 +318,16 @@ async fn resolve_database_url() -> Result<String, String> {
 	match bestool_tamanu::try_find_tamanu(None).await {
 		Ok(Some((_, root))) => match load_config(&root, None) {
 			Ok(config) => Ok(config.database_url()),
-			Err(err) => Err(format!("could not load Tamanu config: {err}")),
+			Err(err) => Err(format!(
+				"could not load Tamanu config: {}",
+				bes_errors::one_line(&err)
+			)),
 		},
 		Ok(None) => Err("no Tamanu install found and TAMANU_DATABASE_URL not set".into()),
-		Err(err) => Err(format!("could not locate Tamanu: {err}")),
+		Err(err) => Err(format!(
+			"could not locate Tamanu: {}",
+			bes_errors::one_line(&err)
+		)),
 	}
 }
 
@@ -343,7 +361,10 @@ mod tests {
 	fn registration_dir_writable_true_for_writable_dir() {
 		let dir = std::env::temp_dir().join(format!("bestool-canopy-rw-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
-		assert!(registration_dir_writable(&dir), "fresh temp dir should be writable");
+		assert!(
+			registration_dir_writable(&dir),
+			"fresh temp dir should be writable"
+		);
 		// A not-yet-created subpath is writable too, via its nearest ancestor.
 		assert!(registration_dir_writable(&dir.join("missing/deeper")));
 		std::fs::remove_dir_all(&dir).ok();
@@ -360,7 +381,10 @@ mod tests {
 		let dir = std::env::temp_dir().join(format!("bestool-canopy-ro-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
 		std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-		assert!(!registration_dir_writable(&dir), "0500 dir must not be writable");
+		assert!(
+			!registration_dir_writable(&dir),
+			"0500 dir must not be writable"
+		);
 		std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok();
 		std::fs::remove_dir_all(&dir).ok();
 	}

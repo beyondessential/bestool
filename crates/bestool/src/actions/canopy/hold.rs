@@ -6,9 +6,10 @@
 
 use std::path::PathBuf;
 
+use bes_errors::Result;
 use clap::{Parser, Subcommand};
 use jiff::{SpanRound, Timestamp, Unit};
-use miette::{Result, bail};
+use snafu::whatever;
 use tracing::{info, warn};
 
 use super::{
@@ -114,15 +115,17 @@ async fn keep(backup_type: &str) -> Result<()> {
 			);
 			Ok(())
 		}
-		Ok(false) => bail!(
+		Ok(false) => whatever!(
 			"no backup of type '{backup_type}' is running in the alertd daemon, so there is no \
 			 capture to keep; start one with `bestool canopy backup --type {backup_type} --hold`"
 		),
-		Err(DaemonError::Unreachable(err)) => bail!(
+		Err(DaemonError::Unreachable(err)) => whatever!(
 			"the alertd daemon is not reachable ({err}), so a run in flight can't be told to keep \
 			 its capture; only a daemon-hosted run can be reached this way"
 		),
-		Err(DaemonError::Failed(message)) => bail!("asking the daemon to keep the capture failed: {message}"),
+		Err(DaemonError::Failed(message)) => {
+			whatever!("asking the daemon to keep the capture failed: {message}")
+		}
 	}
 }
 
@@ -135,12 +138,7 @@ async fn list() -> Result<()> {
 
 	// Probed once: each call shells out per backend, and two passes could report
 	// a different state in the table than in the summary below it.
-	let states = futures::future::join_all(
-		records
-			.iter()
-			.map(hold::capture_state),
-	)
-	.await;
+	let states = futures::future::join_all(records.iter().map(hold::capture_state)).await;
 
 	let now = Timestamp::now();
 	println!(
@@ -201,15 +199,15 @@ fn humanise(span: jiff::Span) -> String {
 			.relative(jiff::SpanRelativeTo::days_are_24_hours()),
 	)
 	.map(|rounded| {
-			let days = rounded.get_days();
-			let hours = rounded.get_hours();
-			if days > 0 {
-				format!("{days}d {hours}h")
-			} else {
-				format!("{hours}h {}m", rounded.get_minutes())
-			}
-		})
-		.unwrap_or_else(|_| "unknown".to_owned())
+		let days = rounded.get_days();
+		let hours = rounded.get_hours();
+		if days > 0 {
+			format!("{days}d {hours}h")
+		} else {
+			format!("{hours}h {}m", rounded.get_minutes())
+		}
+	})
+	.unwrap_or_else(|_| "unknown".to_owned())
 }
 
 async fn reattach(id: &str) -> Result<()> {
@@ -224,12 +222,12 @@ async fn reattach(id: &str) -> Result<()> {
 			info!(hold = %id, source = %record.source.display(), "the held capture is readable again");
 			Ok(())
 		}
-		hold::CaptureState::Detached => bail!(
+		hold::CaptureState::Detached => whatever!(
 			"hold {id} was exposed again at {}, but its capture still cannot be read there; \
 			 the shadow copy or volume behind it is no longer serving the capture",
 			record.source.display()
 		),
-		hold::CaptureState::Gone => bail!(
+		hold::CaptureState::Gone => whatever!(
 			"the capture behind hold {id} is gone, so exposing it again cannot bring it back; \
 			 drop it with `bestool canopy hold drop {id}`"
 		),

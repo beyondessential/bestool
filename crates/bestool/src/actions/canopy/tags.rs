@@ -10,16 +10,20 @@
 
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
+use bes_errors::Result;
 use bestool_canopy::{connect, registration};
 use clap::Parser;
 use comfy_table::{Row, Table, presets::NOTHING};
-use miette::{IntoDiagnostic, Result, WrapErr, bail, miette};
 use serde::{Deserialize, Serialize};
+use snafu::{OptionExt as _, ResultExt as _, whatever};
 use tracing::{debug, warn};
 
 use bestool_tamanu::{config::load_config, server_info::standard_tags_path};
 
-use crate::{actions::{Context, tamanu::TamanuArgs}, args::Args};
+use crate::{
+	actions::{Context, tamanu::TamanuArgs},
+	args::Args,
+};
 
 /// Fetch this device's tags from canopy.
 ///
@@ -66,8 +70,10 @@ pub async fn run(args: TagsArgs, ctx: Context) -> Result<()> {
 	// `--root` only exists on the `tamanu` alias path; under `canopy` there's
 	// no `TamanuArgs` in the context, so fall back to default discovery.
 	let root_arg = ctx.get::<TamanuArgs>().and_then(|t| t.root.clone());
-	let (_version, root) = bestool_tamanu::find_tamanu(root_arg.as_deref()).await?;
-	let config = Arc::new(load_config(&root, None)?);
+	let (_version, root) = bestool_tamanu::find_tamanu(root_arg.as_deref())
+		.await
+		.whatever_context("finding the Tamanu install")?;
+	let config = Arc::new(load_config(&root, None).whatever_context("loading the Tamanu config")?);
 
 	// The cache lives alongside the registration; the legacy `C:\Tamanu` /
 	// `/etc/tamanu` location is still read so a host that hasn't refreshed since
@@ -78,7 +84,7 @@ pub async fn run(args: TagsArgs, ctx: Context) -> Result<()> {
 	let (tags, source) = if args.offline {
 		match load_cached_tags(&cache_path, &legacy_cache_path)? {
 			Some(c) => (c.tags, Source::Cache(c.fetched_at)),
-			None => bail!(
+			None => whatever!(
 				"--offline requested but no cached tags at {} — run online once first",
 				cache_path.display()
 			),
@@ -87,19 +93,23 @@ pub async fn run(args: TagsArgs, ctx: Context) -> Result<()> {
 		match fetch_online().await {
 			Ok(tags) => {
 				if let Err(err) = bestool_tamanu::server_info::save_cached_tags(&tags) {
-					warn!(%err, path = %cache_path.display(), "could not save tags cache");
+					warn!(err = %bes_errors::one_line(&err), path = %cache_path.display(), "could not save tags cache");
 				}
 				let _ = config; // suppress unused; kept so we hold the load_config side effects
 				(tags, Source::Live)
 			}
 			Err(err) => {
-				warn!(%err, "canopy fetch failed; falling back to cache");
+				warn!(err = %bes_errors::one_line(&err), "canopy fetch failed; falling back to cache");
 				match load_cached_tags(&cache_path, &legacy_cache_path)? {
 					Some(c) => (c.tags, Source::Cache(c.fetched_at)),
-					None => return Err(err.wrap_err(format!(
-						"canopy unreachable and no cached tags at {}",
-						cache_path.display()
-					))),
+					None => {
+						return Err(err).with_whatever_context(|_| {
+							format!(
+								"canopy unreachable and no cached tags at {}",
+								cache_path.display()
+							)
+						});
+					}
 				}
 			}
 		}
@@ -122,11 +132,16 @@ enum Source {
 async fn fetch_online() -> Result<BTreeMap<String, String>> {
 	let device_key = bestool_tamanu::server_info::fetch_device_key().await;
 	let canopy = connect(device_key.as_deref(), crate::http::client_builder)
-		.await?
-		.ok_or_else(|| miette!("no canopy auth path: no tailscale, no device key"))?;
+		.await
+		.whatever_context("connecting to canopy")?
+		.whatever_context("no canopy auth path: no tailscale, no device key")?;
 
 	debug!(
-		via = if canopy.transport().is_tailscale().await { "tailscale" } else { "mtls" },
+		via = if canopy.transport().is_tailscale().await {
+			"tailscale"
+		} else {
+			"mtls"
+		},
 		"fetching tags"
 	);
 
@@ -135,8 +150,7 @@ async fn fetch_online() -> Result<BTreeMap<String, String>> {
 	let tags = canopy
 		.tags()
 		.await
-		.into_diagnostic()
-		.wrap_err("GET /tags via canopy")?;
+		.whatever_context("GET /tags via canopy")?;
 	Ok(tags.0.into_iter().collect())
 }
 
@@ -153,7 +167,8 @@ fn render_json(tags: &BTreeMap<String, String>, source: Source) -> Result<()> {
 		},
 	});
 	let stdout = std::io::stdout();
-	serde_json::to_writer_pretty(stdout.lock(), &payload).into_diagnostic()?;
+	serde_json::to_writer_pretty(stdout.lock(), &payload)
+		.whatever_context("writing the tags as JSON")?;
 	println!();
 	Ok(())
 }
@@ -210,14 +225,14 @@ fn load_cache(path: &Path) -> Result<Option<TagsCache>> {
 		Ok(bytes) => match serde_json::from_slice::<TagsCache>(&bytes) {
 			Ok(c) => Ok(Some(c)),
 			Err(err) => {
-				warn!(%err, path = %path.display(), "ignoring unparseable tags cache");
+				warn!(err = %bes_errors::one_line(&err), path = %path.display(), "ignoring unparseable tags cache");
 				Ok(None)
 			}
 		},
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-		Err(err) => Err(err)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("reading tags cache at {}", path.display())),
+		Err(err) => {
+			Err(err).with_whatever_context(|_| format!("reading tags cache at {}", path.display()))
+		}
 	}
 }
 
@@ -248,7 +263,10 @@ mod tests {
 		// move to the registration directory).
 		write_cache(&legacy, "legacy");
 		let from_legacy = load_cached_tags(&primary, &legacy).unwrap().unwrap();
-		assert_eq!(from_legacy.tags.get("role").map(String::as_str), Some("legacy"));
+		assert_eq!(
+			from_legacy.tags.get("role").map(String::as_str),
+			Some("legacy")
+		);
 
 		// Primary present: it wins over the legacy file.
 		write_cache(&primary, "primary");
