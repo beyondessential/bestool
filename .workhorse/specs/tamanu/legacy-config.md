@@ -122,9 +122,7 @@ Upgrade steps record a local fact once they have moved a server's config values 
 | `facilityConfigMigratedToSettings` | facility | 2.62 |
 | `centralLateConfigMigratedToSettings` | central | 2.70 |
 | `facilityLateConfigMigratedToSettings` | facility | 2.70 |
-| `centralSyncConfigMigratedToSettings` | central | 2.71 |
-| `fijiVrsConfigMigratedToSettings` | central | 2.71 |
-| `centralConfigSecretsRetriedToSettings` | central | 2.71 |
+| `centralRemainingConfigMigratedToSettings` | central | 2.71 |
 
 On a server that has a config file, each fact for its role is one instance, graded passed before the release, passed when the fact is set, warning when the server has run the release and the fact is unset, and skipped when the server's version is unknown or its database cannot be reached.
 

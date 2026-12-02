@@ -316,17 +316,7 @@ const SETTINGS_MIGRATIONS: &[SettingsMigration] = &[
 		role: Role::Facility,
 	},
 	SettingsMigration {
-		fact: "centralSyncConfigMigratedToSettings",
-		since: (2, 71),
-		role: Role::Central,
-	},
-	SettingsMigration {
-		fact: "fijiVrsConfigMigratedToSettings",
-		since: (2, 71),
-		role: Role::Central,
-	},
-	SettingsMigration {
-		fact: "centralConfigSecretsRetriedToSettings",
+		fact: "centralRemainingConfigMigratedToSettings",
 		since: (2, 71),
 		role: Role::Central,
 	},
@@ -1146,13 +1136,9 @@ mod tests {
 		));
 		assert!(warns(status_of(
 			&current,
-			"centralSyncConfigMigratedToSettings"
+			"centralRemainingConfigMigratedToSettings"
 		)));
 		assert!(warns(status_of(&current, "integrations.fijiVrs.host")));
-		assert!(warns(status_of(
-			&current,
-			"fijiVrsConfigMigratedToSettings"
-		)));
 
 		let facility = grade_as(ApplicationKind::TamanuFacility, "2.71.0");
 		assert!(!facility.instances.unwrap().iter().any(|instance| {
