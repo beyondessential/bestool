@@ -14,11 +14,10 @@ use std::{
 };
 
 use jiff::Timestamp;
-use miette::Result;
 use uuid::Uuid;
 
 use super::{
-	read::{Range, Reader, Renamed, Skipped, Unreadable},
+	read::{self, Range, Reader, Renamed, Skipped, Unreadable},
 	record::{GapRecord, Record, RecordKind},
 	writer::{BACKLOG_BYTES, BACKLOG_RECORDS},
 };
@@ -404,11 +403,11 @@ impl Chain {
 }
 
 /// Verify every session's chain across a whole audit directory.
-pub fn verify(dir: &Path) -> Result<VerifyReport> {
+pub fn verify(dir: &Path) -> Result<VerifyReport, read::Error> {
 	verify_range(dir, Range::default())
 }
 
-pub fn verify_range(dir: &Path, range: Range) -> Result<VerifyReport> {
+pub fn verify_range(dir: &Path, range: Range) -> Result<VerifyReport, read::Error> {
 	let mut reader = Reader::open_range(dir, range)?;
 	let mut chains: HashMap<Uuid, Chain> = HashMap::new();
 	let mut order: Vec<Uuid> = Vec::new();

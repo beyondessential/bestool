@@ -15,11 +15,26 @@
 //!
 //! spec: AUD-STO, AUD-RET
 
-use std::{fs::File, path::Path};
+use std::{
+	fs::File,
+	io,
+	path::{Path, PathBuf},
+};
 
 use fs4::FileExt;
-use miette::{IntoDiagnostic as _, Result, WrapErr as _};
+use snafu::{ResultExt as _, Snafu};
 use tracing::trace;
+
+#[derive(Debug, Snafu)]
+#[non_exhaustive]
+pub enum Error {
+	#[snafu(display("opening audit lock file {}", path.display()))]
+	OpenLockFile { path: PathBuf, source: io::Error },
+	#[snafu(display("taking an audit lock"))]
+	TakeLock { source: io::Error },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
 /// A held advisory lock, released when dropped.
 #[derive(Debug)]
@@ -33,7 +48,7 @@ impl Lock {
 		match FileExt::try_lock(&file) {
 			Ok(()) => Ok(Some(Self { file })),
 			Err(fs4::TryLockError::WouldBlock) => Ok(None),
-			Err(fs4::TryLockError::Error(err)) => Err(err).into_diagnostic(),
+			Err(fs4::TryLockError::Error(err)) => Err(err).context(TakeLockSnafu),
 		}
 	}
 
@@ -52,8 +67,7 @@ impl Lock {
 			.write(true)
 			.truncate(false)
 			.open(path)
-			.into_diagnostic()
-			.wrap_err_with(|| format!("opening audit lock file {}", path.display()))?;
+			.context(OpenLockFileSnafu { path })?;
 		Self::try_hold(file)
 	}
 
