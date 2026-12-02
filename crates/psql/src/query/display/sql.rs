@@ -2,9 +2,10 @@ use bestool_postgres::{
 	stringify::{get_value, is_null, sql_quote},
 	text_cast::CellRef,
 };
-use miette::{IntoDiagnostic, Result};
+use snafu::ResultExt as _;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use super::{Result, WriteOutputSnafu};
 use crate::colors::REDACTED_VALUE;
 
 /// Whether an identifier must be quoted to be used bare as a column or table name.
@@ -139,8 +140,8 @@ pub async fn display<W: AsyncWrite + Unpin>(
 	ctx.writer
 		.write_all(buffer.as_bytes())
 		.await
-		.into_diagnostic()?;
-	ctx.writer.flush().await.into_diagnostic()?;
+		.context(WriteOutputSnafu)?;
+	ctx.writer.flush().await.context(WriteOutputSnafu)?;
 	Ok(())
 }
 

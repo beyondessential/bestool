@@ -1,7 +1,8 @@
 use bestool_postgres::{stringify::get_value, text_cast::CellRef};
-use miette::{IntoDiagnostic, Result};
+use snafu::ResultExt as _;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+use super::{Result, WriteOutputSnafu};
 use crate::colors::REDACTED_VALUE;
 
 /// Plain output: the first (selected) column of every row, one value per line, with no
@@ -60,8 +61,8 @@ pub async fn display<W: AsyncWrite + Unpin>(ctx: &mut super::DisplayContext<'_, 
 	ctx.writer
 		.write_all(buffer.as_bytes())
 		.await
-		.into_diagnostic()?;
-	ctx.writer.flush().await.into_diagnostic()?;
+		.context(WriteOutputSnafu)?;
+	ctx.writer.flush().await.context(WriteOutputSnafu)?;
 	Ok(())
 }
 
