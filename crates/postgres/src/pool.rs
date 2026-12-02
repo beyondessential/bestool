@@ -7,8 +7,10 @@ use tokio_postgres::config::SslMode;
 use tracing::debug;
 
 pub use manager::{Error as PgError, PgConnectionManager};
+pub use peer::PeerTarget;
 
 mod manager;
+mod peer;
 mod tls;
 mod url;
 
@@ -268,6 +270,40 @@ pub async fn create_pool_sized(
 		}
 	};
 
+	Ok(pool)
+}
+
+/// Create a connection pool to a local cluster, reached over its Unix socket as
+/// the OS user `target` names, with the cluster's role and database those of
+/// that user's own.
+///
+/// Fails at once on a platform without peer authentication.
+pub async fn create_peer_pool(
+	target: PeerTarget,
+	application_name: &str,
+	size: PoolSize,
+) -> Result<PgPool, Error> {
+	let mut config = tokio_postgres::Config::new();
+	config
+		.user(&target.user)
+		.dbname("postgres")
+		.application_name(application_name);
+	if let Some(timeout) = size.connect_timeout {
+		config.connect_timeout(timeout);
+	}
+
+	let manager = PgConnectionManager::peer(config, target);
+	let pool = PgPool {
+		inner: Pool::builder()
+			.max_lifetime(Some(Duration::from_secs(3600)))
+			.max_open(size.max_open)
+			.max_idle(size.max_idle)
+			.max_idle_lifetime(size.max_idle_lifetime)
+			.get_timeout(size.get_timeout)
+			.build(manager.clone()),
+		manager,
+	};
+	check_pool(&pool).await?;
 	Ok(pool)
 }
 

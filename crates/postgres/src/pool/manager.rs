@@ -2,15 +2,33 @@ use mobc::{Manager, async_trait};
 use snafu::Snafu;
 use tokio_postgres::{CancelToken, Client, Config, NoTls, error::DbError};
 
+use super::peer::PeerTarget;
+
 #[derive(Debug, Clone)]
 pub struct PgConnectionManager {
 	config: Config,
 	tls: bool,
+	peer: Option<PeerTarget>,
 }
 
 impl PgConnectionManager {
 	pub fn new(config: Config, tls: bool) -> Self {
-		Self { config, tls }
+		Self {
+			config,
+			tls,
+			peer: None,
+		}
+	}
+
+	/// A manager whose connections are made over a local cluster's Unix socket
+	/// as the OS user `peer` names, for a cluster that authenticates that user
+	/// by peer. `config` carries the role, database and application name.
+	pub fn peer(config: Config, peer: PeerTarget) -> Self {
+		Self {
+			config,
+			tls: false,
+			peer: Some(peer),
+		}
 	}
 
 	pub async fn cancel(&self, token: &CancelToken) -> Result<(), Error> {
@@ -32,6 +50,8 @@ pub enum Error {
 	Tls { source: rustls::Error },
 	#[snafu(context(false), display("postgres"))]
 	Pg { source: tokio_postgres::Error },
+	#[snafu(context(false), display("connecting to the cluster's socket"))]
+	Peer { source: std::io::Error },
 }
 
 impl Error {
@@ -49,7 +69,12 @@ impl Manager for PgConnectionManager {
 	type Error = Error;
 
 	async fn connect(&self) -> Result<Self::Connection, Self::Error> {
-		if self.tls {
+		if let Some(peer) = &self.peer {
+			let stream = super::peer::connect_socket(peer).await?;
+			let (client, conn) = self.config.connect_raw(stream, NoTls).await?;
+			mobc::spawn(conn);
+			Ok(client)
+		} else if self.tls {
 			let tls_connector = super::tls::make_tls_connector()?;
 			let (client, conn) = self.config.connect(tls_connector).await?;
 			mobc::spawn(conn);

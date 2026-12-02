@@ -31,6 +31,10 @@ tokio-postgres = { version = "0.7.17", features = ["with-jiff-0_2", "with-serde_
 tokio-postgres-rustls = "0.14.0"
 tracing = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["process", "thread"] }
+
 [dev-dependencies]
 temp-env = "0.3"
+tempfile = "3.27.0"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
