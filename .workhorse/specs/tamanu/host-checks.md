@@ -72,7 +72,13 @@ One that is not encrypted is a warning.
 On an EC2 instance the check skips, since its volumes are encrypted beneath the machine, where it cannot see them.
 
 > [!NOTE]
-> A keyfile unlock still passes, though the key sits on the machine's own disk: it is the default for the BES Linux images, so the unlock is reported for Canopy policy to grade rather than graded here.
+> Tamanu's device records carry a storage encryption status for mobile devices only.
+> A mobile device has no connection to Canopy, so central is the one place it can report.
+> A server reads its own disks and reports them here, and its device record stays without a status.
+
+> [!NOTE]
+> A keyfile or empty-passphrase unlock still passes, though either leaves the disk readable to whoever holds it.
+> The BES Linux images ship with the empty passphrase, so the unlock is reported for Canopy policy to grade and this check leaves it ungraded.
 
 ## Inodes
 
