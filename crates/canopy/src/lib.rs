@@ -38,6 +38,7 @@ pub mod registration;
 mod reqwest_transport;
 #[cfg(test)]
 mod test_support;
+pub mod wal_archive;
 
 pub use bes_canopy_api::{
 	CanopyHttpError, CanopyRequest, CanopyResponse, CanopyTransport, Error, Redacted, async_trait,

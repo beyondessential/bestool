@@ -54,13 +54,6 @@ pub(super) fn stable_source_dir(backup_type: &str) -> PathBuf {
 	}
 }
 
-/// The file in a cluster's data directory where the archive command records the
-/// WAL segments it gave up to keep the volume usable. It describes this
-/// cluster's archive and never belongs in a snapshot, or a cluster restored from
-/// one would start out with a give-up that never happened to it.
-// spec: WARC
-pub const GIVEN_UP_RECORD: &str = "bestool-wal-given-up.jsonl";
-
 /// Transient files safe to exclude from the snapshot. Never `pg_wal`, `pg_xact`,
 /// `pg_control`, `global`, or tablespaces — those are required for recovery.
 fn ignore_globs() -> Vec<String> {
@@ -69,7 +62,7 @@ fn ignore_globs() -> Vec<String> {
 		"*.log",
 		"pg_stat_tmp/*",
 		"lost+found",
-		GIVEN_UP_RECORD,
+		bestool_canopy::wal_archive::GIVEN_UP_RECORD,
 	]
 	.into_iter()
 	.map(String::from)
@@ -752,7 +745,7 @@ mod tests {
 
 	#[test]
 	fn the_given_up_record_stays_out_of_snapshots() {
-		assert!(ignore_globs().contains(&GIVEN_UP_RECORD.to_owned()));
+		assert!(ignore_globs().contains(&bestool_canopy::wal_archive::GIVEN_UP_RECORD.to_owned()));
 	}
 }
 
