@@ -104,7 +104,6 @@ impl PgDatabaseError {
 	}
 
 	fn render(&self, f: &mut fmt::Formatter<'_>, renderer: &Renderer) -> fmt::Result {
-		let hint = self.hint.as_deref().map(normalize_untrusted_str);
 		let mut group = Group::with_title(
 			Level::ERROR
 				.with_name(self.severity.as_str())
@@ -119,12 +118,18 @@ impl PgDatabaseError {
 				),
 			);
 		}
-		if let Some(hint) = hint {
+		// The renderer normalises the title and the snippet it lays out, but not a help message.
+		if let Some(hint) = self.hint.as_deref().map(normalize_untrusted_str) {
 			group = group.element(Level::HELP.message(hint));
 		}
 		f.write_str(renderer.render(&[group]).trim_end())?;
 
-		write!(f, "\n  Code: {}", self.code)?;
+		// The lines below are written past the renderer, which normalises only what it lays out
+		// itself, so they are normalised here. They are all the server's own text, and a server
+		// echoes identifiers from the query back in them, so without this a hostile server (or a
+		// snippet carrying an identifier someone else chose) could drive an operator's terminal
+		// with escape sequences.
+		write!(f, "\n  Code: {}", normalize_untrusted_str(&self.code))?;
 		let fields = [
 			("Detail", &self.detail),
 			("Where", &self.where_clause),
@@ -136,16 +141,16 @@ impl PgDatabaseError {
 		];
 		for (name, value) in fields {
 			if let Some(value) = value {
-				write!(f, "\n  {name}: {value}")?;
+				write!(f, "\n  {name}: {}", normalize_untrusted_str(value))?;
 			}
 		}
 		if let Some(file) = &self.file {
-			write!(f, "\n  Source: {}", file)?;
+			write!(f, "\n  Source: {}", normalize_untrusted_str(file))?;
 			if let Some(line) = self.line {
 				write!(f, ":{}", line)?;
 			}
 			if let Some(routine) = &self.routine {
-				write!(f, " in {}", routine)?;
+				write!(f, " in {}", normalize_untrusted_str(routine))?;
 			}
 		}
 
@@ -389,6 +394,35 @@ mod tests {
 
 	fn rendered(lines: &[&str]) -> String {
 		lines.join("\n")
+	}
+
+	/// A server echoes identifiers from the query back in its message and fields, so an operator
+	/// printing an error must not have their terminal driven by whoever chose those identifiers.
+	#[test]
+	fn control_characters_from_the_server_are_neutralised() {
+		let mut error = error_at("SELECT \u{1b}[2Jx;", 8);
+		error.message = "column \u{1b}[2J does not exist".to_string();
+		error.hint = Some("try \u{1b}]0;pwned\u{7}".to_string());
+		error.code = "42\u{1b}03".to_string();
+		error.detail = Some("detail \u{1b}[31m".to_string());
+		error.constraint = Some("c\u{1b}[7m".to_string());
+		error.file = Some("parse\u{1b}.c".to_string());
+		error.routine = Some("r\u{1b}x".to_string());
+
+		let plain = error.to_string();
+		assert!(
+			!plain.contains('\u{1b}') && !plain.contains('\u{7}'),
+			"escapes survived the plain rendering: {plain:?}"
+		);
+
+		// The styled rendering emits its own ANSI, so only the server's sequences are checked.
+		let styled = error.styled().to_string();
+		for escape in ["\u{1b}[2J", "\u{1b}]0;", "\u{1b}[31m", "\u{1b}[7m", "\u{7}"] {
+			assert!(
+				!styled.contains(escape),
+				"{escape:?} survived the styled rendering: {styled:?}"
+			);
+		}
 	}
 
 	#[test]
