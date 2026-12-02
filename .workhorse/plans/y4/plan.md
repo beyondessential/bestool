@@ -22,22 +22,38 @@ The diagnostic-specific features are used in very few places:
 
 `crates/psql/src/error.rs` and `crates/psql/src/pool.rs` are not in psql's module tree: they are stale copies of the bestool-postgres modules and get deleted.
 
-## Replacement (proposed)
+## Two separate choices
 
-`anyhow` for the dynamic report, keeping `thiserror` for the typed errors that already exist.
+miette bundles two things this workspace uses: a dynamic report type threaded through every crate, and a source-snippet renderer used by one type (`PgDatabaseError`).
+Nothing else in the workspace renders spans, so the replacement splits them: pick a report type on its own merits, and have `PgDatabaseError` render its own snippet through a snippet renderer inside its `Display`.
+That also puts the caret wherever the error is displayed, not only where a graphical miette handler happens to be installed.
 
-- It maps one-to-one onto how miette is used here: `Result`, `anyhow!`, `bail!`, `ensure!`, `.context()` / `.with_context()` on both `Result` and `Option`, `downcast_ref`, `chain()`.
-- Its `bail!` expands to `return Err(…)` with no trailing semicolon, so the future-incompat warning goes away by construction.
-- `{err:#}` renders the whole cause chain on one line (`outer: cause: root`), which replaces both the hand-written `chain().join(": ")` helpers and `LogError`.
-- `.into_diagnostic()` has no equivalent and needs none: `?` and `.context()` take any `std::error::Error + Send + Sync + 'static` directly.
-- Already in the lockfile transitively (via prost-derive), and the most widely used crate for this job.
+miette itself has had no release since 7.6.0 (April 2025) and no code change since September 2025; the upstream issue for this exact `bail!` warning is open with no fix.
 
-Considered:
+## Report type: candidates surveyed
 
-- `eyre` / `color-eyre`: the closest source-level match (miette is an eyre fork, so `wrap_err` would survive), but slower maintenance, and color-eyre's hooks and span traces are weight this workspace does not use.
-- Typed `thiserror` errors throughout the library crates' public APIs: the better shape for published libraries, but a redesign of every library's error surface rather than a dependency swap.
+Figures are from crates.io and the source of each crate's latest release, as of December 2026.
 
-## Rendering at the edges (proposed)
+| Crate | Version / last release | Shape | Notes for this workspace |
+|---|---|---|---|
+| anyhow | 1.0.105, Nov 2026 | Dynamic `Error`, `context`, `bail!`, `ensure!`, `downcast_ref`, `chain()` | One-to-one with how miette is used here. `bail!` has no trailing semicolon. `{err:#}` gives the one-line cause chain. Stable 1.x indefinitely. Plain `Error:` / `Caused by:` output, no locations. |
+| rootcause | 0.13.0, Jun 2026 | Dynamic or typed `Report<C>` tree, `context`, `attach`, `bail!`, formatter hooks | Closest to miette's output: box-drawn tree with caller locations per layer, no ANSI by default, typed attachments with pluggable formatters (the SQL snippet or a pg hint could be an attachment). Pre-1.0 with breaking minors every few months (0.11 Dec 2025, 0.12 Feb 2026, 0.13 Jun 2026), small user base. `Report` derefs to `dyn Error` but is not itself one. |
+| n0-error | 1.0.3, Nov 2026 | `StackError` derive for typed errors plus `AnyError` | Call-site locations through the whole chain, but only collected when an env var is set. Std errors need `.std_context()` / `anyerr` rather than bare `?` (the same friction as `into_diagnostic`). One company's crate, used mostly by its own stack. |
+| error-stack | 0.8.0, Aug 2026 | `Report<C>` with a mandatory typed context per layer, `change_context`, `attach` | Rich tree output with locations, but every layer needs a context type; string context (`wrap_err("...")`) has no direct equivalent, so each of the ~590 context sites becomes a type or an attachment. |
+| exn | 0.3.1, Aug 2026 (0.4 in RC) | Typed `Exn<E>` tree | Small and young; 0.4 reshapes the erased type. Same typed-context cost as error-stack. |
+| snafu | 0.9.2, Jul 2026 | Context-selector derive, `Whatever` for stringly errors | A thiserror alternative more than a report type; `Whatever` needs explicit context on every std error, and the typed side would mean redesigning the existing thiserror enums. |
+| eyre / color-eyre | 0.6.14, Aug 2026 / 0.6.5, May 2025 | miette's ancestor | Source-compatible (`wrap_err` survives), `bail!` semicolon fixed in 0.6.14. color-eyre has not released since 2025, and span traces / panic hooks are unused here. |
+
+## Snippet renderer: candidates surveyed
+
+| Crate | Version / last release | Notes |
+|---|---|---|
+| annotate-snippets | 0.12.18, Nov 2026 | rust-lang project, the renderer rustc and cargo use. Plain and styled renderers, so the same code serves log lines and the terminal. |
+| ariadne | 0.6.0, Oct 2025 | Most visually elaborate (colour, multi-label arrows); built for compiler front-ends. |
+| codespan-reporting | 0.13.1, Oct 2025 | Mature, file-database model that is heavier than one query string needs. |
+| hand-rolled | n/a | One line, one caret, one hint: a few dozen lines, but multi-line queries and wide characters are ours to get right. |
+
+## Rendering at the edges (proposed, assuming anyhow)
 
 - `main() -> anyhow::Result<()>` in bestool, algae-cli and the psql binaries. The top-level output changes from miette's boxed graphical form to anyhow's `Error: …` / `Caused by:` list; no colour.
 - Every place that formats a report into a log line, status field or one-line message uses `{err:#}`. Where a report is currently logged with `{err:?}`, that becomes `{err:#}` too, because anyhow's `Debug` is the multi-line `Caused by:` form.
@@ -45,9 +61,9 @@ Considered:
 
 ## SQL error rendering in psql
 
-`PgDatabaseError` loses its `Diagnostic` impl.
-Its `Display` already lists severity, code, detail, hint and the other server fields; what goes is the query snippet with a caret under the error position.
-Options are open: see below.
+`PgDatabaseError` loses its `Diagnostic` impl and renders the query snippet itself.
+Its `Display` already lists severity, code, detail, hint and the other server fields; the snippet with a caret under the error position (and the hint as a help line) joins them, through the chosen snippet renderer.
+`format_miette_error` becomes a plain formatter that downcasts to `PgDatabaseError` as it does today and otherwise prints the cause chain.
 
 ## Library crates and semver
 
@@ -68,7 +84,7 @@ Rather than build and then remove those bridges:
 
 ## Open questions
 
-- Replacement crate: anyhow as proposed, or something else.
-- Library crates: anyhow in their public APIs for this card, or typed thiserror errors.
-- SQL caret rendering: how to keep it, if at all.
+- Report type: anyhow or rootcause (the two that fit; see the survey).
+- Snippet renderer for `PgDatabaseError`: annotate-snippets or ariadne.
+- Library crates: the chosen report type in their public APIs for this card, or typed thiserror errors.
 - Sequencing: workspace-wide mechanical commit as proposed, or per-crate.
