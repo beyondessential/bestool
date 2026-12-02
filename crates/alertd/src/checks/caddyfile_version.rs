@@ -44,6 +44,10 @@ const TAMANU_STRICT_FROM: &str = "2.46.0";
 /// the suite runs, not only on the platform that satisfies the first.
 ///
 /// spec: CHK-CFV#applicability
+#[expect(
+	clippy::result_large_err,
+	reason = "the skip is the check's own outcome, returned once per sweep"
+)]
 fn applicable(windows: bool, tamanu: Option<&MachineTamanu>) -> Result<&MachineTamanu, Check> {
 	// Windows-only: the marked Caddyfile is a Windows deployment convention, and
 	// on Linux caddy is managed through the package manager.
