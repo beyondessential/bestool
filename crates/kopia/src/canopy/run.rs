@@ -223,13 +223,32 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 	/// Stop sampling and report the run's outcome to Canopy, with the S3 traffic
 	/// the run accounts for.
 	///
-	/// `outcome` is the whole run's, not only the snapshot's: pass the first error
-	/// the caller met, preparation and cleanup included, so Canopy records why a
-	/// run failed whichever step it failed in.
+	/// A failed send loses the report; a caller that must keep it for a later
+	/// retry uses [`into_report`](Self::into_report) and sends it itself.
 	pub async fn finish<E: std::error::Error + 'static>(
 		self,
 		outcome: Result<&SnapshotResult, &E>,
 	) -> Result<()> {
+		let client = self.client.clone();
+		let report = self.into_report(outcome).await;
+		client
+			.backup_report(&report)
+			.await
+			.whatever_context("reporting backup outcome to canopy")?;
+		Ok(())
+	}
+
+	/// Stop sampling and build the run's final report without sending it, so the
+	/// caller can keep it and send it to `/backup-report` when Canopy can be
+	/// contacted, under the run's original identifier.
+	///
+	/// `outcome` is the whole run's, not only the snapshot's: pass the first error
+	/// the caller met, preparation and cleanup included, so Canopy records why a
+	/// run failed whichever step it failed in.
+	pub async fn into_report<E: std::error::Error + 'static>(
+		self,
+		outcome: Result<&SnapshotResult, &E>,
+	) -> ReportArgs {
 		// Stop sampling before the final report, so nothing posts after teardown.
 		self.reporter.stop().await;
 
@@ -283,11 +302,7 @@ impl<T: CanopyTransport + 'static> BackupRun<T> {
 				.maybe_s3_received_payload_bytes(s3_received_payload_bytes)
 				.build(),
 		};
-		self.client
-			.backup_report(&report)
-			.await
-			.whatever_context("reporting backup outcome to canopy")?;
-		Ok(())
+		report
 	}
 }
 
