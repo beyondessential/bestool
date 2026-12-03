@@ -238,13 +238,13 @@ mod windows {
 
 	#[cfg(windows)]
 	pub(super) async fn probe(namespace: &str) -> Result<String, String> {
+		powershell(&script(namespace)).await
+	}
+
+	#[cfg(windows)]
+	pub(super) async fn powershell(script: &str) -> Result<String, String> {
 		let mut cmd = tokio::process::Command::new("powershell");
-		cmd.args([
-			"-NoProfile",
-			"-NonInteractive",
-			"-Command",
-			&script(namespace),
-		]);
+		cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
 		match crate::host::output(cmd).await {
 			Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
 			Ok(o) => Err(format!(
@@ -484,6 +484,58 @@ mod tests {
 			.unwrap();
 		assert_eq!(out.trim(), "absent");
 		assert_eq!(reading_for(&out, "C:"), Ok(Encryption::None));
+	}
+
+	/// Attaches a new virtual disk at a free drive letter, turns BitLocker on
+	/// for it, and prints `<letter> <path of the disk's file>`.
+	#[cfg(windows)]
+	const ENCRYPTED_DISK: &str = r#"$ErrorActionPreference = 'Stop'
+if (-not (Get-Command Enable-BitLocker -ErrorAction SilentlyContinue)) { throw 'BitLocker is not installed on this machine' }
+$letter = [char[]](70..90) | Where-Object { -not (Test-Path "$($_):\") } | Select-Object -Last 1
+$vhd = Join-Path $env:TEMP "bestool-bitlocker-$PID.vhd"
+$steps = Join-Path $env:TEMP "bestool-bitlocker-$PID.txt"
+@("create vdisk file=`"$vhd`" maximum=256 type=expandable", "select vdisk file=`"$vhd`"", 'attach vdisk', 'create partition primary', 'format fs=ntfs quick', "assign letter=$letter") | Set-Content -Encoding ascii $steps
+diskpart /s $steps | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "diskpart exited $LASTEXITCODE" }
+Enable-BitLocker -MountPoint "${letter}:" -RecoveryPasswordProtector -UsedSpaceOnly -SkipHardwareTest -WarningAction SilentlyContinue | Out-Null
+$deadline = (Get-Date).AddMinutes(3)
+while ((Get-BitLockerVolume -MountPoint "${letter}:").ProtectionStatus -ne 'On') {
+	if ((Get-Date) -gt $deadline) { throw 'BitLocker protection never came on' }
+	Start-Sleep -Seconds 2
+}
+"$letter $vhd""#;
+
+	/// Run by the `vss / wmi e2e` CI job.
+	#[cfg(windows)]
+	#[ignore = "encrypts a virtual disk it creates; needs elevation and BitLocker installed"]
+	#[tokio::test]
+	async fn bitlocker_on_and_suspended_are_told_apart() {
+		use super::windows::powershell;
+
+		let created = powershell(ENCRYPTED_DISK).await.unwrap();
+		let (letter, vhd) = created.trim().split_once(' ').unwrap();
+		let mountpoint = format!(r"{letter}:\");
+
+		let on = of_mountpoint(&drives().await.unwrap(), &mountpoint);
+		let suspend = powershell(&format!(
+			"manage-bde -protectors -disable {letter}: | Out-Null; \
+			if ($LASTEXITCODE -ne 0) {{ throw \"manage-bde exited $LASTEXITCODE\" }}"
+		))
+		.await;
+		let suspended = of_mountpoint(&drives().await.unwrap(), &mountpoint);
+
+		let detach = powershell(&format!(
+			"$steps = Join-Path $env:TEMP 'bestool-bitlocker-detach.txt'; \
+			@('select vdisk file=\"{vhd}\"', 'detach vdisk') | Set-Content -Encoding ascii $steps; \
+			diskpart /s $steps | Out-Null; Remove-Item -Force '{vhd}', $steps"
+		))
+		.await;
+
+		println!("{mountpoint} on: {on:?}, suspended: {suspended:?}");
+		assert_eq!(on, Ok(Encryption::BitLocker));
+		suspend.unwrap();
+		assert_eq!(suspended, Ok(Encryption::None));
+		detach.unwrap();
 	}
 
 	#[test]

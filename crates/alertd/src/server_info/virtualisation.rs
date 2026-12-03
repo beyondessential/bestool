@@ -33,6 +33,14 @@ pub async fn detect_virtualisation() -> Option<String> {
 	smbios::detect().map(str::to_owned)
 }
 
+/// Whether this host is an EC2 instance, of either generation.
+///
+/// [`detect_virtualisation`] names only Nitro instances `amazon`: a Xen-era
+/// one is `xen`, like any other Xen guest.
+pub(crate) fn on_ec2() -> bool {
+	smbios::on_ec2()
+}
+
 /// Read `systemd-detect-virt`'s output. Returns `None` if the command is
 /// unavailable — every systemd host has it, so that's a non-systemd Linux.
 ///
@@ -172,6 +180,16 @@ mod smbios {
 		}
 	}
 
+	pub(super) fn on_ec2() -> bool {
+		names_ec2(&SystemInformation::read())
+	}
+
+	/// A Nitro instance names EC2 as its vendor, and a Xen-era one carries
+	/// Amazon's build of Xen as its version, such as `4.11.amazon`.
+	fn names_ec2(info: &SystemInformation) -> bool {
+		info.haystack().contains("amazon")
+	}
+
 	/// Identify the hypervisor from SMBIOS strings, or `None` if none matches.
 	fn identify(info: &SystemInformation) -> Option<&'static str> {
 		// Hyper-V (and Azure, which is Hyper-V) is matched on vendor *and*
@@ -257,6 +275,18 @@ mod smbios {
 			// the way systemd-detect-virt does.
 			assert_eq!(identify(&smbios("Amazon EC2", "t3.medium")), Some("amazon"));
 			assert_eq!(identify(&smbios("Xen", "HVM domU")), Some("xen"));
+		}
+
+		#[test]
+		fn ec2_is_named_on_both_generations() {
+			let xen = |version: &str| SystemInformation {
+				version: Some(version.to_owned()),
+				..smbios("Xen", "HVM domU")
+			};
+			assert!(names_ec2(&smbios("Amazon EC2", "t3.medium")));
+			assert!(names_ec2(&xen("4.11.amazon")));
+			assert!(!names_ec2(&xen("4.13")));
+			assert!(!names_ec2(&smbios("Dell Inc.", "PowerEdge R740")));
 		}
 
 		#[test]

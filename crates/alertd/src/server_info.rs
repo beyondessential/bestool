@@ -288,7 +288,7 @@ pub async fn gather_machine(
 	);
 	// EC2 encrypts volumes beneath the instance, where it cannot see, so finding
 	// none from inside says nothing either way.
-	if virt.as_deref() == Some("amazon") {
+	if virtualisation::on_ec2() {
 		for fs in &mut filesystems {
 			if fs.encryption == Some("none") {
 				fs.encryption = None;
