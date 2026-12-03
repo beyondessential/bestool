@@ -37,7 +37,7 @@ The WAL archive crate encrypts what it writes and decrypts what it reads, as the
 - Listing, gap finding and reachability recognise the `.age` suffix
 - Interop and end-to-end tests cover encrypted round trips, a wrong or missing identity, a truncated object, and mixed archives of encrypted and unencrypted objects
 
-## Canopy keys for encrypted WAL archives
+## Canopy keys for encrypted WAL archives · D5
 
 Canopy's side of WAL archive encryption, following M7, which merged without it. The design is in the plan on bestool card L4.
 
