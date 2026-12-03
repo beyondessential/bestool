@@ -1,33 +1,37 @@
 //! Streaming between the store's async bodies and the synchronous codecs,
-//! through bounded channels so memory use does not grow with the file.
+//! through bounded channels and bounded parts so memory use does not grow
+//! with the file.
 
 // spec: WAL
 
 use std::{
-	io::{self, Read, Write},
-	pin::Pin,
-	task::{Context, Poll},
+	io::{self, BufReader, Read, Write},
+	mem,
+	sync::{
+		Arc,
+		atomic::{AtomicBool, Ordering},
+	},
 };
 
 use bytes::Bytes;
 use http_body_util::BodyExt as _;
-use hyper::body::{Body, Frame, SizeHint};
-use sha2::{Digest as _, Sha256};
 use tokio::{
 	sync::mpsc,
 	task::{JoinHandle, spawn_blocking},
 };
 
 use super::{
-	client::{Client, Error, ObjectBody},
-	codec::{DecoderError, decoder},
-	layout::Compression,
+	client::{Error, ObjectBody},
+	codec::zstd_decoder,
+	keys::{Checksummer, Identities, Identity, OpenError},
 };
 
 /// Most bytes read or written at a time.
 const CHUNK: usize = 64 << 10;
 /// Chunks in flight between a blocking task and the async side.
 const DEPTH: usize = 4;
+/// The size of every part of a multipart upload but the last.
+pub(super) const PART_SIZE: usize = 8 << 20;
 
 type Chunk = io::Result<Bytes>;
 
@@ -36,7 +40,11 @@ type Chunk = io::Result<Bytes>;
 pub(super) enum TransferError {
 	/// The request, or the download partway, failed.
 	Request(Error),
-	/// The object does not decompress.
+	/// None of the identities opens the object.
+	Unopenable,
+	/// The object does not decrypt to its end.
+	Undecryptable(String),
+	/// The object's plaintext does not decompress.
 	Decode(io::Error),
 	/// Local I/O failed.
 	Local(io::Error),
@@ -48,59 +56,66 @@ impl From<Error> for TransferError {
 	}
 }
 
-/// A request body of known length, fed by a blocking task through [`feed`].
-pub(super) struct ChannelBody {
-	rx: mpsc::Receiver<Chunk>,
-	length: u64,
+/// Cuts what is written to it into parts of [`PART_SIZE`] bytes, the last
+/// shorter, sending each through `tx` to be uploaded.
+pub(super) struct PartSink {
+	tx: mpsc::Sender<Bytes>,
+	part: Vec<u8>,
+	sent: bool,
 }
 
-impl ChannelBody {
-	pub(super) fn new(length: u64) -> (Self, mpsc::Sender<Chunk>) {
-		let (tx, rx) = mpsc::channel(DEPTH);
-		(Self { rx, length }, tx)
-	}
-}
-
-impl Body for ChannelBody {
-	type Data = Bytes;
-	type Error = io::Error;
-
-	fn poll_frame(
-		mut self: Pin<&mut Self>,
-		cx: &mut Context<'_>,
-	) -> Poll<Option<Result<Frame<Bytes>, io::Error>>> {
-		self.rx
-			.poll_recv(cx)
-			.map(|chunk| chunk.map(|chunk| chunk.map(Frame::data)))
-	}
-
-	fn size_hint(&self) -> SizeHint {
-		SizeHint::with_exact(self.length)
-	}
-}
-
-/// Send `source` to its end through `tx`, from a blocking task.
-///
-/// A read error is passed on as well as returned, so the body fails rather
-/// than ending short. Stops without error once the receiver is gone.
-pub(super) fn feed(mut source: impl Read, tx: &mpsc::Sender<Chunk>) -> io::Result<()> {
-	let mut buf = vec![0; CHUNK];
-	loop {
-		let read = match source.read(&mut buf) {
-			Ok(0) => return Ok(()),
-			Ok(read) => read,
-			Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-			Err(err) => {
-				let _ = tx.blocking_send(Err(io::Error::new(err.kind(), err.to_string())));
-				return Err(err);
-			}
-		};
-		if tx
-			.blocking_send(Ok(Bytes::copy_from_slice(&buf[..read])))
-			.is_err()
-		{
-			return Ok(());
+impl PartSink {
+	pub(super) fn new(tx: mpsc::Sender<Bytes>) -> Self {
+		Self {
+			tx,
+			part: Vec::with_capacity(PART_SIZE),
+			sent: false,
 		}
+	}
+
+	fn send(&mut self) -> io::Result<()> {
+		let part = mem::replace(&mut self.part, Vec::with_capacity(PART_SIZE));
+		self.sent = true;
+		self.tx
+			.blocking_send(Bytes::from(part))
+			.map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the upload stopped"))
+	}
+
+	/// Send the last part, which is the only one when nothing has been sent.
+	pub(super) fn finish(mut self) -> io::Result<()> {
+		if !self.part.is_empty() || !self.sent {
+			self.send()?;
+		}
+		Ok(())
+	}
+}
+
+impl Write for PartSink {
+	fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+		let take = buf.len().min(PART_SIZE - self.part.len());
+		self.part.extend_from_slice(&buf[..take]);
+		if self.part.len() == PART_SIZE {
+			self.send()?;
+		}
+		Ok(take)
+	}
+
+	fn flush(&mut self) -> io::Result<()> {
+		Ok(())
+	}
+}
+
+/// Feeds what is read through it to a checksummer.
+pub(super) struct Tee<'a, R> {
+	pub(super) inner: R,
+	pub(super) checksummer: &'a mut Checksummer,
+}
+
+impl<R: Read> Read for Tee<'_, R> {
+	fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+		let read = self.inner.read(buf)?;
+		self.checksummer.update(&buf[..read]);
+		Ok(read)
 	}
 }
 
@@ -152,34 +167,64 @@ async fn pump(mut body: ObjectBody, tx: mpsc::Sender<Chunk>) -> Result<(), Error
 	Ok(())
 }
 
-/// Decompress `body`, stored under `compression`, running `work` over the
-/// decompressed bytes in a blocking task.
+/// Decrypt `body` with whichever of `identities` opens it, then decompress
+/// it, running `work` over the identity and the plaintext in a blocking task.
 ///
-/// A failed download is reported over whatever `work` made of the cut-short
-/// stream.
-pub(super) async fn decode<T: Send + 'static>(
+/// A read error from decryption is reported as [`TransferError::Undecryptable`]
+/// over whatever `work` made of it, and a failed download over both.
+pub(super) async fn open<T: Send + 'static>(
 	body: ObjectBody,
-	compression: Compression,
-	work: impl FnOnce(&mut dyn Read) -> Result<T, TransferError> + Send + 'static,
+	identities: Identities,
+	work: impl FnOnce(&Identity, &mut dyn Read) -> Result<T, TransferError> + Send + 'static,
 ) -> Result<T, TransferError> {
 	let (tx, rx) = mpsc::channel(DEPTH);
 	let task = spawn_blocking(move || {
-		let reader = ChannelReader {
-			rx,
-			chunk: Bytes::new(),
-		};
-		let mut decoded = decoder(compression, reader).map_err(|err| match err {
-			DecoderError::Io { source } => TransferError::Decode(source),
-			DecoderError::Unsupported { source } => {
-				TransferError::Decode(io::Error::new(io::ErrorKind::Unsupported, source))
-			}
+		let reader = BufReader::with_capacity(
+			CHUNK,
+			ChannelReader {
+				rx,
+				chunk: Bytes::new(),
+			},
+		);
+		let (identity, plaintext) = identities.open(reader).map_err(|err| match err {
+			OpenError::Unopenable => TransferError::Unopenable,
+			OpenError::Undecryptable(err) => TransferError::Undecryptable(err.to_string()),
 		})?;
-		work(&mut decoded)
+		let failed = Arc::new(AtomicBool::new(false));
+		let decrypted = Flagged {
+			inner: plaintext,
+			failed: Arc::clone(&failed),
+		};
+		let worked = zstd_decoder(decrypted)
+			.map_err(TransferError::Decode)
+			.and_then(|mut decoded| work(identity, &mut decoded));
+		match worked {
+			Err(TransferError::Decode(err)) if failed.load(Ordering::Relaxed) => {
+				Err(TransferError::Undecryptable(err.to_string()))
+			}
+			worked => worked,
+		}
 	});
 	let pumped = pump(body, tx).await;
 	let worked = joined(task).await.map_err(TransferError::Local);
 	pumped?;
 	worked?
+}
+
+/// Records whether reading through it failed.
+struct Flagged<R> {
+	inner: R,
+	failed: Arc<AtomicBool>,
+}
+
+impl<R: Read> Read for Flagged<R> {
+	fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+		self.inner.read(buf).inspect_err(|err| {
+			if err.kind() != io::ErrorKind::Interrupted {
+				self.failed.store(true, Ordering::Relaxed);
+			}
+		})
+	}
 }
 
 /// Wait for a blocking task, carrying a panic in it on into the caller.
@@ -190,57 +235,42 @@ pub(super) async fn joined<T>(task: JoinHandle<T>) -> io::Result<T> {
 	})
 }
 
-/// Copy `source` into `sink`, returning the SHA-256 of what was copied.
+/// Copy `source` into `sink`, feeding what is copied to `checksummer`.
 ///
 /// Read errors are decoding errors, write errors local ones.
-pub(super) fn copy_hashing(
+pub(super) fn copy_checksumming(
 	source: &mut dyn Read,
 	sink: &mut impl Write,
-) -> Result<[u8; 32], TransferError> {
-	let mut hasher = Sha256::new();
+	checksummer: &mut Checksummer,
+) -> Result<(), TransferError> {
 	let mut buf = vec![0; CHUNK];
 	loop {
 		let read = match source.read(&mut buf) {
-			Ok(0) => return Ok(hasher.finalize().into()),
+			Ok(0) => return Ok(()),
 			Ok(read) => read,
 			Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
 			Err(err) => return Err(TransferError::Decode(err)),
 		};
-		hasher.update(&buf[..read]);
+		checksummer.update(&buf[..read]);
 		sink.write_all(&buf[..read]).map_err(TransferError::Local)?;
 	}
 }
 
-/// The SHA-256 of an object's uncompressed content, as lowercase hex: from
-/// its metadata where it records one, or else by downloading and
-/// decompressing it. `None` if there is no object at `key`.
-pub(super) async fn content_checksum(
-	client: &Client,
-	key: &str,
-	compression: Compression,
-) -> Result<Option<String>, TransferError> {
-	let Some(meta) = client.head(key).await? else {
-		return Ok(None);
-	};
-	if let Some(checksum) = meta.uncompressed_sha256 {
-		return Ok(Some(checksum.to_ascii_lowercase()));
-	}
-	let Some(object) = client.get(key).await? else {
-		return Ok(None);
-	};
-	let checksum = decode(object.body, compression, |decoded| {
-		copy_hashing(decoded, &mut io::sink())
-	})
-	.await?;
-	Ok(Some(hex::encode(checksum)))
-}
-
 #[cfg(test)]
 pub(super) mod tests {
-	use std::collections::VecDeque;
+	use std::{
+		collections::VecDeque,
+		pin::Pin,
+		task::{Context, Poll},
+	};
+
+	use hyper::body::{Body, Frame};
 
 	use super::*;
-	use crate::barman::codec::zstd_encoder;
+	use crate::barman::{
+		codec::seal,
+		keys::{Checksums, Recipients},
+	};
 
 	/// A body yielding the given chunks, then ending.
 	pub(crate) struct Chunks(pub VecDeque<Result<Bytes, Error>>);
@@ -277,69 +307,50 @@ pub(super) mod tests {
 			.collect()
 	}
 
-	pub(crate) fn zstd(input: &[u8]) -> Vec<u8> {
-		let mut out = Vec::new();
-		zstd_encoder(input).unwrap().read_to_end(&mut out).unwrap();
-		out
+	pub(crate) fn identity() -> Identity {
+		Identity::from(age::x25519::Identity::generate())
 	}
 
-	#[tokio::test]
-	async fn fed_body_carries_the_source() {
-		let compressed = zstd(&sample());
-		let (body, tx) = ChannelBody::new(compressed.len() as u64);
-		assert_eq!(body.size_hint().exact(), Some(compressed.len() as u64));
-		let source = compressed.clone();
-		let feeding = spawn_blocking(move || feed(source.as_slice(), &tx));
-		let sent = body.collect().await.unwrap().to_bytes();
-		joined(feeding).await.unwrap().unwrap();
-		assert_eq!(sent, compressed);
+	pub(crate) fn sealed(identity: &Identity, input: &[u8]) -> Vec<u8> {
+		let recipients = Recipients::new([identity.recipient().clone()]).unwrap();
+		seal(input, &recipients, Vec::new()).unwrap()
 	}
 
-	#[tokio::test]
-	async fn fed_body_fails_on_a_read_error() {
-		struct Failing(usize);
-		impl Read for Failing {
-			fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-				if self.0 == 0 {
-					return Err(io::Error::other("disk on fire"));
-				}
-				self.0 -= 1;
-				buf[0] = 1;
-				Ok(1)
-			}
-		}
-
-		let (body, tx) = ChannelBody::new(10);
-		let feeding = spawn_blocking(move || feed(Failing(3), &tx));
-		assert!(body.collect().await.is_err());
-		assert!(joined(feeding).await.unwrap().is_err());
+	pub(crate) fn checksums(identity: &Identity, input: &[u8]) -> Checksums {
+		let recipients = Recipients::new([identity.recipient().clone()]).unwrap();
+		let mut checksummer = recipients.checksummer();
+		checksummer.update(input);
+		checksummer.finish()
 	}
 
-	#[tokio::test]
-	async fn feeding_stops_when_the_body_is_dropped() {
-		let (body, tx) = ChannelBody::new(1 << 30);
-		drop(body);
-		let feeding = spawn_blocking(move || feed(io::repeat(0).take(1 << 30), &tx));
-		joined(feeding).await.unwrap().unwrap();
-	}
-
-	#[tokio::test]
-	async fn decode_hashes_the_decompressed_body() {
-		let input = sample();
-		let checksum = decode(body(&zstd(&input), false), Compression::Zstd, |decoded| {
-			copy_hashing(decoded, &mut io::sink())
-		})
+	async fn checksum_of(object: Vec<u8>, fail: bool, identity: &Identity) -> Result<Checksums, TransferError> {
+		let recipients = Recipients::new([identity.recipient().clone()]).unwrap();
+		open(
+			body(&object, fail),
+			Identities::new([identity.clone()]).unwrap(),
+			move |_, decoded| {
+				let mut checksummer = recipients.checksummer();
+				copy_checksumming(decoded, &mut io::sink(), &mut checksummer)?;
+				Ok(checksummer.finish())
+			},
+		)
 		.await
-		.unwrap();
-		assert_eq!(checksum, <[u8; 32]>::from(Sha256::digest(&input)));
 	}
 
 	#[tokio::test]
-	async fn decode_reports_a_failed_download_first() {
-		let result = decode(body(&zstd(&sample()), true), Compression::Zstd, |decoded| {
-			copy_hashing(decoded, &mut io::sink())
-		})
-		.await;
+	async fn open_checksums_the_plaintext() {
+		let identity = identity();
+		let input = sample();
+		let got = checksum_of(sealed(&identity, &input), false, &identity)
+			.await
+			.unwrap();
+		assert_eq!(got, checksums(&identity, &input));
+	}
+
+	#[tokio::test]
+	async fn open_reports_a_failed_download_first() {
+		let identity = identity();
+		let result = checksum_of(sealed(&identity, &sample()), true, &identity).await;
 		assert!(matches!(
 			result,
 			Err(TransferError::Request(Error::Transport { .. }))
@@ -347,14 +358,76 @@ pub(super) mod tests {
 	}
 
 	#[tokio::test]
-	async fn decode_reports_undecodable_content() {
-		let mut compressed = zstd(&sample());
-		let middle = compressed.len() / 2;
-		compressed[middle] ^= 0xFF;
-		let result = decode(body(&compressed, false), Compression::Zstd, |decoded| {
-			copy_hashing(decoded, &mut io::sink())
-		})
-		.await;
-		assert!(matches!(result, Err(TransferError::Decode(_))));
+	async fn open_reports_another_identity_as_unopenable() {
+		let result = checksum_of(sealed(&identity(), &sample()), false, &identity()).await;
+		assert!(matches!(result, Err(TransferError::Unopenable)));
+	}
+
+	#[tokio::test]
+	async fn open_reports_truncation_and_tampering_as_undecryptable() {
+		let identity = identity();
+		let object = sealed(&identity, &sample());
+		let mut flipped = object.clone();
+		let last = flipped.len() - 1;
+		flipped[last] ^= 0x01;
+		for (name, broken) in [
+			("truncated", object[..object.len() - 1].to_vec()),
+			("flipped", flipped),
+			("garbage", b"not an age file".to_vec()),
+		] {
+			let result = checksum_of(broken, false, &identity).await;
+			assert!(
+				matches!(result, Err(TransferError::Undecryptable(_))),
+				"{name}: {result:?}"
+			);
+		}
+	}
+
+	#[tokio::test]
+	async fn open_reports_plaintext_that_is_not_zstd_as_undecodable() {
+		let identity = identity();
+		let recipients = Recipients::new([identity.recipient().clone()]).unwrap();
+		let mut writer = recipients.encrypt(Vec::new()).unwrap();
+		writer.write_all(&sample()).unwrap();
+		let object = writer.finish().unwrap();
+		let result = checksum_of(object, false, &identity).await;
+		assert!(matches!(result, Err(TransferError::Decode(_))), "{result:?}");
+	}
+
+	#[tokio::test]
+	async fn parts_are_cut_at_the_part_size() {
+		for (len, expected) in [
+			(0, vec![0]),
+			(1, vec![1]),
+			(PART_SIZE, vec![PART_SIZE]),
+			(PART_SIZE + 1, vec![PART_SIZE, 1]),
+			(2 * PART_SIZE + 3, vec![PART_SIZE, PART_SIZE, 3]),
+		] {
+			let (tx, mut rx) = mpsc::channel(1);
+			let cutting = spawn_blocking(move || {
+				let mut sink = PartSink::new(tx);
+				io::copy(&mut io::repeat(7).take(len as u64), &mut sink)?;
+				sink.finish()
+			});
+			let mut sizes = Vec::new();
+			while let Some(part) = rx.recv().await {
+				sizes.push(part.len());
+			}
+			joined(cutting).await.unwrap().unwrap();
+			assert_eq!(sizes, expected, "{len}");
+		}
+	}
+
+	#[tokio::test]
+	async fn cutting_stops_when_the_upload_does() {
+		let (tx, rx) = mpsc::channel(1);
+		drop(rx);
+		let cutting = spawn_blocking(move || {
+			let mut sink = PartSink::new(tx);
+			io::copy(&mut io::repeat(0).take(1 << 30), &mut sink)?;
+			sink.finish()
+		});
+		let err = joined(cutting).await.unwrap().unwrap_err();
+		assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
 	}
 }

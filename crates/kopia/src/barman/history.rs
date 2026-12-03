@@ -189,7 +189,7 @@ pub fn latest_timeline<'a>(listing: impl IntoIterator<Item = &'a Classified>) ->
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::barman::{layout::Compression, name::SegmentName};
+	use crate::barman::name::SegmentName;
 
 	fn tl(id: u32) -> Timeline {
 		Timeline::new(id).unwrap()
@@ -322,14 +322,12 @@ mod tests {
 				log: 0,
 				seg,
 			}),
-			compression: Compression::Zstd,
 		}
 	}
 
 	fn history(timeline: u32) -> Classified {
 		Classified::Wal {
 			file: WalFile::TimelineHistory(tl(timeline)),
-			compression: Compression::Gzip,
 		}
 	}
 
@@ -353,7 +351,6 @@ mod tests {
 				log: 0,
 				seg: 1,
 			}),
-			compression: Compression::None,
 		};
 		let backup = Classified::Wal {
 			file: WalFile::BackupHistory {
@@ -364,7 +361,6 @@ mod tests {
 				},
 				offset: 0x28,
 			},
-			compression: Compression::None,
 		};
 		let listing = [segment(1, 1), partial, backup, Classified::Foreign];
 		assert_eq!(latest_timeline(&listing), Some(tl(1)));

@@ -6,11 +6,13 @@ use std::{fmt, sync::Arc, time::Duration};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Empty, Limited, combinators::BoxBody};
+use http_body_util::{BodyExt, Empty, Full, Limited, combinators::BoxBody};
 use hyper::{
 	Method, Request, Response, StatusCode, Uri,
-	body::{Body, Incoming},
-	header::{AUTHORIZATION, CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue, LAST_MODIFIED},
+	body::Incoming,
+	header::{
+		AUTHORIZATION, CONTENT_LENGTH, ETAG, HeaderMap, HeaderName, HeaderValue, LAST_MODIFIED,
+	},
 };
 use hyper_rustls::HttpsConnector;
 use hyper_timeout::TimeoutConnector;
@@ -19,19 +21,25 @@ use hyper_util::{
 	rt::TokioExecutor,
 };
 use jiff::{Timestamp, fmt::rfc2822};
+use sha2::{Digest as _, Sha256};
 use snafu::{IntoError as _, OptionExt as _, ResultExt as _, Snafu, ensure};
 
 use self::error::{CredentialsSnafu, TransportSnafu};
-use super::Destination;
+use super::{
+	Destination,
+	keys::{Checksums, KeyId},
+};
 use crate::proxy::{BoxError, CredentialProvider, Credentials, sigv4};
 
 pub use self::{
 	error::Error,
 	list::{ListedObject, Listing},
+	multipart::UploadedPart,
 };
 
 mod error;
 mod list;
+mod multipart;
 
 type ReqBody = BoxBody<Bytes, BoxError>;
 
@@ -44,7 +52,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a connection may go without reading or writing a byte before the
 /// request on it fails.
 const STALL_TIMEOUT: Duration = Duration::from_secs(60);
-const UNCOMPRESSED_SHA256: &str = "x-amz-meta-uncompressed-sha256";
+/// Each recipient's checksum is user metadata `checksum-<key id>`.
+const CHECKSUM_META_PREFIX: &str = "x-amz-meta-checksum-";
 const SECURITY_TOKEN: &str = "x-amz-security-token";
 /// Bounds a buffered error body; S3's are a few hundred bytes.
 const ERROR_BODY_LIMIT: usize = 64 << 10;
@@ -84,22 +93,13 @@ pub enum SetupError {
 	Tls { source: rustls::Error },
 }
 
-/// What a conditional PUT declares about the body it streams.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Upload {
-	/// Length of the body as sent.
-	pub length: u64,
-	/// SHA-256 of the body as sent.
-	pub sha256: [u8; 32],
-	/// SHA-256 of the file before compression, recorded as metadata.
-	pub uncompressed_sha256: [u8; 32],
-}
-
+/// What completing a write found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PutOutcome {
 	Created,
-	/// An object already exists at the key; nothing was written.
-	PreconditionFailed,
+	/// An object already exists at the key, or another write to it was
+	/// completing at the same time; nothing was written.
+	Refused,
 }
 
 /// What a HEAD or GET says about an object.
@@ -107,8 +107,8 @@ pub enum PutOutcome {
 pub struct ObjectMeta {
 	pub size: u64,
 	pub last_modified: Timestamp,
-	/// The `uncompressed-sha256` user metadata, as stored.
-	pub uncompressed_sha256: Option<String>,
+	/// The `checksum-<key id>` user metadata, lowercased, by key id.
+	pub checksums: Checksums,
 }
 
 pub struct Object {
@@ -218,35 +218,109 @@ impl Client {
 		&self.destination
 	}
 
-	/// Write `body` at `key` only if no object exists there.
+	/// Start a multipart upload to `key`, recording `checksums` as the
+	/// object's `checksum-<key id>` metadata, returning the upload id.
 	///
-	/// The body must yield exactly `upload.length` bytes hashing to
-	/// `upload.sha256`; the store verifies both.
-	///
-	/// An error from `body` aborts the request and is reported as
-	/// [`Error::Transport`], since the client cannot tell it from a broken
-	/// connection. A caller whose body can fail locally, such as one reading a
-	/// file, checks its own source after a transport failure before retrying.
-	pub async fn put_if_absent<B>(
+	/// Its parts carry SHA-256 checksums, which the store verifies.
+	pub async fn create_multipart_upload(
 		&self,
 		key: &str,
-		upload: &Upload,
-		body: B,
-	) -> Result<PutOutcome, Error>
-	where
-		B: Body<Data = Bytes> + Send + Sync + 'static,
-		B::Error: Into<BoxError>,
-	{
-		let mut call = Call::new(Method::PUT, Some(key));
-		call.payload_hash = hex::encode(upload.sha256);
-		call.headers = put_headers(upload);
-		call.body = body.map_err(Into::into).boxed();
+		checksums: &Checksums,
+	) -> Result<String, Error> {
+		let response = self.send(create_call(key, checksums)).await?;
+		let status = response.status();
+		if !status.is_success() {
+			return Err(store_error(response).await);
+		}
+		let body = bounded_body(response).await?;
+		multipart::parse_initiated(&body)
+			.map_err(|problem| Error::malformed(status, bes_errors::one_line(&problem)))
+	}
+
+	/// Upload `part` as part `number` of the multipart upload `upload_id`.
+	pub async fn upload_part(
+		&self,
+		key: &str,
+		upload_id: &str,
+		number: u32,
+		part: Bytes,
+	) -> Result<UploadedPart, Error> {
+		let (call, sha256) = part_call(key, upload_id, number, part);
+		let response = self.send(call).await?;
+		let status = response.status();
+		if !status.is_success() {
+			return Err(store_error(response).await);
+		}
+		let etag = response
+			.headers()
+			.get(ETAG)
+			.and_then(|value| value.to_str().ok())
+			.filter(|etag| !etag.is_empty())
+			.ok_or_else(|| Error::malformed(status, "no ETag for the part"))?;
+		Ok(UploadedPart {
+			number,
+			etag: etag.to_string(),
+			sha256,
+		})
+	}
+
+	/// Complete the multipart upload `upload_id` from `parts`, only if no
+	/// object exists at `key`.
+	///
+	/// A refused completion leaves the upload in place, for the caller to
+	/// abort.
+	pub async fn complete_multipart_upload(
+		&self,
+		key: &str,
+		upload_id: &str,
+		parts: &[UploadedPart],
+	) -> Result<PutOutcome, Error> {
+		let body = multipart::complete_body(parts);
+		let mut call = Call::new(Method::POST, Some(key));
+		call.query.push(("uploadId", upload_id.into()));
+		call.payload_hash = hex::encode(Sha256::digest(body.as_bytes()));
+		call.headers = vec![
+			(CONTENT_LENGTH.as_str().into(), body.len().to_string()),
+			("if-none-match".into(), "*".into()),
+		];
+		call.body = Full::new(Bytes::from(body))
+			.map_err(|never| match never {})
+			.boxed();
 
 		let response = self.send(call).await?;
-		match response.status() {
-			status if status.is_success() => Ok(PutOutcome::Created),
-			StatusCode::PRECONDITION_FAILED => Ok(PutOutcome::PreconditionFailed),
-			_ => Err(store_error(response).await),
+		let status = response.status();
+		let err = if status.is_success() {
+			// S3 answers 200 before it has finished, and sends an error
+			// document as the body when completing then fails.
+			let body = bounded_body(response).await?;
+			if !multipart::is_error_document(&body) {
+				return Ok(PutOutcome::Created);
+			}
+			Error::from_response(status, &body)
+		} else if status == StatusCode::PRECONDITION_FAILED {
+			return Ok(PutOutcome::Refused);
+		} else {
+			store_error(response).await
+		};
+		match err.code() {
+			Some("PreconditionFailed" | "ConditionalRequestConflict") => Ok(PutOutcome::Refused),
+			_ => Err(err),
+		}
+	}
+
+	/// Abort the multipart upload `upload_id`, discarding its parts. An
+	/// upload the store no longer has counts as aborted.
+	pub async fn abort_multipart_upload(&self, key: &str, upload_id: &str) -> Result<(), Error> {
+		let mut call = Call::new(Method::DELETE, Some(key));
+		call.query.push(("uploadId", upload_id.into()));
+		let response = self.send(call).await?;
+		if response.status().is_success() {
+			return Ok(());
+		}
+		let err = store_error(response).await;
+		match err.code() {
+			Some("NoSuchUpload") => Ok(()),
+			_ => Err(err),
 		}
 	}
 
@@ -403,19 +477,35 @@ impl Client {
 	}
 }
 
-fn unsendable_credentials() -> Error {
-	CredentialsSnafu.into_error("credentials hold characters not allowed in an HTTP header".into())
+fn create_call(key: &str, checksums: &Checksums) -> Call {
+	let mut call = Call::new(Method::POST, Some(key));
+	call.query.push(("uploads", String::new()));
+	call.headers = checksums
+		.iter()
+		.map(|(id, checksum)| (format!("{CHECKSUM_META_PREFIX}{id}"), checksum.clone()))
+		.collect();
+	call.headers
+		.push(("x-amz-checksum-algorithm".into(), "SHA256".into()));
+	call
 }
 
-fn put_headers(upload: &Upload) -> Vec<(String, String)> {
-	[
-		(CONTENT_LENGTH.as_str(), upload.length.to_string()),
-		("if-none-match", "*".to_string()),
-		("x-amz-checksum-sha256", BASE64.encode(upload.sha256)),
-		(UNCOMPRESSED_SHA256, hex::encode(upload.uncompressed_sha256)),
-	]
-	.map(|(name, value)| (name.to_string(), value))
-	.into()
+/// The call uploading `part`, with the part's SHA-256.
+fn part_call(key: &str, upload_id: &str, number: u32, part: Bytes) -> (Call, [u8; 32]) {
+	let sha256: [u8; 32] = Sha256::digest(&part).into();
+	let mut call = Call::new(Method::PUT, Some(key));
+	call.query.push(("partNumber", number.to_string()));
+	call.query.push(("uploadId", upload_id.into()));
+	call.payload_hash = hex::encode(sha256);
+	call.headers = vec![
+		(CONTENT_LENGTH.as_str().into(), part.len().to_string()),
+		("x-amz-checksum-sha256".into(), BASE64.encode(sha256)),
+	];
+	call.body = Full::new(part).map_err(|never| match never {}).boxed();
+	(call, sha256)
+}
+
+fn unsendable_credentials() -> Error {
+	CredentialsSnafu.into_error("credentials hold characters not allowed in an HTTP header".into())
 }
 
 /// Encode query parameters in SigV4's canonical form, which is also how they
@@ -478,11 +568,31 @@ fn object_meta(status: StatusCode, headers: &HeaderMap) -> Result<ObjectMeta, Er
 	let last_modified = text(LAST_MODIFIED.as_str())
 		.and_then(|value| rfc2822::DateTimeParser::new().parse_timestamp(value).ok())
 		.ok_or_else(|| Error::malformed(status, "no valid Last-Modified"))?;
+	let checksums = headers
+		.iter()
+		.filter_map(|(name, value)| {
+			let id: KeyId = name
+				.as_str()
+				.strip_prefix(CHECKSUM_META_PREFIX)?
+				.parse()
+				.ok()?;
+			Some((id, value.to_str().ok()?.trim().to_ascii_lowercase()))
+		})
+		.collect();
 	Ok(ObjectMeta {
 		size,
 		last_modified,
-		uncompressed_sha256: text(UNCOMPRESSED_SHA256).map(str::to_string),
+		checksums,
 	})
+}
+
+/// A success response's body, bounded as an error body is.
+async fn bounded_body(response: Response<Incoming>) -> Result<Bytes, Error> {
+	Ok(Limited::new(response.into_body(), ERROR_BODY_LIMIT)
+		.collect()
+		.await
+		.context(TransportSnafu)?
+		.to_bytes())
 }
 
 /// A store failure from a non-success response, parsing its error body.
@@ -498,8 +608,6 @@ async fn store_error(response: Response<Incoming>) -> Error {
 
 #[cfg(test)]
 mod tests {
-	use http_body_util::Full;
-
 	use super::*;
 	use crate::proxy::StaticCredentialProvider;
 
@@ -618,64 +726,72 @@ mod tests {
 		);
 	}
 
-	fn sample_upload() -> Upload {
-		Upload {
-			length: 3,
-			sha256: [0xab; 32],
-			uncompressed_sha256: [0x01; 32],
-		}
-	}
+	const KEY_ID: &str = "22e8664c721457ba";
 
-	fn built_put(client: &Client, credentials: &Credentials) -> Request<ReqBody> {
-		let upload = sample_upload();
-		let mut call = Call::new(Method::PUT, Some("wal/db/wals/a b+c%é.zst"));
-		call.payload_hash = hex::encode(upload.sha256);
-		call.headers = put_headers(&upload);
-		call.body = Full::new(Bytes::from_static(b"abc"))
-			.map_err(|never| match never {})
-			.boxed();
+	fn built_create(client: &Client, credentials: &Credentials) -> Request<ReqBody> {
+		let checksums = [(KEY_ID.parse().unwrap(), "01".repeat(32))].into();
+		let call = create_call("wal/db/wals/a b+c%é.zst.age", &checksums);
 		client
 			.build(call, credentials, "2026-11-30T01:02:03Z".parse().unwrap())
 			.unwrap()
 	}
 
 	#[test]
-	fn put_signs_every_header_it_sends() {
+	fn create_signs_every_header_it_sends() {
 		let client = client("https://10.0.0.5:9443").unwrap();
-		let request = built_put(&client, &credentials(Some(SESSION_TOKEN)));
+		let request = built_create(&client, &credentials(Some(SESSION_TOKEN)));
 		let headers = request.headers();
 
+		assert_eq!(request.method(), Method::POST);
 		assert_eq!(
 			request.uri(),
-			"https://10.0.0.5:9443/examplebucket/wal/db/wals/a%20b%2Bc%25%C3%A9.zst"
+			"https://10.0.0.5:9443/examplebucket/wal/db/wals/a%20b%2Bc%25%C3%A9.zst.age?uploads="
 		);
 		assert_eq!(headers["host"], "s3.amazonaws.com");
 		assert_eq!(headers["x-amz-date"], "20261130T010203Z");
-		assert_eq!(headers["if-none-match"], "*");
-		assert_eq!(headers["content-length"], "3");
-		assert_eq!(headers["x-amz-content-sha256"], "ab".repeat(32));
+		assert_eq!(headers["x-amz-checksum-algorithm"], "SHA256");
 		assert_eq!(
-			headers["x-amz-checksum-sha256"],
-			BASE64.encode([0xab; 32]).as_str()
+			headers[format!("{CHECKSUM_META_PREFIX}{KEY_ID}").as_str()],
+			"01".repeat(32)
 		);
-		assert_eq!(headers[UNCOMPRESSED_SHA256], "01".repeat(32));
 		assert_eq!(headers[SECURITY_TOKEN], SESSION_TOKEN);
 
 		let auth = headers[AUTHORIZATION].to_str().unwrap();
 		assert!(auth.starts_with(
 			"AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261130/us-east-1/s3/aws4_request, \
-			 SignedHeaders=content-length;host;if-none-match;x-amz-checksum-sha256;\
-			 x-amz-content-sha256;x-amz-date;x-amz-meta-uncompressed-sha256;x-amz-security-token, \
+			 SignedHeaders=host;x-amz-checksum-algorithm;x-amz-content-sha256;x-amz-date;\
+			 x-amz-meta-checksum-22e8664c721457ba;x-amz-security-token, \
 			 Signature="
 		));
-		let again = built_put(&client, &credentials(Some(SESSION_TOKEN)));
+		let again = built_create(&client, &credentials(Some(SESSION_TOKEN)));
 		assert_eq!(auth, again.headers()[AUTHORIZATION]);
+	}
+
+	#[test]
+	fn part_carries_its_checksum() {
+		let client = client("https://s3.amazonaws.com").unwrap();
+		let (call, sha256) = part_call("k", "up/load=", 3, Bytes::from_static(b"abc"));
+		let request = client
+			.build(call, &credentials(None), Timestamp::UNIX_EPOCH)
+			.unwrap();
+		let headers = request.headers();
+		assert_eq!(sha256, <[u8; 32]>::from(Sha256::digest(b"abc")));
+		assert_eq!(
+			request.uri(),
+			"https://s3.amazonaws.com/examplebucket/k?partNumber=3&uploadId=up%2Fload%3D"
+		);
+		assert_eq!(headers["content-length"], "3");
+		assert_eq!(headers["x-amz-content-sha256"], hex::encode(sha256));
+		assert_eq!(
+			headers["x-amz-checksum-sha256"],
+			BASE64.encode(sha256).as_str()
+		);
 	}
 
 	#[test]
 	fn token_is_signed_only_when_present() {
 		let client = client("https://s3.amazonaws.com").unwrap();
-		let request = built_put(&client, &credentials(None));
+		let request = built_create(&client, &credentials(None));
 		assert!(!request.headers().contains_key(SECURITY_TOKEN));
 		let auth = request.headers()[AUTHORIZATION].to_str().unwrap();
 		assert!(!auth.contains(SECURITY_TOKEN), "{auth}");
@@ -767,22 +883,33 @@ mod tests {
 			LAST_MODIFIED,
 			HeaderValue::from_static("Mon, 30 Nov 2026 03:04:05 GMT"),
 		);
-		headers.insert(UNCOMPRESSED_SHA256, HeaderValue::from_static("00ff"));
+		headers.insert(
+			HeaderName::from_static("x-amz-meta-checksum-22e8664c721457ba"),
+			HeaderValue::from_static("00FF"),
+		);
+		headers.insert(
+			HeaderName::from_static("x-amz-meta-checksum-0123456789abcdef"),
+			HeaderValue::from_static("ab"),
+		);
+		headers.insert(
+			HeaderName::from_static("x-amz-meta-checksum-not-a-key-id"),
+			HeaderValue::from_static("cd"),
+		);
+		headers.insert(
+			HeaderName::from_static("x-amz-meta-uncompressed-sha256"),
+			HeaderValue::from_static("ef"),
+		);
 		assert_eq!(
 			object_meta(StatusCode::OK, &headers).unwrap(),
 			ObjectMeta {
 				size: 1234,
 				last_modified: "2026-11-30T03:04:05Z".parse().unwrap(),
-				uncompressed_sha256: Some("00ff".into()),
+				checksums: [
+					(KEY_ID.parse().unwrap(), "00ff".into()),
+					("0123456789abcdef".parse().unwrap(), "ab".into()),
+				]
+				.into(),
 			}
-		);
-
-		headers.remove(UNCOMPRESSED_SHA256);
-		assert_eq!(
-			object_meta(StatusCode::OK, &headers)
-				.unwrap()
-				.uncompressed_sha256,
-			None
 		);
 
 		headers.remove(LAST_MODIFIED);
