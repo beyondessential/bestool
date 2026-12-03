@@ -6,6 +6,12 @@ extend-ignore-re = [
   "\\[[A-Z][A-Z0-9-]*\\]\\([^)]*\\.md",
   # Colon-separated hex, as certificate fingerprints are written.
   "(?:[0-9A-Fa-f]{2}:){7,}[0-9A-Fa-f]{2}",
+  # Runs of hex, as checksums, key ids and digests are written.
+  "\\b[0-9a-f]{16,}\\b",
+  "\\b[0-9A-F]{16,}\\b",
+  # age keys, which are bech32.
+  "\\bage1[0-9a-z]{20,}\\b",
+  "\\bAGE-SECRET-KEY-1[0-9A-Z]{20,}\\b",
   # Base64 inside PEM certificates.
   "(?s)-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
 ]
