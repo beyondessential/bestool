@@ -446,7 +446,7 @@ fn plain_host(region: &str) -> String {
 /// S3 over IPv6 where the host has it (and A records too, so IPv4-only hosts are
 /// unaffected). Not every partition/region has a dualstack alias, so fall back
 /// to the plain (IPv4-only) endpoint when the dualstack name doesn't resolve.
-async fn upstream_host_for(region: &str) -> String {
+pub async fn upstream_host_for(region: &str) -> String {
 	let dualstack = dualstack_host(region);
 	let resolves = match tokio::net::lookup_host((dualstack.as_str(), 443)).await {
 		Ok(mut addrs) => addrs.next().is_some(),

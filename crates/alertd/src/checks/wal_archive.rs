@@ -19,8 +19,6 @@
 
 // spec: WARC
 
-use std::path::Path;
-
 use bestool_canopy::wal_archive::{Archived, ClusterRecord, GivenUp, read_given_up, state_dir};
 use jiff::{SignedDuration, Timestamp};
 

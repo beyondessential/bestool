@@ -160,11 +160,21 @@ impl WalArchiver {
 			Err(message) => return failed(message),
 		};
 
+		let Some(recipients) = archive_target.recipients else {
+			info!(
+				segment = %accepted.segment,
+				system_identifier = %accepted.system_identifier,
+				"no recipient for the cluster's WAL yet; dropping the segment unuploaded"
+			);
+			return json!({"event": "done", "outcome": "dropped"});
+		};
+
 		let progress = ReadProgress::default();
 		let mut running: BoxFuture<'_, _> = archive(
 			&archive_target.client,
 			&archive_target.server,
 			&accepted.path,
+			&recipients,
 			&progress,
 		)
 		.boxed();
@@ -209,8 +219,8 @@ impl WalArchiver {
 					"event": "done",
 					"outcome": "conflict",
 					"key": key,
-					"ours": ours,
-					"theirs": theirs,
+					"ours": checksums(&ours),
+					"theirs": checksums(&theirs),
 				})
 			}
 			Err(err) => {
@@ -223,6 +233,16 @@ impl WalArchiver {
 			}
 		}
 	}
+}
+
+/// Checksums as a JSON object keyed by their key ids.
+fn checksums(checksums: &bestool_kopia::barman::Checksums) -> Value {
+	Value::Object(
+		checksums
+			.iter()
+			.map(|(id, checksum)| (id.to_string(), Value::String(checksum.clone())))
+			.collect(),
+	)
 }
 
 /// The task that keeps the clusters prepared and answers the archive command.
