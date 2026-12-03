@@ -53,6 +53,7 @@ pub mod ips;
 pub mod ips_errors;
 pub mod legacy_config;
 pub mod migrations;
+pub mod mobile_storage_encryption;
 pub mod patient_communication_errors;
 pub mod patient_mandatory_nulls;
 pub mod pg_checksums;
@@ -702,6 +703,11 @@ pub fn all() -> Vec<CheckEntry> {
 		entry!("sync_lookup", sync_lookup::run, central),
 		entry!("sync_restart_loop", sync_restart_loop::run, central),
 		entry!("sync_tablet_failures", sync_tablet_failures::run, central),
+		entry!(
+			"mobile_storage_encryption",
+			mobile_storage_encryption::run,
+			central
+		),
 		entry!(
 			"fhir_service_requests_unresolved",
 			fhir_service_requests_unresolved::run,
