@@ -278,11 +278,14 @@ mod windows {
 	}
 
 	/// How long a reading of the machine's drives stands. Starting PowerShell
-	/// costs seconds on a loaded machine, and a failed reading stands as long,
-	/// so a machine whose WMI hangs holds up one sweep in this time and not
-	/// every one.
+	/// costs seconds on a loaded machine.
 	#[cfg(windows)]
 	const READING_STANDS: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+	/// How long a failed reading stands, so a machine whose WMI hangs holds up
+	/// one sweep in this time and not every one.
+	#[cfg(windows)]
+	const FAILURE_STANDS: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 	#[cfg(windows)]
 	type Reading = (std::time::Instant, Result<String, String>);
@@ -297,7 +300,14 @@ mod windows {
 		let standing = |reading: &Option<Reading>| {
 			reading
 				.as_ref()
-				.filter(|(at, _)| at.elapsed() < READING_STANDS)
+				.filter(|(at, result)| {
+					at.elapsed()
+						< if result.is_ok() {
+							READING_STANDS
+						} else {
+							FAILURE_STANDS
+						}
+				})
 				.map(|(_, result)| result.clone())
 		};
 		if let Some(result) = standing(&READING.lock().unwrap_or_else(|e| e.into_inner())) {
