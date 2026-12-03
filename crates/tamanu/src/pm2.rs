@@ -259,32 +259,86 @@ fn daemon_derived_invocation() -> Option<Pm2Invocation> {
 	None
 }
 
+/// The fixed named pipe every pm2 God daemon on Windows serves its RPC on.
+const RPC_PIPE_NAME: &str = "rpc.sock";
+
 /// Whether a pm2 God daemon is running, so a pm2 CLI call would connect to it
 /// rather than launch one.
 ///
-/// Recognised by its command line (`<module>/lib/Daemon.js`), or — for callers
-/// that can't read another account's command lines — by a `pm2.pid` under a
-/// PM2_HOME candidate that names a live node process.
+/// On Windows every daemon listens on `\\.\pipe\rpc.sock`, whether it is a
+/// `Daemon.js` process or hosted inside pm2-windows-service's `service.js` (no
+/// `Daemon.js` at all), and the CLI launches a daemon exactly when it can't
+/// connect there. So the pipe's presence is the answer, and a stray `Daemon.js`
+/// that never bound the pipe correctly counts as not running.
+///
+/// Where the pipe can't be listed, and on other platforms, falls back to
+/// process heuristics: a `<module>/lib/Daemon.js` command line, or a
+/// `pm2.pid` under a PM2_HOME candidate naming a live node process.
 pub fn daemon_running() -> bool {
+	rpc_pipe_listed().unwrap_or_else(daemon_process_running)
+}
+
+/// `None` when the pipe namespace can't be listed.
+#[cfg(windows)]
+fn rpc_pipe_listed() -> Option<bool> {
+	// Listing `\\.\pipe\` reads pipe names without connecting to any; opening
+	// the pipe to probe it would take one of the daemon's connection instances.
+	let entries = std::fs::read_dir(r"\\.\pipe\").ok()?;
+	Some(lists_rpc_pipe(
+		entries.filter_map(Result::ok).map(|e| e.file_name()),
+	))
+}
+
+#[cfg(not(windows))]
+fn rpc_pipe_listed() -> Option<bool> {
+	None
+}
+
+#[cfg_attr(
+	all(not(windows), not(test)),
+	expect(dead_code, reason = "pm2's RPC is a named pipe only on Windows")
+)]
+fn lists_rpc_pipe(names: impl IntoIterator<Item = OsString>) -> bool {
+	names.into_iter().any(|name| {
+		name.to_str()
+			.is_some_and(|n| n.eq_ignore_ascii_case(RPC_PIPE_NAME))
+	})
+}
+
+fn daemon_process_running() -> bool {
 	let mut sys = System::new();
 	sys.refresh_processes_specifics(
 		ProcessesToUpdate::All,
 		false,
 		ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
 	);
-	let by_cmdline = sys.processes().values().any(|p| {
-		p.cmd()
+	let daemon_pids: Vec<u32> = pm2_home_candidates()
+		.iter()
+		.filter_map(|home| read_daemon_pid(home))
+		.collect();
+	daemon_process_among(
+		sys.processes().values().map(|p| p.cmd()),
+		&daemon_pids,
+		|pid| {
+			sys.process(Pid::from_u32(pid))
+				.map(|p| p.name().to_string_lossy().into_owned())
+		},
+	)
+}
+
+/// Whether any command line is a pm2 daemon's, or any `pm2.pid` pid is a live
+/// node process (`process_name` gives a live pid's name, `None` if dead).
+fn daemon_process_among<'a>(
+	cmdlines: impl IntoIterator<Item = &'a [OsString]>,
+	daemon_pids: &[u32],
+	process_name: impl Fn(u32) -> Option<String>,
+) -> bool {
+	cmdlines
+		.into_iter()
+		.any(|cmd| cmd.iter().any(|a| pm2_module_from_daemon_arg(a).is_some()))
+		|| daemon_pids
 			.iter()
-			.any(|a| pm2_module_from_daemon_arg(a).is_some())
-	});
-	by_cmdline
-		|| pm2_home_candidates()
-			.iter()
-			.filter_map(|home| read_daemon_pid(home))
-			.any(|pid| {
-				sys.process(Pid::from_u32(pid))
-					.is_some_and(|p| is_node_process_name(&p.name().to_string_lossy()))
-			})
+			.any(|&pid| process_name(pid).is_some_and(|n| is_node_process_name(&n)))
 }
 
 fn read_daemon_pid(home: &Path) -> Option<u32> {
@@ -773,6 +827,68 @@ mod tests {
 		assert_eq!(read_daemon_pid(tmp.path()), None);
 		fs::write(tmp.path().join("pm2.pid"), "not a pid").unwrap();
 		assert_eq!(read_daemon_pid(tmp.path()), None);
+	}
+
+	fn names(names: &[&str]) -> Vec<OsString> {
+		names.iter().map(OsString::from).collect()
+	}
+
+	#[test]
+	fn rpc_pipe_listed_among_other_pipes() {
+		assert!(lists_rpc_pipe(names(&[
+			"InitShutdown",
+			"pub.sock",
+			"rpc.sock"
+		])));
+		assert!(lists_rpc_pipe(names(&["RPC.SOCK"])));
+	}
+
+	#[test]
+	fn rpc_pipe_absent() {
+		assert!(!lists_rpc_pipe(names(&[])));
+		// pub.sock alone is not the RPC endpoint the CLI connects to.
+		assert!(!lists_rpc_pipe(names(&["pub.sock", "interactor.sock"])));
+		assert!(!lists_rpc_pipe(names(&["rpc.sock.old", "xrpc.sock"])));
+	}
+
+	#[test]
+	fn daemon_process_found_by_command_line() {
+		let daemon = names(&[
+			"node",
+			r"C:\Users\Administrator\AppData\Roaming\npm\node_modules\pm2\lib\Daemon.js",
+		]);
+		let other = names(&["node", r"C:\Tamanu\packages\central-server\app\index.js"]);
+		assert!(daemon_process_among(
+			[other.as_slice(), daemon.as_slice()],
+			&[],
+			|_| None
+		));
+	}
+
+	#[test]
+	fn daemon_process_found_by_live_node_pid_file() {
+		assert!(daemon_process_among(
+			std::iter::empty::<&[OsString]>(),
+			&[4242],
+			|pid| (pid == 4242).then(|| "node.exe".to_string())
+		));
+	}
+
+	#[test]
+	fn daemon_process_not_found_for_dead_or_reused_pid() {
+		let no_cmdlines = std::iter::empty::<&[OsString]>;
+		assert!(!daemon_process_among(no_cmdlines(), &[4242], |_| None));
+		assert!(!daemon_process_among(no_cmdlines(), &[4242], |_| Some(
+			"cmd.exe".to_string()
+		)));
+	}
+
+	#[test]
+	fn daemon_process_not_found_without_cmdline_or_pid_file() {
+		let tamanu = names(&["node", r"C:\Tamanu\packages\central-server\app\index.js"]);
+		assert!(!daemon_process_among([tamanu.as_slice()], &[], |_| Some(
+			"node.exe".to_string()
+		)));
 	}
 
 	#[test]
