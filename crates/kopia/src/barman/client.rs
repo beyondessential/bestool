@@ -237,16 +237,19 @@ impl Client {
 			.map_err(|problem| Error::malformed(status, bes_errors::one_line(&problem)))
 	}
 
-	/// Upload `part` as part `number` of the multipart upload `upload_id`.
+	/// Upload `part` as part `number` of the multipart upload `upload_id`,
+	/// declaring `sha256` as its checksum for the store to verify.
 	pub async fn upload_part(
 		&self,
 		key: &str,
 		upload_id: &str,
 		number: u32,
 		part: Bytes,
+		sha256: [u8; 32],
 	) -> Result<UploadedPart, Error> {
-		let (call, sha256) = part_call(key, upload_id, number, part);
-		let response = self.send(call).await?;
+		let response = self
+			.send(part_call(key, upload_id, number, part, sha256))
+			.await?;
 		let status = response.status();
 		if !status.is_success() {
 			return Err(store_error(response).await);
@@ -494,9 +497,8 @@ fn create_call(key: &str, checksums: &Checksums) -> Call {
 	call
 }
 
-/// The call uploading `part`, with the part's SHA-256.
-fn part_call(key: &str, upload_id: &str, number: u32, part: Bytes) -> (Call, [u8; 32]) {
-	let sha256: [u8; 32] = Sha256::digest(&part).into();
+/// The call uploading `part`, which hashes to `sha256`.
+fn part_call(key: &str, upload_id: &str, number: u32, part: Bytes, sha256: [u8; 32]) -> Call {
 	let mut call = Call::new(Method::PUT, Some(key));
 	call.query.push(("partNumber", number.to_string()));
 	call.query.push(("uploadId", upload_id.into()));
@@ -506,7 +508,7 @@ fn part_call(key: &str, upload_id: &str, number: u32, part: Bytes) -> (Call, [u8
 		("x-amz-checksum-sha256".into(), BASE64.encode(sha256)),
 	];
 	call.body = Full::new(part).map_err(|never| match never {}).boxed();
-	(call, sha256)
+	call
 }
 
 fn unsendable_credentials() -> Error {
@@ -775,12 +777,12 @@ mod tests {
 	#[test]
 	fn part_carries_its_checksum() {
 		let client = client("https://s3.amazonaws.com").unwrap();
-		let (call, sha256) = part_call("k", "up/load=", 3, Bytes::from_static(b"abc"));
+		let sha256: [u8; 32] = Sha256::digest(b"abc").into();
+		let call = part_call("k", "up/load=", 3, Bytes::from_static(b"abc"), sha256);
 		let request = client
 			.build(call, &credentials(None), Timestamp::UNIX_EPOCH)
 			.unwrap();
 		let headers = request.headers();
-		assert_eq!(sha256, <[u8; 32]>::from(Sha256::digest(b"abc")));
 		assert_eq!(
 			request.uri(),
 			"https://s3.amazonaws.com/examplebucket/k?partNumber=3&uploadId=up%2Fload%3D"

@@ -9,7 +9,7 @@ use std::{
 	path::{Path, PathBuf},
 };
 
-use bytes::Bytes;
+use futures::stream::{self, StreamExt as _};
 use hyper::StatusCode;
 use snafu::{OptionExt as _, ResultExt as _, Snafu};
 use tokio::{sync::mpsc, task::spawn_blocking};
@@ -21,7 +21,7 @@ use super::{
 	keys::{Checksums, Recipients},
 	layout::key,
 	name::WalFile,
-	transfer::{self, PartSink, Tee},
+	transfer::{self, PART_WINDOW, Part, PartSink, Tee},
 };
 
 /// What archiving a file found at its key.
@@ -161,7 +161,7 @@ async fn upload_parts(
 	recipients: &Recipients,
 	ours: &Checksums,
 ) -> Result<PutOutcome, ArchiveError> {
-	let (tx, mut rx) = mpsc::channel::<Bytes>(1);
+	let (tx, rx) = mpsc::channel::<Part>(1);
 	let source = path.to_owned();
 	let sealing_recipients = recipients.clone();
 	let sealing = spawn_blocking(move || {
@@ -178,11 +178,22 @@ async fn upload_parts(
 		Ok(checksummer.finish())
 	});
 
+	// Parts are numbered as they come off the sealing task, and uploaded a
+	// window at a time, so each part's round trip overlaps the next's. They
+	// complete in any order, and are put back in order to finish the upload.
+	let numbered = Box::pin(stream::unfold((rx, 0u32), |(mut rx, last)| async move {
+		let part = rx.recv().await?;
+		let number = last + 1;
+		Some(((number, part), (rx, number)))
+	}));
+	let mut uploads = numbered
+		.map(|(number, part)| client.upload_part(key, upload_id, number, part.bytes, part.sha256))
+		.buffer_unordered(PART_WINDOW);
+
 	let mut parts = Vec::new();
 	let mut uploading = Ok(());
-	while let Some(part) = rx.recv().await {
-		let number = u32::try_from(parts.len() + 1).expect("part numbers fit in u32");
-		match client.upload_part(key, upload_id, number, part).await {
+	while let Some(uploaded) = uploads.next().await {
+		match uploaded {
 			Ok(uploaded) => parts.push(uploaded),
 			Err(err) => {
 				uploading = Err(err);
@@ -191,7 +202,8 @@ async fn upload_parts(
 		}
 	}
 	// Once the upload has stopped, the sealing task stops at its next part.
-	drop(rx);
+	drop(uploads);
+	parts.sort_by_key(|part| part.number);
 	let sealed = transfer::joined(sealing).await.and_then(|sealed| sealed);
 	uploading?;
 	let again = sealed.context(ReadSnafu { path })?;

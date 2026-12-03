@@ -15,6 +15,7 @@ use std::{
 
 use bytes::Bytes;
 use http_body_util::BodyExt as _;
+use sha2::{Digest as _, Sha256};
 use tokio::{
 	sync::mpsc,
 	task::{JoinHandle, spawn_blocking},
@@ -32,6 +33,10 @@ const CHUNK: usize = 64 << 10;
 const DEPTH: usize = 4;
 /// The size of every part of a multipart upload but the last.
 pub(super) const PART_SIZE: usize = 8 << 20;
+/// Parts of one upload in flight at a time, so that a part's round trip
+/// overlaps the next part's rather than being paid one after another. Memory
+/// use stays bounded, by this and the part size rather than by the file.
+pub(super) const PART_WINDOW: usize = 4;
 
 type Chunk = io::Result<Bytes>;
 
@@ -56,28 +61,42 @@ impl From<Error> for TransferError {
 	}
 }
 
+/// One part of a multipart upload, with the SHA-256 the store verifies it
+/// against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Part {
+	pub(super) bytes: Bytes,
+	pub(super) sha256: [u8; 32],
+}
+
 /// Cuts what is written to it into parts of [`PART_SIZE`] bytes, the last
 /// shorter, sending each through `tx` to be uploaded.
+///
+/// Each part is hashed as it is filled, on the thread filling it, so the
+/// uploader never hashes a part itself.
 pub(super) struct PartSink {
-	tx: mpsc::Sender<Bytes>,
+	tx: mpsc::Sender<Part>,
 	part: Vec<u8>,
+	hasher: Sha256,
 	sent: bool,
 }
 
 impl PartSink {
-	pub(super) fn new(tx: mpsc::Sender<Bytes>) -> Self {
+	pub(super) fn new(tx: mpsc::Sender<Part>) -> Self {
 		Self {
 			tx,
 			part: Vec::with_capacity(PART_SIZE),
+			hasher: Sha256::new(),
 			sent: false,
 		}
 	}
 
 	fn send(&mut self) -> io::Result<()> {
-		let part = mem::replace(&mut self.part, Vec::with_capacity(PART_SIZE));
+		let bytes = Bytes::from(mem::replace(&mut self.part, Vec::with_capacity(PART_SIZE)));
+		let sha256 = mem::take(&mut self.hasher).finalize().into();
 		self.sent = true;
 		self.tx
-			.blocking_send(Bytes::from(part))
+			.blocking_send(Part { bytes, sha256 })
 			.map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the upload stopped"))
 	}
 
@@ -94,6 +113,7 @@ impl Write for PartSink {
 	fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
 		let take = buf.len().min(PART_SIZE - self.part.len());
 		self.part.extend_from_slice(&buf[..take]);
+		self.hasher.update(&buf[..take]);
 		if self.part.len() == PART_SIZE {
 			self.send()?;
 		}
@@ -418,7 +438,12 @@ pub(super) mod tests {
 			});
 			let mut sizes = Vec::new();
 			while let Some(part) = rx.recv().await {
-				sizes.push(part.len());
+				assert_eq!(
+					part.sha256,
+					<[u8; 32]>::from(Sha256::digest(&part.bytes)),
+					"the part carries its own checksum"
+				);
+				sizes.push(part.bytes.len());
 			}
 			joined(cutting).await.unwrap().unwrap();
 			assert_eq!(sizes, expected, "{len}");
