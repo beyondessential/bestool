@@ -537,8 +537,10 @@ mod tests {
 	#[tokio::test]
 	async fn this_machine_is_read() {
 		let asked = std::time::Instant::now();
-		let reading = of_mountpoint(&drives().await.unwrap(), r"C:\");
-		println!(r"C:\ {reading:?} in {:?}", asked.elapsed());
+		let found = drives().await.unwrap();
+		println!("{found:?} in {:?}", asked.elapsed());
+		let reading = of_mountpoint(&found, r"C:\");
+		println!(r"C:\ {reading:?}");
 		reading.unwrap();
 		drives().await.unwrap();
 	}
