@@ -27,7 +27,7 @@ What bestool proposes that Canopy take on:
 
 The bestool archiving and restore cards depend on the enabling, state, destinations and credentials parts.
 
-## Encrypt WAL archive objects
+## Encrypt WAL archive objects · F5
 
 The WAL archive crate encrypts what it writes and decrypts what it reads, to the per-base-backup keys Canopy card W7 mints, as the plan's encryption decision sets out. It follows S4, which merged without encryption. W7's reading of archives is gated on a published release carrying this, so it ships first.
 
