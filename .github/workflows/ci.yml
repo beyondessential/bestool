@@ -461,10 +461,11 @@ jobs:
       - name: Secret key follower end-to-end
         run: cargo test -p bestool --lib a_secret_key_follower_reads_its_key_live -- --ignored --nocapture
 
-      # Turns BitLocker on for a virtual disk it creates, then suspends it: the
-      # two states the filesystems fact has to tell apart.
+      # Reads this machine's drives, then turns BitLocker on for a virtual disk
+      # it creates and suspends it: the two states the filesystems fact has to
+      # tell apart.
       - name: BitLocker end-to-end
-        run: cargo test -p bestool-alertd --lib bitlocker_on_and_suspended_are_told_apart -- --ignored --nocapture
+        run: cargo test -p bestool-alertd --lib host::disk_encryption -- --ignored --nocapture --test-threads=1
 
       # The lifecycle restores into the host's own cluster, so it has to be up
       # first: the image ships the service stopped and disabled.

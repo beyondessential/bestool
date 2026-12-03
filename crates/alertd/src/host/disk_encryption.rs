@@ -490,7 +490,10 @@ mod tests {
 		}
 	}
 
+	/// Run by the `vss / wmi e2e` CI job: beside the rest of the suite the
+	/// probe can outlast the time it is given to answer.
 	#[cfg(windows)]
+	#[ignore = "runs the BitLocker probe, which needs elevation and a quiet machine"]
 	#[tokio::test]
 	async fn this_machine_is_read() {
 		let reading = of_mountpoint(&drives().await.unwrap(), r"C:\");
@@ -498,7 +501,9 @@ mod tests {
 		reading.unwrap();
 	}
 
+	/// Run by the `vss / wmi e2e` CI job.
 	#[cfg(windows)]
+	#[ignore = "runs the BitLocker probe, which needs elevation and a quiet machine"]
 	#[tokio::test]
 	async fn a_missing_namespace_reads_as_bitlocker_absent() {
 		let out = super::windows::probe("root/cimv2/security/nosuchnamespace")
