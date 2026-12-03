@@ -107,10 +107,9 @@ mod linux {
 			.file_name()
 			.map(|name| name.to_string_lossy().into_owned())
 			.ok_or_else(|| format!("{source} resolves to {}", device.display()))?;
-		if mount.fs_type == "btrfs"
-			&& let Some(members) = btrfs_members(sys, &name)
-		{
-			return Ok(members);
+		if mount.fs_type == "btrfs" {
+			return btrfs_members(sys, &name)
+				.ok_or_else(|| format!("no BTRFS filesystem lists {name} as a member"));
 		}
 		Ok(vec![name])
 	}
@@ -424,7 +423,7 @@ mod tests {
 		.unwrap();
 		let mounts = mountinfo::parse(
 			"29 1 259:1 / / rw - ext4 /dev/root rw\n\
-			30 1 0:26 / /srv rw - btrfs /dev/null rw\n\
+			30 1 8:5 / /srv rw - ext4 /dev/null rw\n\
 			31 1 0:27 / /tmp rw - tmpfs tmpfs rw\n",
 		);
 		assert_eq!(
@@ -444,11 +443,15 @@ mod tests {
 		fs::create_dir_all(devices.join("null")).unwrap();
 		fs::create_dir_all(devices.join("sdb1")).unwrap();
 		fs::create_dir_all(sys.join("fs/btrfs/features")).unwrap();
-		let mounts = mountinfo::parse("30 1 0:26 / /srv rw - btrfs /dev/null rw\n");
+		let mounts = mountinfo::parse(
+			"30 1 0:26 / /srv rw - btrfs /dev/null rw\n\
+			31 1 0:27 / /data rw - btrfs /dev/zero rw\n",
+		);
 		assert_eq!(
 			block_names(sys, &mounts[0]),
 			Ok(vec!["null".to_string(), "sdb1".to_string()])
 		);
+		assert!(block_names(sys, &mounts[1]).is_err());
 	}
 
 	#[cfg(target_os = "linux")]
