@@ -68,15 +68,37 @@ pub(super) fn complete_body(parts: &[UploadedPart]) -> String {
 	body
 }
 
-/// Whether a success response's body is an error document, as S3 sends when a
-/// `CompleteMultipartUpload` fails after it has started answering.
-pub(super) fn is_error_document(body: &[u8]) -> bool {
+/// What a success response to `CompleteMultipartUpload` says of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Completion {
+	/// The upload completed.
+	Completed,
+	/// The store failed it and said so in the body, as S3 does when it fails
+	/// after it has started answering.
+	Failed,
+	/// Neither, so whether the object is in the archive is not known.
+	Unrecognised,
+}
+
+/// What the body of a success response says the completion did.
+///
+/// Only the expected result document counts as completed: a body that does
+/// not parse, is empty, or holds something else altogether, as an
+/// intermediary's own page would, leaves the outcome unknown rather than
+/// reporting an object stored.
+pub(super) fn completion(body: &[u8]) -> Completion {
 	let mut reader = Reader::from_reader(body);
 	let mut buf = Vec::new();
 	loop {
 		match reader.read_event_into(&mut buf) {
-			Ok(Event::Start(start)) => return start.local_name().as_ref() == b"Error",
-			Ok(Event::Eof) | Err(_) => return false,
+			Ok(Event::Start(start)) => {
+				return match start.local_name().as_ref() {
+					b"CompleteMultipartUploadResult" => Completion::Completed,
+					b"Error" => Completion::Failed,
+					_ => Completion::Unrecognised,
+				};
+			}
+			Ok(Event::Eof) | Err(_) => return Completion::Unrecognised,
 			Ok(_) => buf.clear(),
 		}
 	}
@@ -130,15 +152,34 @@ mod tests {
 	}
 
 	#[test]
-	fn tells_error_documents_apart() {
-		assert!(is_error_document(
-			br#"<?xml version="1.0" encoding="UTF-8"?>
+	fn only_the_result_document_is_a_completion() {
+		assert_eq!(
+			completion(
+				br#"<?xml version="1.0" encoding="UTF-8"?>
+<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"3858f62230ac3c915f300c664312c11f-9"</ETag></CompleteMultipartUploadResult>"#
+			),
+			Completion::Completed
+		);
+		assert_eq!(
+			completion(
+				br#"<?xml version="1.0" encoding="UTF-8"?>
 <Error><Code>InternalError</Code><Message>We encountered an internal error.</Message></Error>"#
-		));
-		assert!(!is_error_document(
-			br#"<?xml version="1.0" encoding="UTF-8"?>
-<CompleteMultipartUploadResult><ETag>"3858f62230ac3c915f300c664312c11f-9"</ETag></CompleteMultipartUploadResult>"#
-		));
-		assert!(!is_error_document(b""));
+			),
+			Completion::Failed
+		);
+		for unrecognised in [
+			&b""[..],
+			b"<html><body>502 Bad Gateway</body></html>",
+			b"<CompleteMultipartUploadResult",
+			b"not xml at all",
+			br#"<?xml version="1.0" encoding="UTF-8"?>"#,
+		] {
+			assert_eq!(
+				completion(unrecognised),
+				Completion::Unrecognised,
+				"{}",
+				String::from_utf8_lossy(unrecognised)
+			);
+		}
 	}
 }

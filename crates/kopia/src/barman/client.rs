@@ -290,13 +290,18 @@ impl Client {
 		let response = self.send(call).await?;
 		let status = response.status();
 		let err = if status.is_success() {
-			// S3 answers 200 before it has finished, and sends an error
-			// document as the body when completing then fails.
+			// S3 answers 200 before it has finished, so only the result
+			// document says the object is stored; anything else leaves that
+			// unknown, and the caller finds out by reading the key back.
 			let body = bounded_body(response).await?;
-			if !multipart::is_error_document(&body) {
-				return Ok(PutOutcome::Created);
+			match multipart::completion(&body) {
+				multipart::Completion::Completed => return Ok(PutOutcome::Created),
+				multipart::Completion::Failed => Error::from_response(status, &body),
+				multipart::Completion::Unrecognised => Error::malformed(
+					status,
+					"completing the upload answered neither a result nor an error",
+				),
 			}
-			Error::from_response(status, &body)
 		} else if status == StatusCode::PRECONDITION_FAILED {
 			return Ok(PutOutcome::Refused);
 		} else {
