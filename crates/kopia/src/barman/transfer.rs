@@ -276,6 +276,21 @@ pub(super) fn copy_checksumming(
 	}
 }
 
+/// Whether `source` has nothing more to read, reading at most one byte to find
+/// out.
+///
+/// Read errors are decoding errors.
+pub(super) fn ended(source: &mut dyn Read) -> Result<bool, TransferError> {
+	let mut byte = [0];
+	loop {
+		match source.read(&mut byte) {
+			Ok(read) => return Ok(read == 0),
+			Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+			Err(err) => return Err(TransferError::Decode(err)),
+		}
+	}
+}
+
 #[cfg(test)]
 pub(super) mod tests {
 	use std::{

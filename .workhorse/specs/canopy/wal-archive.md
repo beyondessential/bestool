@@ -100,7 +100,11 @@ Fetching returns only the file named: asking for a segment never returns its `.p
 An object that none of the identities opens is reported as unopenable, naming it.
 An object an identity opens is reported as corrupt, naming it and the cause, when it does not decrypt to its end, does not decompress, records no checksum under that identity's key id, or records one its content does not match.
 
-Fetching to a path leaves either the complete, verified file there or nothing: a fetch that fails, including one reported as unopenable or corrupt, leaves nothing.
+A fetch can be given a limit on the size of the file's decompressed content.
+A file whose content passes the limit is reported as over the limit, naming it, and no more of its content than the limit is written.
+A fetch without a limit writes the content whatever its size.
+
+Fetching to a path leaves either the complete, verified file there or nothing: a fetch that fails, including one reported as unopenable, corrupt or over the limit, leaves nothing.
 Its memory use does not grow with the size of the file.
 
 > [!NOTE]
@@ -108,6 +112,10 @@ Its memory use does not grow with the size of the file.
 
 > [!NOTE]
 > Unopenable is apart from corrupt because it points at the keys handed to the reader, not at the archive.
+
+> [!NOTE]
+> The checksum covers the whole content, so it can only be checked once all of it is written.
+> A reader that does not trust an object to be small, such as one reading a timeline history file, passes a limit so that a small object decompressing to an enormous file cannot fill the disk before the checksum is reached.
 
 ## Reading an archive
 
