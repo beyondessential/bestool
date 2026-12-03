@@ -105,13 +105,13 @@ A machine reports: its hostname, its uptime, its operating system kind, name, ve
 Whether the machine is virtualised, and each way it reaches the internet, are each reported as undetermined where nothing determined them, which is distinct from reporting the machine bare metal or unreachable.
 Its uptime, processor count, memory and operating system version are left out where nothing determined them, rather than reported as zero or filled with something else.
 
-Each filesystem is reported with how the storage beneath it is encrypted at rest, as `encryption`: `luks`, `bitlocker` or `none`.
-On Linux, a filesystem is `luks` when every device beneath it sits on a LUKS volume, whatever is stacked between them; one spanning an encrypted and a plain device is `none`.
+Each filesystem is reported with how the storage beneath it is encrypted at rest, as `encryption`: `luks`, `partial`, `bitlocker` or `none`.
+On Linux, a filesystem is `luks` when every device beneath it sits on a LUKS volume, whatever is stacked between them; one spanning an encrypted and a plain device is `partial`.
 A `luks` filesystem carries how that volume is unlocked at boot, as `unlock`: `tpm`, `keyfile`, or `empty` for an empty passphrase, where the machine's crypttab names one, else `unknown`.
 The `unlock` is what the crypttab declares; the volume's key slots are not read, so a key left enrolled beside the declared one is not seen.
 On Windows, a drive is `bitlocker` when BitLocker protection is on; a drive whose protection is suspended, or a machine without BitLocker, is `none`.
 The encryption is left out where the machine could not read it.
-It is also left out on an EC2 instance that finds none, since its volumes are encrypted beneath the machine, where it cannot see them.
+It is also left out on an EC2 instance, of either generation, that finds a device plain, since its volumes are encrypted beneath the machine, where it cannot see them.
 
 > [!NOTE]
 > Tamanu's device records carry a storage encryption status for mobile devices only.

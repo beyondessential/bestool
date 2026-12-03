@@ -13,6 +13,9 @@ pub(crate) use windows::{drives, of_mountpoint};
 pub enum Encryption {
 	/// A LUKS volume beneath every device the filesystem is on.
 	Luks(Unlock),
+	/// A LUKS volume beneath some of the devices the filesystem is on, and
+	/// none beneath the rest.
+	Partial,
 	BitLocker,
 	None,
 }
@@ -21,6 +24,7 @@ impl Encryption {
 	pub fn as_str(self) -> &'static str {
 		match self {
 			Self::Luks(_) => "luks",
+			Self::Partial => "partial",
 			Self::BitLocker => "bitlocker",
 			Self::None => "none",
 		}
@@ -29,7 +33,7 @@ impl Encryption {
 	pub fn unlock(self) -> Option<&'static str> {
 		match self {
 			Self::Luks(unlock) => Some(unlock.as_str()),
-			Self::BitLocker | Self::None => None,
+			Self::Partial | Self::BitLocker | Self::None => None,
 		}
 	}
 }
@@ -80,9 +84,20 @@ mod linux {
 	pub(crate) fn of_mount(mount: &Mount, crypttab: &str) -> Result<Encryption, String> {
 		let sys = Path::new("/sys");
 		Ok(match crypt_beneath_all(sys, block_names(sys, mount)?)? {
-			Some(volume) => Encryption::Luks(unlock_of(crypttab, &volume)),
-			None => Encryption::None,
+			Beneath::Luks(volume) => Encryption::Luks(unlock_of(crypttab, &volume)),
+			Beneath::Partial => Encryption::Partial,
+			Beneath::Plain => Encryption::None,
 		})
+	}
+
+	/// What a block device, or several, sit on.
+	#[derive(Debug, PartialEq, Eq)]
+	pub(super) enum Beneath {
+		/// A LUKS volume beneath every one, the first of them named.
+		Luks(String),
+		/// A LUKS volume beneath some and none beneath the rest.
+		Partial,
+		Plain,
 	}
 
 	/// The block devices a mount's filesystem is on, as sysfs names them. BTRFS
@@ -132,27 +147,33 @@ mod linux {
 		Ok(names)
 	}
 
-	/// The name of a LUKS volume beneath `names` when every one of them sits on
-	/// one, and `None` when any does not: a filesystem spanning an encrypted
+	/// What `names` sit on, taken together: a filesystem spanning an encrypted
 	/// and a plain device keeps data in the clear.
 	pub(super) fn crypt_beneath_all(
 		sys: &Path,
 		names: impl IntoIterator<Item = String>,
-	) -> Result<Option<String>, String> {
-		let mut first = None;
+	) -> Result<Beneath, String> {
+		let (mut first, mut plain) = (None, false);
 		for name in names {
 			match crypt_beneath(sys, &name)? {
-				Some(volume) => first.get_or_insert(volume),
-				None => return Ok(None),
-			};
+				Beneath::Luks(volume) => {
+					first.get_or_insert(volume);
+				}
+				Beneath::Partial => return Ok(Beneath::Partial),
+				Beneath::Plain => plain = true,
+			}
 		}
-		Ok(first)
+		Ok(match first {
+			Some(_) if plain => Beneath::Partial,
+			Some(volume) => Beneath::Luks(volume),
+			None => Beneath::Plain,
+		})
 	}
 
-	/// The name of the LUKS volume at or beneath block device `name`, following
-	/// the devices each device-mapper device is built on, so a filesystem on
-	/// LVM on LUKS is found encrypted too.
-	pub(super) fn crypt_beneath(sys: &Path, name: &str) -> Result<Option<String>, String> {
+	/// What block device `name` sits on, following the devices each
+	/// device-mapper device is built on, so a filesystem on LVM on LUKS is
+	/// found encrypted too.
+	pub(super) fn crypt_beneath(sys: &Path, name: &str) -> Result<Beneath, String> {
 		let block = sys.join("class/block").join(name);
 		if !block.exists() {
 			return Err(format!("block device {name} not found in sysfs"));
@@ -163,11 +184,11 @@ mod linux {
 			let volume = fs::read_to_string(block.join("dm/name"))
 				.map(|n| n.trim().to_string())
 				.unwrap_or_else(|_| name.to_string());
-			return Ok(Some(volume));
+			return Ok(Beneath::Luks(volume));
 		}
 		match entry_names(&block.join("slaves")) {
 			Ok(lower) => crypt_beneath_all(sys, lower),
-			Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+			Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Beneath::Plain),
 			Err(err) => Err(format!("could not list the devices beneath {name}: {err}")),
 		}
 	}
@@ -311,7 +332,7 @@ mod tests {
 
 	#[cfg(unix)]
 	use super::linux::block_names;
-	use super::linux::{crypt_beneath, unlock_of};
+	use super::linux::{Beneath, crypt_beneath, unlock_of};
 	use super::windows::{drive_of, reading_for};
 	use super::*;
 	#[cfg(unix)]
@@ -339,6 +360,10 @@ mod tests {
 		assert_eq!((luks.as_str(), luks.unlock()), ("luks", Some("tpm")));
 		assert_eq!(Encryption::BitLocker.unlock(), None);
 		assert_eq!(Encryption::None.as_str(), "none");
+		assert_eq!(
+			(Encryption::Partial.as_str(), Encryption::Partial.unlock()),
+			("partial", None)
+		);
 	}
 
 	#[test]
@@ -350,20 +375,15 @@ mod tests {
 		block(sys, "dm-1", Some("LVM-xyz"), &["dm-0"]);
 		block(sys, "sda1", None, &[]);
 
-		assert_eq!(
-			crypt_beneath(sys, "dm-0").unwrap().as_deref(),
-			Some("dm-0-volume")
-		);
-		assert_eq!(
-			crypt_beneath(sys, "dm-1").unwrap().as_deref(),
-			Some("dm-0-volume")
-		);
-		assert_eq!(crypt_beneath(sys, "sda1").unwrap(), None);
+		let luks = Beneath::Luks("dm-0-volume".into());
+		assert_eq!(crypt_beneath(sys, "dm-0").unwrap(), luks);
+		assert_eq!(crypt_beneath(sys, "dm-1").unwrap(), luks);
+		assert_eq!(crypt_beneath(sys, "sda1").unwrap(), Beneath::Plain);
 		assert!(crypt_beneath(sys, "sdz9").is_err());
 	}
 
 	#[test]
-	fn a_plain_device_beside_an_encrypted_one_is_not_encrypted() {
+	fn a_plain_device_beside_an_encrypted_one_is_partial() {
 		let tmp = tempfile::tempdir().unwrap();
 		let sys = tmp.path();
 		block(sys, "sda1", None, &[]);
@@ -373,13 +393,15 @@ mod tests {
 		block(sys, "dm-2", Some("LVM-mixed"), &["dm-0", "sdb1"]);
 		block(sys, "dm-3", Some("LVM-both"), &["dm-0", "dm-1"]);
 		block(sys, "dm-4", Some("CRYPT-PLAIN-swap"), &["sdb1"]);
+		block(sys, "dm-5", Some("LVM-over-mixed"), &["dm-2", "dm-1"]);
 
-		assert_eq!(crypt_beneath(sys, "dm-2").unwrap(), None);
+		assert_eq!(crypt_beneath(sys, "dm-2").unwrap(), Beneath::Partial);
 		assert_eq!(
-			crypt_beneath(sys, "dm-3").unwrap().as_deref(),
-			Some("dm-0-volume")
+			crypt_beneath(sys, "dm-3").unwrap(),
+			Beneath::Luks("dm-0-volume".into())
 		);
-		assert_eq!(crypt_beneath(sys, "dm-4").unwrap(), None);
+		assert_eq!(crypt_beneath(sys, "dm-4").unwrap(), Beneath::Plain);
+		assert_eq!(crypt_beneath(sys, "dm-5").unwrap(), Beneath::Partial);
 	}
 
 	#[test]
@@ -525,9 +547,8 @@ while ((Get-BitLockerVolume -MountPoint "${letter}:").ProtectionStatus -ne 'On')
 		let suspended = of_mountpoint(&drives().await.unwrap(), &mountpoint);
 
 		let detach = powershell(&format!(
-			"$steps = Join-Path $env:TEMP 'bestool-bitlocker-detach.txt'; \
-			@('select vdisk file=\"{vhd}\"', 'detach vdisk') | Set-Content -Encoding ascii $steps; \
-			diskpart /s $steps | Out-Null; Remove-Item -Force '{vhd}', $steps"
+			"$ErrorActionPreference = 'Stop'; \
+			Dismount-DiskImage -ImagePath '{vhd}' | Out-Null; Remove-Item -Force '{vhd}'"
 		))
 		.await;
 

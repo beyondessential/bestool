@@ -43,8 +43,8 @@ const NAT64_PROBE_HOST: &str = "ipv4only.arpa";
 pub struct Filesystem {
 	pub mountpoint: String,
 	pub fs_type: String,
-	/// How the storage beneath it is encrypted at rest: `luks`, `bitlocker` or
-	/// `none`. Absent where the machine could not tell.
+	/// How the storage beneath it is encrypted at rest: `luks`, `partial`,
+	/// `bitlocker` or `none`. Absent where the machine could not tell.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub encryption: Option<&'static str>,
 	/// How a LUKS volume beneath it is unlocked at boot, as the crypttab
@@ -286,11 +286,11 @@ pub async fn gather_machine(
 		fetch_imds_tags(),
 		filesystems(excluded_mounts)
 	);
-	// EC2 encrypts volumes beneath the instance, where it cannot see, so finding
-	// none from inside says nothing either way.
+	// EC2 encrypts volumes beneath the instance, where it cannot see, so a
+	// device found plain from inside says nothing either way.
 	if virtualisation::on_ec2() {
 		for fs in &mut filesystems {
-			if fs.encryption == Some("none") {
+			if matches!(fs.encryption, Some("none" | "partial")) {
 				fs.encryption = None;
 			}
 		}
