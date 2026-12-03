@@ -12,9 +12,10 @@
 
 use std::collections::BTreeMap;
 
+use bestool_tamanu::ApiServerKind;
 use serde_json::Value;
 
-use super::TamanuCx;
+use super::{TamanuCx, fhir_materialisation::is_missing_relation, query_error_check};
 use crate::check::Check;
 
 const NAME: &str = "fhir_config";
@@ -22,19 +23,24 @@ const NAME: &str = "fhir_config";
 const ENABLED_KEY: &str = "fhir.enabled";
 const WORKER_ENABLED_KEY: &str = "fhir.worker.enabled";
 
+// A central also holds every facility's rows under the same keys, so only the
+// server's own scope is read.
 const SETTINGS_SQL: &str = "\
 	SELECT key, value FROM settings \
-	WHERE key = ANY($1) AND deleted_at IS NULL";
+	WHERE key = ANY($1) AND scope = $2 AND deleted_at IS NULL";
 
 pub async fn run(ctx: TamanuCx) -> Check {
 	let Some(config) = ctx.installed_config() else {
 		return Check::skip(
 			NAME,
 			"no Tamanu config on this host",
-			"the FHIR toggles fall back to the install's config, and this application is known only through its database",
+			"a toggle with no recorded setting is read from the install's config, and this application is known only through its database",
 		);
 	};
-	let settings = stored_toggles(&ctx).await;
+	let settings = match stored_toggles(&ctx).await {
+		Ok(settings) => settings,
+		Err(err) => return query_error_check(NAME, &err),
+	};
 	evaluate(
 		resolve(&settings, ENABLED_KEY, config.fhir_enabled()),
 		resolve(&settings, WORKER_ENABLED_KEY, config.fhir_worker_enabled()),
@@ -45,24 +51,36 @@ fn resolve(settings: &BTreeMap<String, bool>, key: &str, configured: bool) -> bo
 	settings.get(key).copied().unwrap_or(configured)
 }
 
-/// The toggles recorded as settings. Empty when they can't be read, which
-/// leaves the config values standing.
-async fn stored_toggles(ctx: &TamanuCx) -> BTreeMap<String, bool> {
+/// The toggles recorded as settings. Empty with no database, or one that
+/// predates the settings table, which leaves the config values standing.
+async fn stored_toggles(ctx: &TamanuCx) -> Result<BTreeMap<String, bool>, tokio_postgres::Error> {
 	let Some(client) = ctx.db().await else {
-		return BTreeMap::new();
+		return Ok(BTreeMap::new());
 	};
 	let keys = vec![ENABLED_KEY, WORKER_ENABLED_KEY];
-	let Ok(rows) = client.query(SETTINGS_SQL, &[&keys]).await else {
-		return BTreeMap::new();
+	let scope = match ctx.server_kind() {
+		ApiServerKind::Central => "central",
+		ApiServerKind::Facility => "facility",
 	};
-	rows.iter()
-		.filter_map(|row| {
-			Some((
-				row.try_get::<_, String>("key").ok()?,
-				row.try_get::<_, Value>("value").ok()?.as_bool()?,
-			))
-		})
-		.collect()
+	let rows = match client.query(SETTINGS_SQL, &[&keys, &scope]).await {
+		Ok(rows) => rows,
+		Err(err) if is_missing_relation(&err) => return Ok(BTreeMap::new()),
+		Err(err) => return Err(err),
+	};
+	let mut toggles = BTreeMap::new();
+	for row in &rows {
+		let (Ok(key), Ok(value)) = (
+			row.try_get::<_, String>("key"),
+			row.try_get::<_, Value>("value"),
+		) else {
+			continue;
+		};
+		if let Some(enabled) = value.as_bool() {
+			let entry = toggles.entry(key).or_insert(false);
+			*entry = *entry || enabled;
+		}
+	}
+	Ok(toggles)
 }
 
 fn evaluate(fhir_enabled: bool, worker_enabled: bool) -> Check {

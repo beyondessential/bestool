@@ -800,7 +800,7 @@ fn gap_query(resource: &Resource) -> String {
 
 /// Whether the error is Postgres reporting a table or schema that isn't there,
 /// which for an upstream table means this Tamanu version predates it.
-fn is_missing_relation(err: &tokio_postgres::Error) -> bool {
+pub(super) fn is_missing_relation(err: &tokio_postgres::Error) -> bool {
 	err.as_db_error().is_some_and(|db| {
 		db.code() == &SqlState::UNDEFINED_TABLE || db.code() == &SqlState::INVALID_SCHEMA_NAME
 	})
