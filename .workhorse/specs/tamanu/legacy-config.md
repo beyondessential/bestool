@@ -32,7 +32,6 @@ These config values have no home an upgrade can write, only an environment varia
 | `proxy.trusted` | `PROXY_TRUSTED` | 2.62 |
 | `disk.diskPath` | `DISK_PATH` | 2.62 |
 | `auth.saltRounds` | `SALT_ROUNDS` | 2.62 |
-| `db.migrateOnStartup` | `MIGRATE_ON_STARTUP` | 2.62 |
 | `db.skipVersionCompatibilityCheck` | `DB_SKIP_VERSION_COMPATIBILITY_CHECK` | 2.62 |
 | `log.consoleLevel` | `LOG_CONSOLE_LEVEL` | 2.62 |
 | `log.timeless` | `LOG_TIMELESS` | 2.62 |
@@ -75,7 +74,7 @@ This records which servers set them until the templates stop, when they join the
 
 ## Values no longer read
 
-Current Tamanu releases read none of these: `deviceId`, `db.verbose`, `db.reportSchemas`, `db.reportNoUserError`, `integrations.omniLab`, `patientPortal.portalUrl` and `sync.awaitPreparation`.
+Current Tamanu releases read none of these: `deviceId`, `db.verbose`, `db.migrateOnStartup`, `db.reportSchemas`, `db.reportNoUserError`, `integrations.omniLab`, `patientPortal.portalUrl` and `sync.awaitPreparation`.
 Each one set by config is one instance, passed with a note to remove it once the server runs a current release.
 
 ## Values an upgrade moves into the database

@@ -44,7 +44,6 @@ const ENV_ONLY: &[EnvOnly] = &[
 	env_only("proxy.trusted", "PROXY_TRUSTED", (2, 62)),
 	env_only("disk.diskPath", "DISK_PATH", (2, 62)),
 	env_only("auth.saltRounds", "SALT_ROUNDS", (2, 62)),
-	env_only("db.migrateOnStartup", "MIGRATE_ON_STARTUP", (2, 62)),
 	env_only(
 		"db.skipVersionCompatibilityCheck",
 		"DB_SKIP_VERSION_COMPATIBILITY_CHECK",
@@ -118,6 +117,7 @@ const ENV_TEMPLATED: &[EnvOnly] = &[
 const UNREAD: &[&str] = &[
 	"deviceId",
 	"db.verbose",
+	"db.migrateOnStartup",
 	"db.reportSchemas",
 	"db.reportNoUserError",
 	"integrations.omniLab",
