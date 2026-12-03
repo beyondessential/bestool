@@ -288,11 +288,27 @@ impl Fixture {
 	}
 
 	async fn fetch(&self, name: &str, identities: &Identities) -> Fetched {
+		self.fetch_within(name, identities, None).await
+	}
+
+	async fn fetch_within(
+		&self,
+		name: &str,
+		identities: &Identities,
+		limit: Option<u64>,
+	) -> Fetched {
 		let dir = self.dir();
 		let dest = dir.join(name);
-		let outcome = fetch(&self.client, &self.server, &wal(name), identities, &dest)
-			.await
-			.expect("fetch");
+		let outcome = fetch(
+			&self.client,
+			&self.server,
+			&wal(name),
+			identities,
+			&dest,
+			limit,
+		)
+		.await
+		.expect("fetch");
 		Fetched { outcome, dir, dest }
 	}
 
@@ -996,7 +1012,16 @@ async fn rejected_credentials_are_a_store_failure() {
 	};
 
 	let dest = fx.work.path().join(SEG_1);
-	match fetch(&wrong, &fx.server, &wal(SEG_1), &with(&[&fx.a]), &dest).await {
+	match fetch(
+		&wrong,
+		&fx.server,
+		&wal(SEG_1),
+		&with(&[&fx.a]),
+		&dest,
+		None,
+	)
+	.await
+	{
 		Err(FetchError::Request { source }) => refused(&source),
 		other => panic!("expected a store failure, got {other:?}"),
 	}
@@ -1039,7 +1064,15 @@ async fn failing_credential_provider_is_a_credentials_failure() {
 
 	let dest = fx.work.path().join(SEG_1);
 	assert!(matches!(
-		fetch(&client, &fx.server, &wal(SEG_1), &with(&[&fx.a]), &dest).await,
+		fetch(
+			&client,
+			&fx.server,
+			&wal(SEG_1),
+			&with(&[&fx.a]),
+			&dest,
+			None
+		)
+		.await,
 		Err(FetchError::Request {
 			source: Error::Credentials { .. }
 		})
@@ -1085,7 +1118,15 @@ async fn unreachable_endpoint_is_a_transport_failure() {
 
 	let dest = fx.work.path().join(SEG_1);
 	assert!(matches!(
-		fetch(&client, &fx.server, &wal(SEG_1), &with(&[&fx.a]), &dest).await,
+		fetch(
+			&client,
+			&fx.server,
+			&wal(SEG_1),
+			&with(&[&fx.a]),
+			&dest,
+			None
+		)
+		.await,
 		Err(FetchError::Request {
 			source: Error::Transport { .. }
 		})
@@ -1153,4 +1194,35 @@ async fn reachability_over_a_real_listing() {
 			count: 1,
 		}]
 	);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "needs a live S3-compatible backend; run with --ignored in CI"]
+async fn a_limited_fetch_stops_at_the_limit() {
+	let Some(fx) = Fixture::new("limited") else {
+		return;
+	};
+	let identities = with(&[&fx.a]);
+	// Compresses to a small object that decompresses far past the limit.
+	let content = vec![0; 32 << 20];
+	assert_eq!(
+		fx.archive(SEG_1, &content, &to(&[&fx.a])).await,
+		ArchiveOutcome::Archived
+	);
+
+	let over = fx.fetch_within(SEG_1, &identities, Some(1 << 20)).await;
+	assert_eq!(
+		over.outcome,
+		FetchOutcome::OverLimit {
+			key: fx.key(SEG_1),
+			limit: 1 << 20
+		}
+	);
+	over.assert_nothing_left();
+
+	let within = fx
+		.fetch_within(SEG_1, &identities, Some(content.len() as u64))
+		.await;
+	assert_eq!(within.outcome, FetchOutcome::Fetched { key: fx.key(SEG_1) });
+	assert!(within.content() == content, "fetched content differs");
 }

@@ -31,6 +31,10 @@ pub enum FetchOutcome {
 	NotFound,
 	/// None of the identities opens the object at `key`.
 	Unopenable { key: String },
+	/// The decompressed content of the object at `key` is longer than `limit`
+	/// bytes. Writing stopped once it passed the limit, before the checksum
+	/// could be checked.
+	OverLimit { key: String, limit: u64 },
 	/// The object at `key` is corrupt.
 	Corrupt { key: String, cause: Corruption },
 }
@@ -67,6 +71,12 @@ pub enum FetchError {
 /// Fetch `file` from `server`'s archive to `dest`, opening it with whichever
 /// of `identities` it is encrypted to.
 ///
+/// With a `limit`, no more than `limit` bytes of decompressed content are
+/// written, and content longer than that is reported as
+/// [`FetchOutcome::OverLimit`]. A reader that does not trust an object to be
+/// small passes one, since the checksum can only be checked once the whole
+/// content is written; one that expects files of any size passes `None`.
+///
 /// The content is written to a temporary file beside `dest` and moved there
 /// only once complete and checked, so `dest` is left untouched by anything
 /// but [`FetchOutcome::Fetched`].
@@ -76,14 +86,16 @@ pub async fn fetch(
 	file: &WalFile,
 	identities: &Identities,
 	dest: &Path,
+	limit: Option<u64>,
 ) -> Result<FetchOutcome, FetchError> {
 	let key = key(&client.destination().server_root(server), file);
 	let Some(object) = client.get(&key).await? else {
 		return Ok(FetchOutcome::NotFound);
 	};
-	match write(object.body, object.meta.checksums, identities, dest).await? {
+	match write(object.body, object.meta.checksums, identities, dest, limit).await? {
 		Written::Fetched => Ok(FetchOutcome::Fetched { key }),
 		Written::Unopenable => Ok(FetchOutcome::Unopenable { key }),
+		Written::OverLimit(limit) => Ok(FetchOutcome::OverLimit { key, limit }),
 		Written::Corrupt(cause) => Ok(FetchOutcome::Corrupt { key, cause }),
 	}
 }
@@ -92,18 +104,21 @@ pub async fn fetch(
 enum Written {
 	Fetched,
 	Unopenable,
+	OverLimit(u64),
 	Corrupt(Corruption),
 }
 
 /// What staging the content found.
 enum Staged {
 	Ready(NamedTempFile),
+	OverLimit(u64),
 	Corrupt(Corruption),
 }
 
 /// Decrypt and decompress `body` into a temporary file beside `dest`, and move
 /// it to `dest` if its checksum matches the one in `checksums` under the key
-/// id of the identity that opened it.
+/// id of the identity that opened it, and the content is no longer than
+/// `limit`.
 ///
 /// On any other result, the temporary file is removed.
 async fn write(
@@ -111,6 +126,7 @@ async fn write(
 	checksums: Checksums,
 	identities: &Identities,
 	dest: &Path,
+	limit: Option<u64>,
 ) -> Result<Written, FetchError> {
 	let staging = dest.to_owned();
 	let staged = transfer::open(body, identities.clone(), move |identity, decoded| {
@@ -120,7 +136,11 @@ async fn write(
 		};
 		let recipients = Recipients::new([identity.recipient().clone()])
 			.expect("one recipient is not an empty set");
-		let (temp, actual) = stage(decoded, &staging, &recipients, key_id)?;
+		let Some((temp, actual)) = stage(decoded, &staging, &recipients, key_id, limit)? else {
+			return Ok(Staged::OverLimit(
+				limit.expect("staging stops early only under a limit"),
+			));
+		};
 		Ok(if actual == expected {
 			Staged::Ready(temp)
 		} else {
@@ -134,6 +154,7 @@ async fn write(
 	.await;
 	let temp = match staged {
 		Ok(Staged::Ready(temp)) => temp,
+		Ok(Staged::OverLimit(limit)) => return Ok(Written::OverLimit(limit)),
 		Ok(Staged::Corrupt(cause)) => return Ok(Written::Corrupt(cause)),
 		Err(TransferError::Unopenable) => return Ok(Written::Unopenable),
 		Err(TransferError::Undecryptable(reason)) => {
@@ -161,12 +182,16 @@ async fn write(
 
 /// Write `decoded` to a new temporary file in `dest`'s directory, synced to
 /// disk, returning it with its checksum under `key_id`, one of `recipients`.
+///
+/// Returns `None`, with the temporary file removed, once `decoded` passes
+/// `limit` bytes, having written no more than `limit` of them.
 fn stage(
 	decoded: &mut dyn Read,
 	dest: &Path,
 	recipients: &Recipients,
 	key_id: KeyId,
-) -> Result<(NamedTempFile, String), TransferError> {
+	limit: Option<u64>,
+) -> Result<Option<(NamedTempFile, String)>, TransferError> {
 	let name = dest.file_name().ok_or_else(|| {
 		TransferError::Local(io::Error::new(
 			io::ErrorKind::InvalidInput,
@@ -187,13 +212,25 @@ fn stage(
 		.tempfile_in(dir)
 		.map_err(TransferError::Local)?;
 	let mut checksummer = recipients.checksummer();
-	transfer::copy_checksumming(decoded, temp.as_file_mut(), &mut checksummer)?;
+	match limit {
+		None => transfer::copy_checksumming(decoded, temp.as_file_mut(), &mut checksummer)?,
+		Some(limit) => {
+			transfer::copy_checksumming(
+				&mut decoded.take(limit),
+				temp.as_file_mut(),
+				&mut checksummer,
+			)?;
+			if !transfer::ended(decoded)? {
+				return Ok(None);
+			}
+		}
+	}
 	temp.as_file().sync_all().map_err(TransferError::Local)?;
 	let mut checksums = checksummer.finish();
 	let checksum = checksums
 		.remove(&key_id)
 		.expect("the checksummer covers the key id it was made for");
-	Ok((temp, checksum))
+	Ok(Some((temp, checksum)))
 }
 
 #[cfg(test)]
@@ -230,6 +267,7 @@ mod tests {
 			checksums(&identity, &input),
 			&Identities::new([fresh(), identity.clone()]).unwrap(),
 			&dest,
+			None,
 		)
 		.await
 		.unwrap();
@@ -251,6 +289,7 @@ mod tests {
 			[(key_id, expected.clone())].into(),
 			&only(&identity),
 			&dest,
+			None,
 		)
 		.await
 		.unwrap();
@@ -277,6 +316,7 @@ mod tests {
 			checksums(&other, &input),
 			&only(&identity),
 			&dest,
+			None,
 		)
 		.await
 		.unwrap();
@@ -300,6 +340,7 @@ mod tests {
 			checksums(&identity, &input),
 			&only(&fresh()),
 			&dest,
+			None,
 		)
 		.await
 		.unwrap();
@@ -318,6 +359,7 @@ mod tests {
 			checksums(&identity, &input),
 			&only(&identity),
 			&dest,
+			None,
 		)
 		.await;
 		assert!(matches!(
@@ -341,6 +383,112 @@ mod tests {
 			checksums(&identity, &input),
 			&only(&identity),
 			&dest,
+			None,
+		)
+		.await
+		.unwrap();
+		assert!(
+			matches!(written, Written::Corrupt(Corruption::Undecryptable { .. })),
+			"{written:?}"
+		);
+		assert!(entries(dir.path()).is_empty());
+	}
+
+	#[tokio::test]
+	async fn content_at_the_limit_is_fetched() {
+		let identity = fresh();
+		let input = sample();
+		let dir = tempfile::tempdir().unwrap();
+		let dest = dir.path().join("00000002.history");
+		let written = write(
+			body(&sealed(&identity, &input), false),
+			checksums(&identity, &input),
+			&only(&identity),
+			&dest,
+			Some(input.len() as u64),
+		)
+		.await
+		.unwrap();
+		assert_eq!(written, Written::Fetched);
+		assert_eq!(fs::read(&dest).unwrap(), input);
+	}
+
+	#[tokio::test]
+	async fn content_past_the_limit_leaves_nothing() {
+		let identity = fresh();
+		let input = sample();
+		let limit = input.len() as u64 - 1;
+		let dir = tempfile::tempdir().unwrap();
+		let dest = dir.path().join("00000002.history");
+		let written = write(
+			body(&sealed(&identity, &input), false),
+			checksums(&identity, &input),
+			&only(&identity),
+			&dest,
+			Some(limit),
+		)
+		.await
+		.unwrap();
+		assert_eq!(written, Written::OverLimit(limit));
+		assert!(entries(dir.path()).is_empty());
+	}
+
+	#[tokio::test]
+	async fn the_limit_bounds_a_compression_bomb() {
+		let identity = fresh();
+		let input = vec![0; 32 << 20];
+		let object = sealed(&identity, &input);
+		assert!(object.len() < 64 << 10, "{} bytes stored", object.len());
+		let dir = tempfile::tempdir().unwrap();
+		let dest = dir.path().join("00000002.history");
+		let written = write(
+			body(&object, false),
+			checksums(&identity, &input),
+			&only(&identity),
+			&dest,
+			Some(1 << 20),
+		)
+		.await
+		.unwrap();
+		assert_eq!(written, Written::OverLimit(1 << 20));
+		assert!(entries(dir.path()).is_empty());
+	}
+
+	#[tokio::test]
+	async fn content_within_the_limit_is_still_checked() {
+		let identity = fresh();
+		let input = sample();
+		let limit = Some(input.len() as u64);
+		let object = sealed(&identity, &input);
+		let key_id = identity.recipient().key_id();
+
+		let dir = tempfile::tempdir().unwrap();
+		let dest = dir.path().join("00000002.history");
+		let expected = checksums(&identity, b"something else")[&key_id].clone();
+		let written = write(
+			body(&object, false),
+			[(key_id, expected)].into(),
+			&only(&identity),
+			&dest,
+			limit,
+		)
+		.await
+		.unwrap();
+		assert!(
+			matches!(
+				written,
+				Written::Corrupt(Corruption::ChecksumMismatch { .. })
+			),
+			"{written:?}"
+		);
+		assert!(entries(dir.path()).is_empty());
+
+		let written = write(
+			body(&object[..object.len() - 1], false),
+			checksums(&identity, &input),
+			&only(&identity),
+			&dest,
+			limit,
 		)
 		.await
 		.unwrap();
@@ -361,6 +509,7 @@ mod tests {
 			checksums(&identity, b"wal"),
 			&only(&identity),
 			&dest,
+			None,
 		)
 		.await;
 		assert!(matches!(result, Err(FetchError::Write { path, .. }) if path == dest));
