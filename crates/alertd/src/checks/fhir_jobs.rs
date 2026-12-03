@@ -183,26 +183,16 @@ pub async fn heal(ctx: TamanuCx) -> HealOutcome {
 		return HealOutcome::Deferred;
 	}
 
-	// pm2's CLI launches a daemon when none is running; restarting workers in a
-	// daemon alertd just started would leave pm2 owned by the wrong process.
-	if matches!(supervisor, Supervisor::Pm2)
-		&& !tokio::task::spawn_blocking(pm2::daemon_running)
-			.await
-			.unwrap_or(false)
-	{
-		return HealOutcome::Deferred;
-	}
-
 	let result = match supervisor {
 		Supervisor::Systemd => systemd::restart_all(&targets)
 			.await
 			.context(RestartUnitsSnafu),
-		// pm2's restart is a blocking stop→pause→start, so keep it off the async
-		// worker thread.
-		Supervisor::Pm2 => tokio::task::spawn_blocking(move || pm2::restart_targets(&targets))
-			.await
-			.context(JoinRestartSnafu)
-			.and_then(|inner| inner.context(RestartProcessesSnafu)),
+		Supervisor::Pm2 => {
+			match restart_pm2_workers(targets, pm2::daemon_running, pm2::restart_targets).await {
+				Some(result) => result,
+				None => return HealOutcome::Deferred,
+			}
+		}
 	};
 
 	match result {
@@ -215,6 +205,31 @@ pub async fn heal(ctx: TamanuCx) -> HealOutcome {
 			HealOutcome::Failed
 		}
 	}
+}
+
+/// Restart the FHIR workers under pm2, or `None` to defer when no pm2 daemon is
+/// running: pm2's CLI launches a daemon when none is, and restarting workers in
+/// a daemon alertd just started would leave pm2 owned by the wrong process.
+///
+/// Both steps block (the restart is a stop → pause → start), so they run off
+/// the async worker thread.
+async fn restart_pm2_workers(
+	targets: Vec<String>,
+	daemon_running: fn() -> bool,
+	restart: fn(&[String]) -> Result<(), pm2::Error>,
+) -> Option<Result<(), Error>> {
+	if !tokio::task::spawn_blocking(daemon_running)
+		.await
+		.unwrap_or(false)
+	{
+		return None;
+	}
+	Some(
+		tokio::task::spawn_blocking(move || restart(&targets))
+			.await
+			.context(JoinRestartSnafu)
+			.and_then(|inner| inner.context(RestartProcessesSnafu)),
+	)
 }
 
 /// The supervisor targets for the FHIR worker services expected Up — systemd
@@ -245,6 +260,28 @@ mod tests {
 			"integrations": { "fhir": { "worker": { "enabled": worker_enabled } } },
 		}))
 		.expect("central test config should parse")
+	}
+
+	fn restart_must_not_run(_: &[String]) -> Result<(), pm2::Error> {
+		panic!("the pm2 CLI launches a daemon when none is running, so it must not be invoked");
+	}
+
+	#[tokio::test]
+	async fn pm2_restart_defers_without_a_daemon() {
+		let outcome = restart_pm2_workers(
+			vec!["tamanu-fhir-refresh".into()],
+			|| false,
+			restart_must_not_run,
+		)
+		.await;
+		assert!(outcome.is_none(), "{outcome:?}");
+	}
+
+	#[tokio::test]
+	async fn pm2_restart_runs_with_a_daemon() {
+		let outcome =
+			restart_pm2_workers(vec!["tamanu-fhir-refresh".into()], || true, |_| Ok(())).await;
+		assert!(matches!(outcome, Some(Ok(()))), "{outcome:?}");
 	}
 
 	#[test]

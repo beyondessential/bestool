@@ -146,14 +146,26 @@ impl Source {
 /// With a daemon running, tries the CLI first and falls back to reading
 /// `PM2_HOME/dump.pm2` plus pid files if that fails ([`Source::Dump`]).
 pub fn list() -> Result<(Vec<PmProc>, Source), String> {
-	if !daemon_running() {
+	list_with(daemon_running(), list_via_cli, list_via_dump)
+}
+
+/// [`list`] with its side effects injected: whether a daemon is running, the
+/// CLI listing (which launches a daemon if none is running), and the dump
+/// listing.
+fn list_with(
+	daemon_running: bool,
+	cli: impl FnOnce() -> Result<Vec<PmProc>, String>,
+	dump: impl Fn() -> Result<Vec<PmProc>, String>,
+) -> Result<(Vec<PmProc>, Source), String> {
+	if !daemon_running {
 		debug!("no pm2 daemon running, not invoking the pm2 CLI");
-		let procs = list_via_dump()
+		let procs = dump()
 			.map(|procs| {
 				procs
 					.into_iter()
 					.map(|p| PmProc {
 						running: false,
+						pid: None,
 						..p
 					})
 					.collect()
@@ -162,11 +174,11 @@ pub fn list() -> Result<(Vec<PmProc>, Source), String> {
 		return Ok((procs, Source::NoDaemon));
 	}
 
-	match list_via_cli() {
+	match cli() {
 		Ok(procs) => Ok((procs, Source::Cli)),
 		Err(cli_err) => {
 			debug!(%cli_err, "pm2 CLI unreachable, falling back to dump.pm2");
-			match list_via_dump() {
+			match dump() {
 				Ok(procs) => Ok((procs, Source::Dump)),
 				Err(dump_err) => Err(format!(
 					"could not list pm2 processes: cli: {cli_err}; dump: {dump_err}"
@@ -487,12 +499,15 @@ pub fn pm2_home_candidates() -> Vec<PathBuf> {
 }
 
 fn list_via_dump() -> Result<Vec<PmProc>, String> {
-	let candidates = pm2_home_candidates();
+	list_via_dump_in(&pm2_home_candidates())
+}
+
+fn list_via_dump_in(candidates: &[PathBuf]) -> Result<Vec<PmProc>, String> {
 	if candidates.is_empty() {
 		return Err("no PM2_HOME candidate locations".to_string());
 	}
 	let mut errs = Vec::new();
-	for home in &candidates {
+	for home in candidates {
 		if !home.join("dump.pm2").is_file() {
 			continue;
 		}
@@ -858,6 +873,93 @@ mod tests {
 		let procs = list_via_dump_at(tmp.path()).unwrap();
 		assert_eq!(procs.len(), 1);
 		assert!(!procs[0].running);
+	}
+
+	fn cli_must_not_run() -> Result<Vec<PmProc>, String> {
+		panic!("the pm2 CLI launches a daemon when none is running, so it must not be invoked");
+	}
+
+	fn cli_listing(names: &[&str]) -> Result<Vec<PmProc>, String> {
+		Ok(names
+			.iter()
+			.map(|name| PmProc {
+				name: name.to_string(),
+				pm_id: Some(0),
+				running: true,
+				pid: Some(1),
+			})
+			.collect())
+	}
+
+	#[test]
+	fn list_without_daemon_never_invokes_the_cli() {
+		// A live pid file would otherwise read as running: with no daemon it
+		// must not, since nothing can be supervising it.
+		let tmp = tempdir().unwrap();
+		write_dump(
+			tmp.path(),
+			r#"[{"name":"tamanu-api","pm_id":0},{"name":"tamanu-tasks","pm_id":1}]"#,
+		);
+		write_pid(tmp.path(), "tamanu-api", Some(0), std::process::id());
+		let homes = vec![tmp.path().to_path_buf()];
+
+		let (procs, source) =
+			list_with(false, cli_must_not_run, || list_via_dump_in(&homes)).unwrap();
+
+		assert_eq!(source, Source::NoDaemon);
+		let names: Vec<&str> = procs.iter().map(|p| p.name.as_str()).collect();
+		assert_eq!(names, ["tamanu-api", "tamanu-tasks"]);
+		assert!(
+			procs.iter().all(|p| !p.running && p.pid.is_none()),
+			"{procs:?}"
+		);
+	}
+
+	#[test]
+	fn list_without_daemon_or_dump_is_an_empty_listing() {
+		let tmp = tempdir().unwrap();
+		let homes = vec![tmp.path().to_path_buf()];
+
+		let (procs, source) =
+			list_with(false, cli_must_not_run, || list_via_dump_in(&homes)).unwrap();
+
+		assert_eq!(source, Source::NoDaemon);
+		assert!(procs.is_empty());
+	}
+
+	#[test]
+	fn list_with_daemon_uses_the_cli() {
+		let (procs, source) = list_with(
+			true,
+			|| cli_listing(&["tamanu-api"]),
+			|| panic!("the dump is only a fallback for an unreachable CLI"),
+		)
+		.unwrap();
+
+		assert_eq!(source, Source::Cli);
+		assert_eq!(procs.len(), 1);
+		assert!(procs[0].running);
+	}
+
+	#[test]
+	fn list_with_daemon_falls_back_to_the_dump_when_the_cli_fails() {
+		let tmp = tempdir().unwrap();
+		write_dump(tmp.path(), r#"[{"name":"tamanu-api","pm_id":0}]"#);
+		write_pid(tmp.path(), "tamanu-api", Some(0), std::process::id());
+		let homes = vec![tmp.path().to_path_buf()];
+
+		let (procs, source) = list_with(
+			true,
+			|| Err("pm2 not found".to_string()),
+			|| list_via_dump_in(&homes),
+		)
+		.unwrap();
+
+		assert_eq!(source, Source::Dump);
+		assert!(
+			procs[0].running,
+			"the dump fallback keeps pid-file liveness"
+		);
 	}
 
 	#[test]
