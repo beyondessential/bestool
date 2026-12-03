@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "bestool"
-version = "2.8.4"
+version = "2.8.5"
 dependencies = [
  "algae-cli",
  "axum",
@@ -754,7 +754,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-kopia"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "age",
  "age-core",
