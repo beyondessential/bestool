@@ -34,9 +34,9 @@ The WAL archive crate encrypts what it writes and decrypts what it reads, to the
 - Writing compresses, then encrypts in the age format to one or more X25519 recipients the caller passes in, and stores the object as `<name>.<compression>.age`; the writer requires a recipient, so nothing is written in the clear
 - Each object carries, per recipient, the HMAC-SHA-256 of its uncompressed content as metadata `checksum-<key id>`, the key id and checksum key derived from the recipient's public key exactly as Canopy's BAK spec pins them (SHA-256 prefix; HKDF-SHA-256, no salt, info `canopy-wal-checksum-v1`)
 - The repeat-or-conflict check compares the checksum under a key id of a recipient the writer holds, and treats an existing object with none as a conflict rather than downloading it, since the writer can't decrypt
-- Reading takes one or more identities, decrypts `.age` objects with whichever opens them, and verifies the checksum under that identity's key id, treating a missing or wrong one as unreadable; barman-cloud's and CNPG's unencrypted objects read as before
+- Reading takes one or more identities, decrypts `.age` objects with whichever opens them, and verifies the checksum under that identity's key id, treating a missing or wrong one as unreadable; the library reads only this format, not barman-cloud's or CNPG's objects
 - Listing, gap finding and reachability recognise the `.age` suffix
-- Interop and end-to-end tests cover round trips to one and two recipients, test vectors for the key id and checksum key that Canopy's tests can share, a wrong or missing identity, a missing or wrong checksum, a truncated object, and mixed archives of encrypted and unencrypted objects
+- Interop and end-to-end tests cover round trips to one and two recipients, test vectors for the key id and checksum key that Canopy's tests can share, a wrong or missing identity, a missing or wrong checksum, and a truncated object; the barman-cloud fixture tests go
 
 ## Canopy keys for encrypted WAL archives · D5
 

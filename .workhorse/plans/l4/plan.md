@@ -2,7 +2,7 @@
 
 Exploration card: how Linux and Windows hosts could get continuous, point-in-time-recoverable postgres backups using barman's model, how that fits Canopy, whether CNPG's barman backups can be brought under Canopy, and whether bestool can restore a CNPG backup onto a plain Linux install.
 
-Bringing CNPG's backups under Canopy, and restoring CNPG backups onto Linux hosts, are set aside from this card and tracked on card M4; the analysis is kept below for it.
+Bringing CNPG's backups under Canopy, and restoring CNPG backups onto Linux hosts, are tracked on card M4, through a CNPG plugin of our own that writes this card's format; the analysis is kept below for it.
 
 ## Abbreviations and terms
 
@@ -95,7 +95,7 @@ Each of these shells out to the barman-cloud CLIs. The plugin sidecar also appli
 
 ### Goals
 
-All three: point-in-time recovery with a short RPO, base backups that stay deduplicated, and one format shared with CNPG wherever it can be.
+All three: point-in-time recovery with a short RPO, base backups that stay deduplicated, and one archive format, which CNPG clusters will also write through our own plugin.
 
 ### Hybrid: kopia base backups, barman-layout WAL archive
 
@@ -103,7 +103,7 @@ Linux and Windows hosts keep the existing `postgresql` method (volume snapshot o
 
 - Base backups keep kopia's dedup, which barman-cloud cannot offer: every barman-cloud base backup is a full upload.
 - With WAL covering the gaps, base backups can run less often without widening the RPO (see the base backup interval below).
-- The shared format is the WAL archive and the restore tooling, not the base backups. A host restore is a kopia base plus barman-layout WAL; a CNPG restore is a barman tar base plus barman-layout WAL; both replay WAL through the same fetcher and the same recovery configuration.
+- Every restore is a kopia base plus the WAL archive, replayed through the same fetcher and the same recovery configuration, whichever host or CNPG cluster wrote it.
 - The `pg_basebackup` fallback writes a `backup_label` and is already a valid PITR base. Snapshot bases carry none, and the spike below shows they are valid PITR bases as they stand.
 
 #### Spike: PITR from a snapshot without `backup_label`
@@ -120,20 +120,18 @@ What this asks of the design:
 - A restore to a time picks the newest base backup taken before that time; there is no earlier consistent point inside a snapshot to stop at. bestool turns postgres's refusal into a message naming the snapshot's time.
 - VSS was not exercised; the recovery logic is postgres's own and the same on Windows, and the VSS end-to-end CI job confirms it there.
 
-### Native implementation of the barman layout
+### One archive format of our own, in barman's layout
 
-bestool reads and writes the barman object layout itself rather than driving the barman-cloud CLIs.
+bestool writes and reads the archive itself, in barman-cloud's `wals/` layout but in one object format of its own: zstd, then age (see the encryption decision below), at `<name>.zst.age`. The library reads only that format, and doesn't read barman-cloud's or CNPG's objects. barman-cloud was the inspiration and stays background in this plan, not a format to be compatible with.
 
-- The CLIs need Python 3.12+, boto3 and psycopg2, which Ubuntu 22.04 hosts don't have, and they bind credentials once per run.
-- The surface is small: WAL push is a single PUT of `wals/<dir>/<segment>.gz`, WAL fetch a GET, and a CNPG base backup is `backup.info` plus streamed gzip tars.
+- Nothing has been archived in the clear, so there is no plaintext WAL to keep reading.
+- CNPG clusters are expected to reach Canopy through our own CNPG plugin writing this format (card M4), so pgro and bestool read one format whatever the source.
+- The barman-cloud CLIs would need Python 3.12+, boto3 and psycopg2, which Ubuntu 22.04 hosts don't have, and they bind credentials once per run.
 - S3 requests are signed with the SigV4 signer bestool already carries for the kopia re-signing proxy, so no AWS SDK is added.
-- Format drift is guarded by tests against fixtures produced by real barman-cloud.
 
 ### WAL archive placement: a Canopy-issued prefix, keyed by machine and system identifier
 
-The archive is barman's layout for WAL only. Canopy hands down barman's destination, `s3://<group bucket>/barman/<Canopy machine id>`, and bestool uses the cluster's postgres system identifier as barman's server name beneath it. Segments land at `barman/<machine id>/<system identifier>/wals/<timeline + high segment>/<segment>.gz`, the layout barman-cloud and CNPG write, so one reader covers their archives and ours. Base backups stay in kopia, so only the WAL is in barman's layout.
-
-Compatibility runs one way: the archive library reads what barman-cloud and CNPG wrote. barman-cloud reading an archive bestool wrote is not a goal, and a CNPG plugin would read the format through the library rather than through the CLIs.
+The archive is barman's layout for WAL only. Canopy hands down barman's destination, `s3://<group bucket>/barman/<Canopy machine id>`, and bestool uses the cluster's postgres system identifier as barman's server name beneath it. Segments land at `barman/<machine id>/<system identifier>/wals/<timeline + high segment>/<segment>.zst.age`. Base backups stay in kopia, so only the WAL is in barman's layout.
 
 - The archive belongs to the cluster, not the definition: a cluster has one `archive_command`. The system identifier is set when a cluster is initialised, stamped in every WAL page, and kept across physical restores, replicas and promotions, so a restored or promoted cluster carries on in the same archive on a new timeline, and renaming or moving the definition changes nothing.
 - A freshly initialised cluster starts again at segment `000000010000000000000001`. Keyed by anything that outlives the cluster, a rebuilt cluster would put its segments on the old cluster's keys; the versioned bucket keeps the old objects, but the current version of each would be the wrong cluster's WAL. A new system identifier is a new archive, so that can't happen, and `pg_upgrade` starting a new archive costs nothing because PITR can't cross a major upgrade anyway.
@@ -142,7 +140,7 @@ Compatibility runs one way: the archive library reads what barman-cloud and CNPG
 - **Canopy owns the layout.** It reads the archive for retention, inspection and restores, so it decides where the archive lives and hands the destination down beside the repository target, as the existing fetch-target call does for kopia. bestool knows nothing of `barman/` or machine ids, and the layout can move without a bestool release.
 - **A restore asks for the source's destination**, which can belong to another machine: a replacement device, or pgro restoring for an export or a replica. Canopy decides whose archive a caller may read.
 - **Credentials are scoped to the machine's own archive.** WAL credentials carry a session policy allowing put, get and list under the machine's destination prefix only, with no delete. The kopia `backup` credentials, which cover the bucket because the repository is shared by the group, gain an explicit deny on `barman/`, so no credential a machine holds can write into another machine's archive. Restore credentials get and list only the archive Canopy named.
-- **List is part of reading the archive**, not an extra. Without it on the prefix, S3 answers a get for a key that isn't there with a denial rather than a not-found, so a restore can't tell the end of the archive from a credential problem; and a segment is found by listing its name prefix, since the suffix depends on which compression wrote it.
+- **List is part of reading the archive**, not an extra. Without it on the prefix, S3 answers a get for a key that isn't there with a denial rather than a not-found, so a restore can't tell the end of the archive from a credential problem.
 - The system identifier stays bestool's to append, because the device knows it when it archives and Canopy has no need to scope by it; alertd reports it in its status push, so Canopy knows which archives under a machine are current.
 - kopia's repository is at the bucket root. In kopia 0.23.1, blob garbage collection deletes only under `p`, `q` and `s`, index and log cleanup work under `x`, `n`, `m`, `l` and `_log`, and Object Lock retention extension lists only `n`, `x`, `p`, `q` and the `kopia.repository` and `kopia.blobcfg` objects. Nothing kopia does reaches `barman/`.
 - **Object Lock is left as the bucket sets it.** Canopy sets kopia's repository retention mode to none, so nothing extends a lock on a base backup blob either: every object, WAL and base alike, keeps the bucket's default lock from upload. Canopy card M7 settles WAL retention to follow base backup retention, keeping every segment from the oldest retained base backup of the archive's life, rather than a recovery window of its own.
@@ -152,7 +150,7 @@ Compatibility runs one way: the archive library reads what barman-cloud and CNPG
 With full-page writes, WAL carries whole data pages as well as every row change, so an unencrypted archive is a plaintext copy of the database sitting beside kopia's encrypted base backups. Every segment and history file bestool archives is compressed, then encrypted, before it leaves the host; the bucket's own at-rest encryption is not relied on.
 
 - **Format: age**, with an X25519 recipient. It streams in 64 KiB authenticated chunks, so it fits the crate's streaming uploads and downloads and multipart, and a truncated or altered object fails to decrypt rather than replaying wrong. Encryption comes after compression, since ciphertext doesn't compress.
-- **Encrypted objects carry `.age` after the compression suffix** (`<segment>.zst.age`), so the reader tells them from barman-cloud's and CNPG's unencrypted objects, which it still reads. Compatibility already runs one way, so nothing else has to read ours.
+- **Every object is encrypted**, as `<segment>.zst.age`, history and partial files included; the library reads no other kind.
 The contract is Canopy's, settled on Canopy card W7 and written into its device backup spec (BAK, "Base keys" and "Archive encryption"); what follows is that contract and what it asks of bestool.
 
 - **One key per base backup run.** Canopy mints an X25519 identity for each run of a cluster's base backup type, and the objects archived from that base's snapshot until the next base's are its *base archive*, encrypted to that key. The archiving device only ever holds recipients (public halves): it can encrypt and never decrypt, so a compromised host can't read the archive back, which is stronger than kopia's shared repository password. Canopy deletes a key once retention has let its base archive go, so there is no rotation and nothing to re-encrypt.
@@ -253,11 +251,11 @@ Backups are physical (volume snapshots, base backups, WAL), so none is directly 
 - pgro restores into a PVC exactly as it does for a `PostgresPhysicalRestore`, starts a throwaway postgres with archiving and replication settings stripped, dumps, uploads, and tears everything down. Most of this exists in pgro; the dump and upload are the new steps, plus WAL replay to a target time once the archive exists.
 - The postgres always runs in a container whose image matches the backup's major version: the official `postgres:<major>` image for host backups, Windows ones included, as pgro does now; pgro already handles the Windows-to-Linux differences. If card M4 brings CNPG backups under Canopy, those would use the CNPG image so their extensions are present. Nothing has to be installed on any host.
 - The export holds every database in the cluster: the globals (roles, tablespaces) as SQL, plus one custom-format dump per database, so a single database can be restored selectively with `pg_restore`.
-- Reading barman-layout objects (WAL for PITR, CNPG base backups) is needed by both bestool and pgro, so that code lives in a crate both depend on, as the Canopy client already does.
+- Reading the WAL archive is needed by bestool, pgro and Canopy, so that code lives in a crate all three depend on, as the Canopy client already does.
 
 ### Continuous replicas in pgro, for analytics and tests
 
-pgro is for analytics and test workloads, and is never on the recovery path: nothing it runs is promoted to stand in for a production server. Once the WAL archive exists, pgro can keep a restore current for those workloads instead of restoring from scratch each time. It restores the latest base backup into a PVC and starts postgres as a log-shipping replica: `standby.signal`, `hot_standby = on`, and a `restore_command` that fetches from the archive through the shared barman-layout reader. Postgres replays each segment and retries until the next one arrives, so the replica follows the archive indefinitely and is never promoted.
+pgro is for analytics and test workloads, and is never on the recovery path: nothing it runs is promoted to stand in for a production server. Once the WAL archive exists, pgro can keep a restore current for those workloads instead of restoring from scratch each time. It restores the latest base backup into a PVC and starts postgres as a log-shipping replica: `standby.signal`, `hot_standby = on`, and a `restore_command` that fetches from the archive through the shared WAL archive library. Postgres replays each segment and retries until the next one arrives, so the replica follows the archive indefinitely and is never promoted.
 
 - **Current data for analytics and tests**, a few minutes behind the source, without a fresh restore per run.
 - **Continuous archive verification** as a side effect: the replica is a restore that never stops, so a missing or corrupt segment stalls it within minutes rather than surfacing at restore time. Canopy alerts on a replica that falls behind the archive.
@@ -269,11 +267,9 @@ pgro is for analytics and test workloads, and is never on the recovery path: not
   - the source being restored to an earlier point, since the replica is already past the new timeline's branch point
 - **Timeline changes** on the source without a rewind, such as a promotion there, are followed with `recovery_target_timeline = 'latest'`, as long as timeline `.history` files are archived alongside the segments.
 
-## Set aside: a Canopy CNPG-I plugin in place of the Barman Cloud Plugin
+## CNPG through a Canopy CNPG-I plugin of our own (card M4)
 
-Out of scope for this card and left open, to be decided on card M4 once Canopy has a way to identify Kubernetes-hosted servers.
-
-A plugin implementing the same CNPG-I services could write the hosts' format instead: kopia base backups plus a barman-layout WAL archive, with credentials issued by Canopy.
+The expected route for CNPG clusters, built on card M4 once Canopy has a way to identify Kubernetes-hosted servers. A plugin implementing the Barman Cloud Plugin's CNPG-I services writes the hosts' format instead: kopia base backups plus the encrypted WAL archive, with credentials and keys issued by Canopy.
 
 What it would give:
 
@@ -299,8 +295,6 @@ What it costs:
   The machinery libraries are Go. A Rust plugin means implementing the protos with tonic plus the pod-mutation hooks; a Go plugin could start as a fork of the Barman Cloud Plugin with its barman calls swapped out.
 - **Sidecar weight.** kopia plus its cache in every instance pod needs more than the current 10m CPU and 128Mi memory, and ephemeral storage for the cache.
 
-The cheaper alternative is to keep the Barman Cloud Plugin as it is and have Canopy read its archives without writing them. That would cover inspection, staleness and alerting, and pgro exports from barman tar bases. The cost is that CNPG base backups stay full uploads, and restore keeps two base formats.
-
 ## Open design questions
 
 - How Canopy represents a continuous archive: staleness of the newest WAL, recoverable window, gaps.
@@ -313,3 +307,8 @@ The cheaper alternative is to keep the Barman Cloud Plugin as it is and have Can
   - Whether the globals include role password hashes or are dumped with them stripped.
   - Packaging: one archive object, or a prefix of objects with a manifest.
   - Who may request an export, and whether it rides the existing 24-hour restore window or has its own gate.
+
+## Explicitly rejected
+
+- Reading barman-cloud's or CNPG's own objects, and interop tests against barman-cloud fixtures: the library reads only its own encrypted format.
+- Keeping the Barman Cloud Plugin on CNPG and having Canopy read its archives without writing them: it leaves CNPG base backups as full uploads and two base and WAL formats to restore from.
