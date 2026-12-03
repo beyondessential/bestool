@@ -237,7 +237,7 @@ fn grade(
 
 #[cfg(test)]
 mod tests {
-	use std::sync::Arc;
+	use std::{path::Path, sync::Arc};
 
 	use bestool_tamanu::config::Database;
 
