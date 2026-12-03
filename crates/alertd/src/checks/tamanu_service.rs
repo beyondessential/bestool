@@ -6,7 +6,7 @@ use bestool_tamanu::services::{
 
 use super::TamanuCx;
 use crate::check::Check;
-use crate::runtime::{Duty, ServiceId, facts_for};
+use crate::runtime::{Duty, ServiceId, ServiceRuntime, facts_for};
 
 pub async fn run(ctx: TamanuCx) -> Check {
 	// Which services should be up follows from the role the deployment plays.
@@ -49,7 +49,16 @@ pub async fn run(ctx: TamanuCx) -> Check {
 		patient_portal_instanced,
 	);
 
-	let services = match ctx.runtime.services().await {
+	grade(supervisor, &expectations, ctx.runtime.as_ref()).await
+}
+
+/// Grade what the runtime reports against the expectations.
+async fn grade(
+	supervisor: Supervisor,
+	expectations: &[Expectation],
+	runtime: &dyn ServiceRuntime,
+) -> Check {
+	let services = match runtime.services().await {
 		Ok(services) => services,
 		Err(unavailable) => {
 			return Check::skip(
@@ -61,7 +70,7 @@ pub async fn run(ctx: TamanuCx) -> Check {
 		}
 	};
 
-	let all_facts = facts_for(ctx.runtime.as_ref(), &services).await;
+	let all_facts = facts_for(runtime, &services).await;
 
 	let mut discovered = Vec::with_capacity(services.len());
 	let mut unreadable: Option<String> = None;
@@ -91,7 +100,7 @@ pub async fn run(ctx: TamanuCx) -> Check {
 			.with_detail("supervisor", supervisor_label(supervisor));
 	}
 
-	evaluate(supervisor, &expectations, &discovered)
+	evaluate(supervisor, expectations, &discovered)
 }
 
 fn supervisor_label(supervisor: Supervisor) -> &'static str {
@@ -853,6 +862,76 @@ mod tests {
 			d("tamanu-sync", None, true),
 		];
 		let check = evaluate(Supervisor::Pm2, &exps, &discovered);
+		assert!(matches!(check.status, CheckStatus::Pass), "{check:?}");
+	}
+
+	fn pm2_proc(name: &str, pm_id: i64, running: bool) -> bestool_tamanu::pm2::PmProc {
+		bestool_tamanu::pm2::PmProc {
+			name: name.into(),
+			pm_id: Some(pm_id),
+			running,
+			pid: None,
+		}
+	}
+
+	fn pm2_facility_processes(running: bool) -> Vec<bestool_tamanu::pm2::PmProc> {
+		vec![
+			pm2_proc("tamanu-tasks", 0, running),
+			pm2_proc("tamanu-api", 1, running),
+			pm2_proc("tamanu-api", 2, running),
+			pm2_proc("tamanu-sync", 3, running),
+		]
+	}
+
+	fn pm2_facility_expectations() -> Vec<Expectation> {
+		expected(
+			Supervisor::Pm2,
+			ApiServerKind::Facility,
+			Some(&cfg(false)),
+			Some(false),
+			false,
+		)
+	}
+
+	/// With no pm2 daemon the saved process list is all down, and that is the
+	/// truth: the check must fail on it, not shrug it off as unreadable.
+	#[tokio::test]
+	async fn pm2_without_a_daemon_fails_with_every_service_down() {
+		use bestool_tamanu::pm2::Source;
+
+		use crate::runtime::pm2::Pm2Runtime;
+
+		let runtime = Pm2Runtime::with_listing(pm2_facility_processes(false), Source::NoDaemon);
+		let check = grade(Supervisor::Pm2, &pm2_facility_expectations(), &runtime).await;
+
+		assert!(matches!(check.status, CheckStatus::Fail(_)), "{check:?}");
+		assert_ne!(check.summary, "service state indeterminate");
+	}
+
+	/// The same all-down list from a dump read while a daemon runs is the
+	/// permissions symptom, so it stays indeterminate.
+	#[tokio::test]
+	async fn pm2_dump_fallback_with_everything_down_is_indeterminate() {
+		use bestool_tamanu::pm2::Source;
+
+		use crate::runtime::pm2::Pm2Runtime;
+
+		let runtime = Pm2Runtime::with_listing(pm2_facility_processes(false), Source::Dump);
+		let check = grade(Supervisor::Pm2, &pm2_facility_expectations(), &runtime).await;
+
+		assert!(matches!(check.status, CheckStatus::Warning(_)), "{check:?}");
+		assert_eq!(check.summary, "service state indeterminate");
+	}
+
+	#[tokio::test]
+	async fn pm2_with_a_daemon_and_everything_up_passes() {
+		use bestool_tamanu::pm2::Source;
+
+		use crate::runtime::pm2::Pm2Runtime;
+
+		let runtime = Pm2Runtime::with_listing(pm2_facility_processes(true), Source::Cli);
+		let check = grade(Supervisor::Pm2, &pm2_facility_expectations(), &runtime).await;
+
 		assert!(matches!(check.status, CheckStatus::Pass), "{check:?}");
 	}
 

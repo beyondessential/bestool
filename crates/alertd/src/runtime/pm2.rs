@@ -62,6 +62,15 @@ impl Pm2Runtime {
 		}
 	}
 
+	/// A runtime that answers from this listing instead of asking pm2.
+	#[cfg(test)]
+	pub(crate) fn with_listing(procs: Vec<PmProc>, source: Source) -> Self {
+		Self {
+			version: None,
+			listing: OnceCell::from(Ok(Listing::new(procs, source))),
+		}
+	}
+
 	async fn listing(&self) -> Result<&Listing, Unavailable> {
 		self.listing
 			.get_or_init(|| async {
@@ -279,6 +288,20 @@ mod tests {
 		let listing = Listing::new(
 			vec![running_proc("tamanu-api", Some(0), false)],
 			Source::Cli,
+		);
+		assert!(listing.indeterminate.is_none());
+	}
+
+	/// No daemon running is authoritative too: the processes really are down,
+	/// and must not be mistaken for the dump fallback's permissions symptom.
+	#[test]
+	fn a_no_daemon_listing_is_always_believed() {
+		let listing = Listing::new(
+			vec![
+				running_proc("tamanu-api", Some(0), false),
+				running_proc("tamanu-tasks", Some(1), false),
+			],
+			Source::NoDaemon,
 		);
 		assert!(listing.indeterminate.is_none());
 	}

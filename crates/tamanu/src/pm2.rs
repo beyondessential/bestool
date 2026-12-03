@@ -117,6 +117,9 @@ pub struct PmProc {
 pub enum Source {
 	Cli,
 	Dump,
+	/// No pm2 daemon is running: the list is the saved `dump.pm2` with every
+	/// entry marked not running. Authoritative, unlike [`Source::Dump`].
+	NoDaemon,
 }
 
 impl Source {
@@ -124,20 +127,58 @@ impl Source {
 		match self {
 			Source::Cli => "cli",
 			Source::Dump => "dump",
+			Source::NoDaemon => "no_daemon",
 		}
 	}
 }
 
-/// Discover pm2-managed processes. Tries the CLI first; if that fails for any
-/// reason, falls back to reading `PM2_HOME/dump.pm2` plus pid files. The
-/// returned `Source` records which path was taken — useful in diagnostics
-/// since the dump-based fallback is stale-tolerant.
+/// Discover pm2-managed processes without ever starting pm2.
+///
+/// The pm2 CLI is connect-or-launch: any invocation, even `jlist` or the
+/// `--version` probe in [`find_command`], starts a God daemon when it can't
+/// reach one. Run from the alertd service at boot, that races the pm2 service:
+/// concurrent probes can each launch a daemon, the probe that launched one can
+/// hang for the daemon's lifetime, and a daemon that wins never resurrects
+/// Tamanu. So the CLI is only invoked when a daemon is already running;
+/// otherwise the saved `dump.pm2` is returned with everything marked down
+/// ([`Source::NoDaemon`]).
+///
+/// With a daemon running, tries the CLI first and falls back to reading
+/// `PM2_HOME/dump.pm2` plus pid files if that fails ([`Source::Dump`]).
 pub fn list() -> Result<(Vec<PmProc>, Source), String> {
-	match list_via_cli() {
+	list_with(daemon_running(), list_via_cli, list_via_dump)
+}
+
+/// [`list`] with its side effects injected: whether a daemon is running, the
+/// CLI listing (which launches a daemon if none is running), and the dump
+/// listing.
+fn list_with(
+	daemon_running: bool,
+	cli: impl FnOnce() -> Result<Vec<PmProc>, String>,
+	dump: impl Fn() -> Result<Vec<PmProc>, String>,
+) -> Result<(Vec<PmProc>, Source), String> {
+	if !daemon_running {
+		debug!("no pm2 daemon running, not invoking the pm2 CLI");
+		let procs = dump()
+			.map(|procs| {
+				procs
+					.into_iter()
+					.map(|p| PmProc {
+						running: false,
+						pid: None,
+						..p
+					})
+					.collect()
+			})
+			.unwrap_or_default();
+		return Ok((procs, Source::NoDaemon));
+	}
+
+	match cli() {
 		Ok(procs) => Ok((procs, Source::Cli)),
 		Err(cli_err) => {
 			debug!(%cli_err, "pm2 CLI unreachable, falling back to dump.pm2");
-			match list_via_dump() {
+			match dump() {
 				Ok(procs) => Ok((procs, Source::Dump)),
 				Err(dump_err) => Err(format!(
 					"could not list pm2 processes: cli: {cli_err}; dump: {dump_err}"
@@ -216,6 +257,109 @@ fn daemon_derived_invocation() -> Option<Pm2Invocation> {
 		});
 	}
 	None
+}
+
+/// The fixed named pipe every pm2 God daemon on Windows serves its RPC on.
+const RPC_PIPE_NAME: &str = "rpc.sock";
+
+/// Whether a pm2 God daemon is running, so a pm2 CLI call would connect to it
+/// rather than launch one.
+///
+/// On Windows every daemon listens on `\\.\pipe\rpc.sock`, whether it is a
+/// `Daemon.js` process or hosted inside pm2-windows-service's `service.js` (no
+/// `Daemon.js` at all), and the CLI launches a daemon exactly when it can't
+/// connect there. So the pipe's presence is the answer, and a stray `Daemon.js`
+/// that never bound the pipe correctly counts as not running.
+///
+/// Where the pipe can't be listed, and on other platforms, falls back to
+/// process heuristics: a `<module>/lib/Daemon.js` command line, or a
+/// `pm2.pid` under a PM2_HOME candidate naming a live node process.
+pub fn daemon_running() -> bool {
+	daemon_running_from(rpc_pipe_listed(), daemon_process_running)
+}
+
+/// The pipe listing decides whenever it could be read; the process heuristics
+/// are consulted only when it couldn't.
+fn daemon_running_from(rpc_pipe: Option<bool>, processes: impl FnOnce() -> bool) -> bool {
+	rpc_pipe.unwrap_or_else(processes)
+}
+
+/// `None` when the pipe namespace can't be listed.
+#[cfg(windows)]
+fn rpc_pipe_listed() -> Option<bool> {
+	// Listing `\\.\pipe\` reads pipe names without connecting to any; opening
+	// the pipe to probe it would take one of the daemon's connection instances.
+	let entries = std::fs::read_dir(r"\\.\pipe\").ok()?;
+	Some(lists_rpc_pipe(
+		entries.filter_map(Result::ok).map(|e| e.file_name()),
+	))
+}
+
+#[cfg(not(windows))]
+fn rpc_pipe_listed() -> Option<bool> {
+	None
+}
+
+#[cfg_attr(
+	all(not(windows), not(test)),
+	expect(dead_code, reason = "pm2's RPC is a named pipe only on Windows")
+)]
+fn lists_rpc_pipe(names: impl IntoIterator<Item = OsString>) -> bool {
+	names.into_iter().any(|name| {
+		name.to_str()
+			.is_some_and(|n| n.eq_ignore_ascii_case(RPC_PIPE_NAME))
+	})
+}
+
+fn daemon_process_running() -> bool {
+	let mut sys = System::new();
+	sys.refresh_processes_specifics(
+		ProcessesToUpdate::All,
+		false,
+		ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always),
+	);
+	let daemon_pids: Vec<u32> = pm2_home_candidates()
+		.iter()
+		.filter_map(|home| read_daemon_pid(home))
+		.collect();
+	daemon_process_among(
+		sys.processes().values().map(|p| p.cmd()),
+		&daemon_pids,
+		|pid| {
+			sys.process(Pid::from_u32(pid))
+				.map(|p| p.name().to_string_lossy().into_owned())
+		},
+	)
+}
+
+/// Whether any command line is a pm2 daemon's, or any `pm2.pid` pid is a live
+/// node process (`process_name` gives a live pid's name, `None` if dead).
+fn daemon_process_among<'a>(
+	cmdlines: impl IntoIterator<Item = &'a [OsString]>,
+	daemon_pids: &[u32],
+	process_name: impl Fn(u32) -> Option<String>,
+) -> bool {
+	cmdlines
+		.into_iter()
+		.any(|cmd| cmd.iter().any(|a| pm2_module_from_daemon_arg(a).is_some()))
+		|| daemon_pids
+			.iter()
+			.any(|&pid| process_name(pid).is_some_and(|n| is_node_process_name(&n)))
+}
+
+fn read_daemon_pid(home: &Path) -> Option<u32> {
+	std::fs::read_to_string(home.join("pm2.pid"))
+		.ok()?
+		.trim()
+		.parse()
+		.ok()
+}
+
+/// Guards the pid-file check against a stale `pm2.pid` whose pid has since
+/// been reused by an unrelated process.
+fn is_node_process_name(name: &str) -> bool {
+	let name = name.to_ascii_lowercase();
+	name == "node" || name == "node.exe"
 }
 
 /// If `arg` is the path of pm2's daemon entry point (`<module>/lib/Daemon.js`),
@@ -415,12 +559,15 @@ pub fn pm2_home_candidates() -> Vec<PathBuf> {
 }
 
 fn list_via_dump() -> Result<Vec<PmProc>, String> {
-	let candidates = pm2_home_candidates();
+	list_via_dump_in(&pm2_home_candidates())
+}
+
+fn list_via_dump_in(candidates: &[PathBuf]) -> Result<Vec<PmProc>, String> {
 	if candidates.is_empty() {
 		return Err("no PM2_HOME candidate locations".to_string());
 	}
 	let mut errs = Vec::new();
-	for home in &candidates {
+	for home in candidates {
 		if !home.join("dump.pm2").is_file() {
 			continue;
 		}
@@ -674,6 +821,116 @@ mod tests {
 	}
 
 	#[test]
+	fn read_daemon_pid_parses_pid_file() {
+		let tmp = tempdir().unwrap();
+		fs::write(tmp.path().join("pm2.pid"), "4242\r\n").unwrap();
+		assert_eq!(read_daemon_pid(tmp.path()), Some(4242));
+	}
+
+	#[test]
+	fn read_daemon_pid_missing_or_garbage_is_none() {
+		let tmp = tempdir().unwrap();
+		assert_eq!(read_daemon_pid(tmp.path()), None);
+		fs::write(tmp.path().join("pm2.pid"), "not a pid").unwrap();
+		assert_eq!(read_daemon_pid(tmp.path()), None);
+	}
+
+	fn names(names: &[&str]) -> Vec<OsString> {
+		names.iter().map(OsString::from).collect()
+	}
+
+	#[test]
+	fn rpc_pipe_listed_among_other_pipes() {
+		assert!(lists_rpc_pipe(names(&[
+			"InitShutdown",
+			"pub.sock",
+			"rpc.sock"
+		])));
+		assert!(lists_rpc_pipe(names(&["RPC.SOCK"])));
+	}
+
+	#[test]
+	fn rpc_pipe_absent() {
+		assert!(!lists_rpc_pipe(names(&[])));
+		// pub.sock alone is not the RPC endpoint the CLI connects to.
+		assert!(!lists_rpc_pipe(names(&["pub.sock", "interactor.sock"])));
+		assert!(!lists_rpc_pipe(names(&["rpc.sock.old", "xrpc.sock"])));
+	}
+
+	#[test]
+	fn no_rpc_pipe_means_not_running_despite_a_stray_daemon_process() {
+		// A stray Daemon.js that never bound the pipe (left behind by a boot
+		// race) doesn't stop the CLI launching another daemon.
+		assert!(!daemon_running_from(Some(false), || panic!(
+			"the process heuristics must not override a readable pipe listing"
+		)));
+	}
+
+	#[test]
+	fn rpc_pipe_means_running_without_a_daemon_process() {
+		// pm2-windows-service hosts the daemon inside service.js: no Daemon.js.
+		assert!(daemon_running_from(Some(true), || panic!(
+			"the process heuristics must not override a readable pipe listing"
+		)));
+	}
+
+	#[test]
+	fn unreadable_pipe_listing_falls_back_to_processes() {
+		assert!(daemon_running_from(None, || true));
+		assert!(!daemon_running_from(None, || false));
+	}
+
+	#[test]
+	fn daemon_process_found_by_command_line() {
+		let daemon = names(&[
+			"node",
+			r"C:\Users\Administrator\AppData\Roaming\npm\node_modules\pm2\lib\Daemon.js",
+		]);
+		let other = names(&["node", r"C:\Tamanu\packages\central-server\app\index.js"]);
+		assert!(daemon_process_among(
+			[other.as_slice(), daemon.as_slice()],
+			&[],
+			|_| None
+		));
+	}
+
+	#[test]
+	fn daemon_process_found_by_live_node_pid_file() {
+		assert!(daemon_process_among(
+			std::iter::empty::<&[OsString]>(),
+			&[4242],
+			|pid| (pid == 4242).then(|| "node.exe".to_string())
+		));
+	}
+
+	#[test]
+	fn daemon_process_not_found_for_dead_or_reused_pid() {
+		let no_cmdlines = std::iter::empty::<&[OsString]>;
+		assert!(!daemon_process_among(no_cmdlines(), &[4242], |_| None));
+		assert!(!daemon_process_among(no_cmdlines(), &[4242], |_| Some(
+			"cmd.exe".to_string()
+		)));
+	}
+
+	#[test]
+	fn daemon_process_not_found_without_cmdline_or_pid_file() {
+		let tamanu = names(&["node", r"C:\Tamanu\packages\central-server\app\index.js"]);
+		assert!(!daemon_process_among([tamanu.as_slice()], &[], |_| Some(
+			"node.exe".to_string()
+		)));
+	}
+
+	#[test]
+	fn node_process_names() {
+		for name in ["node", "node.exe", "NODE.EXE"] {
+			assert!(is_node_process_name(name), "{name}");
+		}
+		for name in ["nodejs-helper.exe", "cmd.exe", "postgres.exe"] {
+			assert!(!is_node_process_name(name), "{name}");
+		}
+	}
+
+	#[test]
 	fn read_dump_parses_minimal_entry() {
 		let tmp = tempdir().unwrap();
 		write_dump(
@@ -761,6 +1018,93 @@ mod tests {
 		let procs = list_via_dump_at(tmp.path()).unwrap();
 		assert_eq!(procs.len(), 1);
 		assert!(!procs[0].running);
+	}
+
+	fn cli_must_not_run() -> Result<Vec<PmProc>, String> {
+		panic!("the pm2 CLI launches a daemon when none is running, so it must not be invoked");
+	}
+
+	fn cli_listing(names: &[&str]) -> Result<Vec<PmProc>, String> {
+		Ok(names
+			.iter()
+			.map(|name| PmProc {
+				name: name.to_string(),
+				pm_id: Some(0),
+				running: true,
+				pid: Some(1),
+			})
+			.collect())
+	}
+
+	#[test]
+	fn list_without_daemon_never_invokes_the_cli() {
+		// A live pid file would otherwise read as running: with no daemon it
+		// must not, since nothing can be supervising it.
+		let tmp = tempdir().unwrap();
+		write_dump(
+			tmp.path(),
+			r#"[{"name":"tamanu-api","pm_id":0},{"name":"tamanu-tasks","pm_id":1}]"#,
+		);
+		write_pid(tmp.path(), "tamanu-api", Some(0), std::process::id());
+		let homes = vec![tmp.path().to_path_buf()];
+
+		let (procs, source) =
+			list_with(false, cli_must_not_run, || list_via_dump_in(&homes)).unwrap();
+
+		assert_eq!(source, Source::NoDaemon);
+		let names: Vec<&str> = procs.iter().map(|p| p.name.as_str()).collect();
+		assert_eq!(names, ["tamanu-api", "tamanu-tasks"]);
+		assert!(
+			procs.iter().all(|p| !p.running && p.pid.is_none()),
+			"{procs:?}"
+		);
+	}
+
+	#[test]
+	fn list_without_daemon_or_dump_is_an_empty_listing() {
+		let tmp = tempdir().unwrap();
+		let homes = vec![tmp.path().to_path_buf()];
+
+		let (procs, source) =
+			list_with(false, cli_must_not_run, || list_via_dump_in(&homes)).unwrap();
+
+		assert_eq!(source, Source::NoDaemon);
+		assert!(procs.is_empty());
+	}
+
+	#[test]
+	fn list_with_daemon_uses_the_cli() {
+		let (procs, source) = list_with(
+			true,
+			|| cli_listing(&["tamanu-api"]),
+			|| panic!("the dump is only a fallback for an unreachable CLI"),
+		)
+		.unwrap();
+
+		assert_eq!(source, Source::Cli);
+		assert_eq!(procs.len(), 1);
+		assert!(procs[0].running);
+	}
+
+	#[test]
+	fn list_with_daemon_falls_back_to_the_dump_when_the_cli_fails() {
+		let tmp = tempdir().unwrap();
+		write_dump(tmp.path(), r#"[{"name":"tamanu-api","pm_id":0}]"#);
+		write_pid(tmp.path(), "tamanu-api", Some(0), std::process::id());
+		let homes = vec![tmp.path().to_path_buf()];
+
+		let (procs, source) = list_with(
+			true,
+			|| Err("pm2 not found".to_string()),
+			|| list_via_dump_in(&homes),
+		)
+		.unwrap();
+
+		assert_eq!(source, Source::Dump);
+		assert!(
+			procs[0].running,
+			"the dump fallback keeps pid-file liveness"
+		);
 	}
 
 	#[test]
