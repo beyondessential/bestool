@@ -4,7 +4,7 @@ id: WAL
 
 # Barman-layout WAL archive
 
-A library shared by bestool, pgro and Canopy that reads and writes a postgres WAL archive in object storage in barman-cloud's layout, given a destination and credentials by its caller.
+A library shared by bestool, pgro and Canopy that reads and writes a postgres WAL archive in object storage in barman-cloud's layout, encrypting what it writes and decrypting what it reads, given a destination, credentials and keys by its caller.
 
 ## Destination and credentials
 
@@ -26,7 +26,7 @@ A denial is always reported as a failure, never as a file being absent.
 The layout is barman-cloud's, so that this library reads the archives barman-cloud writes.
 
 A WAL segment's 24-character name is three groups of eight hex digits: its timeline, its log id (the high 32 bits of the WAL positions it holds), and its position within that log id.
-A segment is stored at `<prefix>/<server>/wals/<dir>/<name><suffix>`, where `<dir>` is the first 16 characters of its name (timeline and log id) and `<suffix>` names its compression.
+A segment is stored at `<prefix>/<server>/wals/<dir>/<name><suffix>`, where `<dir>` is the first 16 characters of its name (timeline and log id) and `<suffix>` names its compression, followed by `.age` where the object is [encrypted](#encryption).
 A backup history file (`<segment>.<offset>.backup`) and a partial segment (`<segment>.partial`) are stored in the directory of the segment they name.
 A timeline history file (`<timeline>.history`) is stored directly under `wals/`.
 
@@ -35,16 +35,38 @@ Archiving and fetching accept only names of these four kinds, and refuse any oth
 
 ## Compression
 
-The library writes every file zstd-compressed, with the `.zst` suffix.
+The library writes every file zstd-compressed, with the `.zst` suffix, before [encrypting](#encryption) it.
 It reads `.zst`, `.gz` and unsuffixed (uncompressed) objects.
 An object with any other compression suffix that barman-cloud writes (`.bz2`, `.xz`, `.snappy`, `.lz4`) is reported as an unsupported compression, naming it.
 
 > [!NOTE]
 > gzip is read because CloudNativePG deployments commonly configure it, and uncompressed because it is barman-cloud's default.
 
+## Encryption
+
+Every object the library writes is compressed, then encrypted in the age format to one or more X25519 recipients the caller passes in, and stored at the key of its file with `.zst.age` as the suffix.
+Archiving requires at least one recipient, so the library never writes an object in the clear.
+A recipient given more than once counts once.
+A recipient other than an X25519 public key is refused.
+
+> [!NOTE]
+> With full-page writes, WAL carries whole data pages as well as every row change, so an unencrypted archive is a plaintext copy of the database.
+> Encryption follows compression because ciphertext does not compress.
+
+### Keyed checksums
+
+A recipient's key id is the first 16 lowercase hex characters of the SHA-256 of its 32-byte public key.
+A recipient's checksum key is derived from the same public key by HKDF-SHA-256 with no salt and the info string `canopy-wal-checksum-v1`.
+Each object records, for each recipient it is encrypted to, the HMAC-SHA-256 of its uncompressed content under that recipient's checksum key, as lowercase hex, in its `checksum-<key id>` user metadata.
+An encrypted object records no checksum that needs no key to produce.
+
+> [!NOTE]
+> An age header does not name its recipients and the public keys are never in the bucket, so nobody holding only the bucket can use a checksum to confirm a guessed segment.
+> The writer derives the checksum key from the recipient it was given, and a reader derives it from the public half of the identity that opens the object, so no further secret is passed around.
+
 ## Archiving a file
 
-Archiving a file writes only at the file's `.zst` key, and only where no object exists at that key, so it never replaces an object already in the archive.
+Archiving a file writes only at the file's `.zst.age` key, and only where no object exists at that key, so it never replaces an object already in the archive.
 The store holding the archive honours conditional writes, which this relies on.
 Every upload carries an integrity checksum that the store verifies, so an object whose body was damaged in transit is rejected rather than stored.
 Every object the library writes records the SHA-256 of the file's uncompressed content, as lowercase hex, in its `uncompressed-sha256` user metadata.
@@ -55,8 +77,8 @@ Archiving a file reports one of three outcomes:
 - **Already archived**: an object exists at the key and its content is identical, as happens when a retry follows an upload whose response was lost.
 - **Conflict**: an object exists at the key with different content. The archive is left as it was, and the outcome carries both checksums.
 
-An existing object is compared by the checksum in its metadata, or, where it has none (an object written by barman-cloud), by downloading and decompressing it.
-An existing object that does not decompress is a conflict, its checksum unknown.
+An existing object is compared by its checksum under the key id of a recipient the caller passed in, against the file's own checksum under that key id.
+An existing object with no checksum under any such key id is a conflict, its checksum unknown, and is not downloaded, since the library cannot decrypt it.
 
 Archiving reads the file where it lies and writes nothing to local disk, and its memory use does not grow with the size of the file.
 
@@ -92,7 +114,7 @@ Its memory use does not grow with the size of the file.
 ### Classifying keys
 
 Any key under a server is classified, without a request to the store, as a WAL segment, a timeline history file, a backup history file, a partial segment, or foreign.
-A classified key yields its kind, timeline and compression, and for the segment kinds its log id and its position within that log id.
+A classified key yields its kind, timeline, compression and whether it is encrypted, and for the segment kinds its log id and its position within that log id.
 A key that does not follow the [layout](#layout), or carries a compression suffix barman-cloud does not write, is foreign.
 
 > [!NOTE]
