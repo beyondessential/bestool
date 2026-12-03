@@ -259,13 +259,13 @@ mod windows {
 
 	#[cfg(windows)]
 	pub(super) async fn probe(namespace: &str) -> Result<String, String> {
-		powershell(&script(namespace)).await
-	}
-
-	#[cfg(windows)]
-	pub(super) async fn powershell(script: &str) -> Result<String, String> {
 		let mut cmd = tokio::process::Command::new("powershell");
-		cmd.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+		cmd.args([
+			"-NoProfile",
+			"-NonInteractive",
+			"-Command",
+			&script(namespace),
+		]);
 		match crate::host::output(cmd).await {
 			Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
 			Ok(o) => Err(format!(
@@ -532,7 +532,19 @@ while ((Get-BitLockerVolume -MountPoint "${letter}:").ProtectionStatus -ne 'On')
 	#[ignore = "encrypts a virtual disk it creates; needs elevation and BitLocker installed"]
 	#[tokio::test]
 	async fn bitlocker_on_and_suspended_are_told_apart() {
-		use super::windows::powershell;
+		// Encrypting the disk outlasts the time a probe is given to answer.
+		async fn powershell(script: &str) -> Result<String, String> {
+			let out = tokio::process::Command::new("powershell")
+				.args(["-NoProfile", "-NonInteractive", "-Command", script])
+				.output()
+				.await
+				.map_err(|err| err.to_string())?;
+			if out.status.success() {
+				Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+			} else {
+				Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+			}
+		}
 
 		let created = powershell(ENCRYPTED_DISK).await.unwrap();
 		let (letter, vhd) = created.trim().split_once(' ').unwrap();
