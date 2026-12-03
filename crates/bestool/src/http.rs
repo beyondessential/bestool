@@ -66,6 +66,24 @@ pub(crate) async fn daemon_get(
 	Err(last_err.expect("DAEMON_BASES is never empty"))
 }
 
+/// POST to `path` on the alertd daemon, trying each base in [`DAEMON_BASES`] in
+/// turn until one connects, as [`daemon_get`] does.
+pub(crate) async fn daemon_post(
+	client: &reqwest::Client,
+	path: &str,
+	configure: impl Fn(reqwest::RequestBuilder) -> reqwest::RequestBuilder,
+) -> reqwest::Result<reqwest::Response> {
+	let mut last_err = None;
+	for base in DAEMON_BASES {
+		let request = configure(client.post(format!("{base}{path}")));
+		match request.send().await {
+			Ok(response) => return Ok(response),
+			Err(err) => last_err = Some(err),
+		}
+	}
+	Err(last_err.expect("DAEMON_BASES is never empty"))
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;

@@ -675,6 +675,7 @@ dependencies = [
  "windows-env",
  "windows-service",
  "windows_exe_info",
+ "winnow 1.0.5",
  "wmi",
  "zeromq",
  "zip",

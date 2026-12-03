@@ -4,6 +4,14 @@
 
 // spec: WARC
 
+mod archiver;
 mod cluster;
 mod conf;
+mod connect;
+mod handoff;
+mod manager;
+mod report;
 mod settings;
+
+pub use handoff::WalArchiveTask;
+pub use manager::WalArchiver;
