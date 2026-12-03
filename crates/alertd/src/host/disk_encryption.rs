@@ -240,7 +240,7 @@ mod windows {
 	use super::Encryption;
 
 	#[cfg(windows)]
-	const NAMESPACE: &str = "root/cimv2/security/microsoftvolumeencryption";
+	pub(super) const NAMESPACE: &str = "root/cimv2/security/microsoftvolumeencryption";
 
 	/// Prints `absent` when `namespace` does not exist, which is BitLocker not
 	/// installed, else `<drive>=<status>` per volume, the status being
@@ -277,11 +277,36 @@ mod windows {
 		}
 	}
 
+	/// How long a reading of the machine's drives stands. Starting PowerShell
+	/// costs seconds on a loaded machine, and a failed reading stands as long,
+	/// so a machine whose WMI hangs holds up one sweep in this time and not
+	/// every one.
+	#[cfg(windows)]
+	const READING_STANDS: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+	#[cfg(windows)]
+	type Reading = (std::time::Instant, Result<String, String>);
+
+	#[cfg(windows)]
+	static READING: std::sync::Mutex<Option<Reading>> = std::sync::Mutex::new(None);
+
 	/// What BitLocker reports for the machine's drives, for [`of_mountpoint`]
 	/// to read.
 	#[cfg(windows)]
 	pub(crate) async fn drives() -> Result<String, String> {
-		probe(NAMESPACE).await
+		let standing = |reading: &Option<Reading>| {
+			reading
+				.as_ref()
+				.filter(|(at, _)| at.elapsed() < READING_STANDS)
+				.map(|(_, result)| result.clone())
+		};
+		if let Some(result) = standing(&READING.lock().unwrap_or_else(|e| e.into_inner())) {
+			return result;
+		}
+		let result = probe(NAMESPACE).await;
+		*READING.lock().unwrap_or_else(|e| e.into_inner()) =
+			Some((std::time::Instant::now(), result.clone()));
+		result
 	}
 
 	/// How the drive mounted at `mountpoint` is encrypted.
@@ -496,9 +521,14 @@ mod tests {
 	#[ignore = "runs the BitLocker probe, which needs elevation and a quiet machine"]
 	#[tokio::test]
 	async fn this_machine_is_read() {
-		let reading = of_mountpoint(&drives().await.unwrap(), r"C:\");
+		let first = drives().await.unwrap();
+		let reading = of_mountpoint(&first, r"C:\");
 		println!(r"C:\ {reading:?}");
 		reading.unwrap();
+
+		let asked = std::time::Instant::now();
+		assert_eq!(drives().await.unwrap(), first);
+		assert!(asked.elapsed() < std::time::Duration::from_millis(50));
 	}
 
 	/// Run by the `vss / wmi e2e` CI job.
@@ -551,17 +581,22 @@ while ((Get-BitLockerVolume -MountPoint "${letter}:").ProtectionStatus -ne 'On')
 			}
 		}
 
+		// Read anew each time: `drives` lets a reading stand.
+		async fn read() -> Result<String, String> {
+			super::windows::probe(super::windows::NAMESPACE).await
+		}
+
 		let created = powershell(ENCRYPTED_DISK).await.unwrap();
 		let (letter, vhd) = created.trim().split_once(' ').unwrap();
 		let mountpoint = format!(r"{letter}:\");
 
-		let on = of_mountpoint(&drives().await.unwrap(), &mountpoint);
+		let on = of_mountpoint(&read().await.unwrap(), &mountpoint);
 		let suspend = powershell(&format!(
 			"manage-bde -protectors -disable {letter}: | Out-Null; \
 			if ($LASTEXITCODE -ne 0) {{ throw \"manage-bde exited $LASTEXITCODE\" }}"
 		))
 		.await;
-		let suspended = of_mountpoint(&drives().await.unwrap(), &mountpoint);
+		let suspended = of_mountpoint(&read().await.unwrap(), &mountpoint);
 
 		let detach = powershell(&format!(
 			"$ErrorActionPreference = 'Stop'; \
