@@ -240,88 +240,95 @@ mod windows {
 	use super::Encryption;
 
 	#[cfg(windows)]
-	pub(super) const NAMESPACE: &str = "root/cimv2/security/microsoftvolumeencryption";
+	pub(super) const NAMESPACE: &str = r"ROOT\CIMV2\Security\MicrosoftVolumeEncryption";
 
-	/// Prints `absent` when `namespace` does not exist, which is BitLocker not
-	/// installed, else `<drive>=<status>` per volume, the status being
-	/// `Win32_EncryptableVolume.ProtectionStatus`. Any other failure to read
-	/// it exits non-zero, so a machine whose WMI cannot answer is not taken
-	/// for one without BitLocker.
+	/// `WBEM_E_INVALID_NAMESPACE`.
 	#[cfg(windows)]
-	pub(super) fn script(namespace: &str) -> String {
-		format!(
-			"$ErrorActionPreference = 'Stop'; \
-			try {{ $volumes = Get-CimInstance -Namespace {namespace} -ClassName Win32_EncryptableVolume }} \
-			catch {{ if ($_.Exception.NativeErrorCode -eq 'InvalidNamespace') {{ 'absent'; exit 0 }}; throw }}; \
-			$volumes | ForEach-Object {{ \"$($_.DriveLetter)=$($_.ProtectionStatus)\" }}"
-		)
+	const INVALID_NAMESPACE: i32 = 0x8004_100E_u32 as i32;
+
+	#[cfg(windows)]
+	const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+	/// Set while a read of the drives is running. A WMI call cannot be
+	/// stopped, so one that never answers is left behind, and no other is
+	/// started beside it.
+	#[cfg(windows)]
+	static READING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+	/// What BitLocker reports for the machine's drives.
+	#[derive(Debug, Clone, PartialEq, Eq)]
+	pub(crate) enum Drives {
+		/// BitLocker is not installed.
+		Absent,
+		/// Each volume's drive letter and its
+		/// `Win32_EncryptableVolume.ProtectionStatus`.
+		Volumes(Vec<(String, u32)>),
 	}
 
+	/// The volumes `namespace` lists. A namespace that does not exist is
+	/// BitLocker not installed; any other failure is an error, so a machine
+	/// whose WMI cannot answer is not taken for one without BitLocker.
 	#[cfg(windows)]
-	pub(super) async fn probe(namespace: &str) -> Result<String, String> {
-		let mut cmd = tokio::process::Command::new("powershell");
-		cmd.args([
-			"-NoProfile",
-			"-NonInteractive",
-			"-Command",
-			&script(namespace),
-		]);
-		match crate::host::output(cmd).await {
-			Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
-			Ok(o) => Err(format!(
-				"powershell exited {}: {}",
-				o.status,
-				String::from_utf8_lossy(&o.stderr).trim()
+	pub(super) fn read(namespace: &str) -> Result<Drives, String> {
+		use wmi::{WMIConnection, WMIError};
+
+		#[derive(serde::Deserialize)]
+		#[serde(rename = "Win32_EncryptableVolume", rename_all = "PascalCase")]
+		struct Volume {
+			drive_letter: Option<String>,
+			protection_status: u32,
+		}
+
+		let volumes = WMIConnection::with_namespace_path(namespace).and_then(|con| {
+			con.raw_query::<Volume>(
+				"SELECT DriveLetter, ProtectionStatus FROM Win32_EncryptableVolume",
+			)
+		});
+		match volumes {
+			Ok(volumes) => Ok(Drives::Volumes(
+				volumes
+					.into_iter()
+					.filter_map(|v| Some((v.drive_letter?, v.protection_status)))
+					.collect(),
 			)),
-			Err(err) => Err(format!("could not run powershell: {err}")),
+			Err(WMIError::HResultError { hres }) if hres == INVALID_NAMESPACE => Ok(Drives::Absent),
+			Err(err) => Err(format!("could not read BitLocker status: {err}")),
 		}
 	}
-
-	/// How long a reading of the machine's drives stands. Starting PowerShell
-	/// costs seconds on a loaded machine.
-	#[cfg(windows)]
-	const READING_STANDS: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-
-	/// How long a failed reading stands, so a machine whose WMI hangs holds up
-	/// one sweep in this time and not every one.
-	#[cfg(windows)]
-	const FAILURE_STANDS: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-
-	#[cfg(windows)]
-	type Reading = (std::time::Instant, Result<String, String>);
-
-	#[cfg(windows)]
-	static READING: std::sync::Mutex<Option<Reading>> = std::sync::Mutex::new(None);
 
 	/// What BitLocker reports for the machine's drives, for [`of_mountpoint`]
 	/// to read.
 	#[cfg(windows)]
-	pub(crate) async fn drives() -> Result<String, String> {
-		let standing = |reading: &Option<Reading>| {
-			reading
-				.as_ref()
-				.filter(|(at, result)| {
-					at.elapsed()
-						< if result.is_ok() {
-							READING_STANDS
-						} else {
-							FAILURE_STANDS
-						}
-				})
-				.map(|(_, result)| result.clone())
-		};
-		if let Some(result) = standing(&READING.lock().unwrap_or_else(|e| e.into_inner())) {
-			return result;
+	pub(crate) async fn drives() -> Result<Drives, String> {
+		use std::sync::atomic::Ordering;
+
+		struct Done;
+		impl Drop for Done {
+			fn drop(&mut self) {
+				READING.store(false, Ordering::Release);
+			}
 		}
-		let result = probe(NAMESPACE).await;
-		*READING.lock().unwrap_or_else(|e| e.into_inner()) =
-			Some((std::time::Instant::now(), result.clone()));
-		result
+
+		if READING.swap(true, Ordering::AcqRel) {
+			return Err("the last read of BitLocker status has not answered".into());
+		}
+		let reading = tokio::task::spawn_blocking(|| {
+			let _done = Done;
+			read(NAMESPACE)
+		});
+		match tokio::time::timeout(READ_TIMEOUT, reading).await {
+			Ok(Ok(result)) => result,
+			Ok(Err(err)) => Err(format!("reading BitLocker status failed: {err}")),
+			Err(_) => Err(format!(
+				"BitLocker status did not answer within {}s",
+				READ_TIMEOUT.as_secs()
+			)),
+		}
 	}
 
 	/// How the drive mounted at `mountpoint` is encrypted.
 	#[cfg(windows)]
-	pub(crate) fn of_mountpoint(drives: &str, mountpoint: &str) -> Result<Encryption, String> {
+	pub(crate) fn of_mountpoint(drives: &Drives, mountpoint: &str) -> Result<Encryption, String> {
 		let drive =
 			drive_of(mountpoint).ok_or_else(|| format!("{mountpoint} is not on a drive letter"))?;
 		reading_for(drives, &drive)
@@ -338,22 +345,21 @@ mod windows {
 		}
 	}
 
-	/// What the script printed for `drive`. Protection that is off covers both
-	/// a volume never encrypted and one whose protection is suspended, whose key
+	/// What `drives` holds for `drive`. Protection that is off covers both a
+	/// volume never encrypted and one whose protection is suspended, whose key
 	/// is then stored in the clear on the volume.
-	pub(super) fn reading_for(stdout: &str, drive: &str) -> Result<Encryption, String> {
-		if stdout.trim() == "absent" {
+	pub(super) fn reading_for(drives: &Drives, drive: &str) -> Result<Encryption, String> {
+		let Drives::Volumes(volumes) = drives else {
 			return Ok(Encryption::None);
-		}
-		let status = stdout
-			.lines()
-			.filter_map(|line| line.trim().split_once('='))
+		};
+		let status = volumes
+			.iter()
 			.find(|(letter, _)| letter.eq_ignore_ascii_case(drive))
-			.map(|(_, status)| status)
+			.map(|(_, status)| *status)
 			.ok_or_else(|| format!("BitLocker lists no volume for {drive}"))?;
 		match status {
-			"1" => Ok(Encryption::BitLocker),
-			"0" => Ok(Encryption::None),
+			1 => Ok(Encryption::BitLocker),
+			0 => Ok(Encryption::None),
 			other => Err(format!(
 				"BitLocker protection status of {drive} is {other}, unknown"
 			)),
@@ -368,7 +374,7 @@ mod tests {
 	#[cfg(unix)]
 	use super::linux::block_names;
 	use super::linux::{Beneath, crypt_beneath, unlock_of};
-	use super::windows::{drive_of, reading_for};
+	use super::windows::{Drives, drive_of, reading_for};
 	use super::*;
 	#[cfg(unix)]
 	use crate::host::mountinfo;
@@ -525,32 +531,25 @@ mod tests {
 		}
 	}
 
-	/// Run by the `vss / wmi e2e` CI job: beside the rest of the suite the
-	/// probe can outlast the time it is given to answer.
+	/// Run by the `vss / wmi e2e` CI job.
 	#[cfg(windows)]
-	#[ignore = "runs the BitLocker probe, which needs elevation and a quiet machine"]
+	#[ignore = "reads BitLocker status, which needs elevation"]
 	#[tokio::test]
 	async fn this_machine_is_read() {
-		let first = drives().await.unwrap();
-		let reading = of_mountpoint(&first, r"C:\");
-		println!(r"C:\ {reading:?}");
-		reading.unwrap();
-
 		let asked = std::time::Instant::now();
-		assert_eq!(drives().await.unwrap(), first);
-		assert!(asked.elapsed() < std::time::Duration::from_millis(50));
+		let reading = of_mountpoint(&drives().await.unwrap(), r"C:\");
+		println!(r"C:\ {reading:?} in {:?}", asked.elapsed());
+		reading.unwrap();
+		drives().await.unwrap();
 	}
 
 	/// Run by the `vss / wmi e2e` CI job.
 	#[cfg(windows)]
-	#[ignore = "runs the BitLocker probe, which needs elevation and a quiet machine"]
-	#[tokio::test]
-	async fn a_missing_namespace_reads_as_bitlocker_absent() {
-		let out = super::windows::probe("root/cimv2/security/nosuchnamespace")
-			.await
-			.unwrap();
-		assert_eq!(out.trim(), "absent");
-		assert_eq!(reading_for(&out, "C:"), Ok(Encryption::None));
+	#[ignore = "reads BitLocker status, which needs elevation"]
+	#[test]
+	fn a_missing_namespace_reads_as_bitlocker_absent() {
+		let drives = super::windows::read(r"ROOT\CIMV2\Security\NoSuchNamespace").unwrap();
+		assert_eq!(drives, Drives::Absent);
 	}
 
 	/// Attaches a new virtual disk at a free drive letter, turns BitLocker on
@@ -591,22 +590,17 @@ while ((Get-BitLockerVolume -MountPoint "${letter}:").ProtectionStatus -ne 'On')
 			}
 		}
 
-		// Read anew each time: `drives` lets a reading stand.
-		async fn read() -> Result<String, String> {
-			super::windows::probe(super::windows::NAMESPACE).await
-		}
-
 		let created = powershell(ENCRYPTED_DISK).await.unwrap();
 		let (letter, vhd) = created.trim().split_once(' ').unwrap();
 		let mountpoint = format!(r"{letter}:\");
 
-		let on = of_mountpoint(&read().await.unwrap(), &mountpoint);
+		let on = of_mountpoint(&drives().await.unwrap(), &mountpoint);
 		let suspend = powershell(&format!(
 			"manage-bde -protectors -disable {letter}: | Out-Null; \
 			if ($LASTEXITCODE -ne 0) {{ throw \"manage-bde exited $LASTEXITCODE\" }}"
 		))
 		.await;
-		let suspended = of_mountpoint(&read().await.unwrap(), &mountpoint);
+		let suspended = of_mountpoint(&drives().await.unwrap(), &mountpoint);
 
 		let detach = powershell(&format!(
 			"$ErrorActionPreference = 'Stop'; \
@@ -623,12 +617,12 @@ while ((Get-BitLockerVolume -MountPoint "${letter}:").ProtectionStatus -ne 'On')
 
 	#[test]
 	fn bitlocker_status_is_read_per_drive() {
-		let out = "C:=1\r\nD:=0\r\nE:=2\r\n";
-		assert_eq!(reading_for(out, "C:"), Ok(Encryption::BitLocker));
-		assert_eq!(reading_for(out, "D:"), Ok(Encryption::None));
-		assert!(reading_for(out, "E:").is_err());
-		assert!(reading_for(out, "F:").is_err());
-		assert_eq!(reading_for("absent\r\n", "C:"), Ok(Encryption::None));
+		let drives = Drives::Volumes(vec![("C:".into(), 1), ("D:".into(), 0), ("E:".into(), 2)]);
+		assert_eq!(reading_for(&drives, "C:"), Ok(Encryption::BitLocker));
+		assert_eq!(reading_for(&drives, "D:"), Ok(Encryption::None));
+		assert!(reading_for(&drives, "E:").is_err());
+		assert!(reading_for(&drives, "F:").is_err());
+		assert_eq!(reading_for(&Drives::Absent, "C:"), Ok(Encryption::None));
 		assert_eq!(drive_of(r"c:\Tamanu"), Some("C:".into()));
 		assert_eq!(drive_of("/srv"), None);
 	}
