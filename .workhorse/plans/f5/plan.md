@@ -46,14 +46,14 @@ The crate's own tests use them through `#[cfg(any(test, feature = "unstable-test
 
 ## Build steps
 
-- [ ] Add `age` (matching the workspace's existing `age` version) and `hkdf` with `cargo add`, checking `hkdf` agrees with the `hmac`/`sha2` versions already in the crate.
-- [ ] Key module: recipient and identity wrappers (X25519 only, deduplicated), key id, checksum key, HMAC; test vectors under `unstable-test-vectors`.
-- [ ] Layout: the single `.zst.age` suffix; classification drops compression; any other suffix is foreign.
-- [ ] Codec: zstd then age encryption on write; age decryption then zstd on read; drop gzip and the unsupported-compression types.
-- [ ] Client: multipart create (with checksum metadata), upload part (with part checksum), conditional complete, abort; `ObjectMeta` reads `checksum-*` metadata by key id; drop `uncompressed-sha256`.
-- [ ] Archive: recipients required; `HEAD`-then-multipart flow; compare by held key ids; conflict outcome carries the checksums by key id.
-- [ ] Fetch: identities required; single candidate key; unopenable and corrupt causes; drop ambiguity and unsupported handling.
-- [ ] Reachability and listing: follow the classification change.
-- [ ] Remove the barman-cloud interop test (`tests/barman_interop.rs`, its scripts) and its CI job, and the `flate2` dependency if nothing else uses it.
-- [ ] End-to-end tests against the S3 test store: round trips to one and two recipients; repeat and conflict under shared, disjoint and partly shared recipient sets; wrong and missing identity; missing and wrong checksum; a truncated object; a multipart upload aborted partway leaving nothing visible.
-- [ ] Update callers on other branches that use the library (alertd's archiving on V4) when they rebase: they pass recipients to archive and identities to fetch.
+- [x] Add `age` (matching the workspace's existing `age` version) and `hkdf` with `cargo add`, checking `hkdf` agrees with the `hmac`/`sha2` versions already in the crate.
+- [x] Key module: recipient and identity wrappers (X25519 only, deduplicated), key id, checksum key, HMAC; test vectors under `unstable-test-vectors`.
+- [x] Layout: the single `.zst.age` suffix; classification drops compression; any other suffix is foreign.
+- [x] Codec: zstd then age encryption on write; age decryption then zstd on read; drop gzip and the unsupported-compression types.
+- [x] Client: multipart create (with checksum metadata), upload part (with part checksum), conditional complete, abort; `ObjectMeta` reads `checksum-*` metadata by key id; drop `uncompressed-sha256`.
+- [x] Archive: recipients required; `HEAD`-then-multipart flow; compare by held key ids; conflict outcome carries the checksums by key id.
+- [x] Fetch: identities required; single candidate key; unopenable and corrupt causes; drop ambiguity and unsupported handling.
+- [x] Reachability and listing: follow the classification change.
+- [x] Remove the barman-cloud interop test (`tests/barman_interop.rs`, its scripts) and its CI job, and the `flate2` dependency if nothing else uses it.
+- [x] End-to-end tests against the S3 test store: round trips to one and two recipients; repeat and conflict under shared, disjoint and partly shared recipient sets; wrong and missing identity; missing and wrong checksum; a truncated object; a multipart upload aborted partway leaving nothing visible.
+- [x] Filed on V4 for its archiving callers to take recipients and identities when it rebases.

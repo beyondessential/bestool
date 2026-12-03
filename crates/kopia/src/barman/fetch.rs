@@ -228,8 +228,7 @@ mod tests {
 		let written = write(
 			body(&sealed(&identity, &input), false),
 			checksums(&identity, &input),
-			&Identities::new([fresh(), identity.clone()])
-				.unwrap(),
+			&Identities::new([fresh(), identity.clone()]).unwrap(),
 			&dest,
 		)
 		.await
@@ -346,10 +345,7 @@ mod tests {
 		.await
 		.unwrap();
 		assert!(
-			matches!(
-				written,
-				Written::Corrupt(Corruption::Undecryptable { .. })
-			),
+			matches!(written, Written::Corrupt(Corruption::Undecryptable { .. })),
 			"{written:?}"
 		);
 		assert!(entries(dir.path()).is_empty());

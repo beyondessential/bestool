@@ -225,7 +225,12 @@ fn generate() -> Identity {
 }
 
 fn to(identities: &[&Identity]) -> Recipients {
-	Recipients::new(identities.iter().map(|identity| identity.recipient().clone())).unwrap()
+	Recipients::new(
+		identities
+			.iter()
+			.map(|identity| identity.recipient().clone()),
+	)
+	.unwrap()
 }
 
 fn with(identities: &[&Identity]) -> Identities {
@@ -446,9 +451,7 @@ async fn two_recipients_each_open_it_in_several_parts() {
 		let fetched = fx.fetch(SEG_1, &with(&[identity])).await;
 		assert_eq!(
 			fetched.outcome,
-			FetchOutcome::Fetched {
-				key: fx.key(SEG_1)
-			}
+			FetchOutcome::Fetched { key: fx.key(SEG_1) }
 		);
 		assert!(fetched.content() == content, "fetched content differs");
 	}
@@ -457,9 +460,7 @@ async fn two_recipients_each_open_it_in_several_parts() {
 	let fetched = fx.fetch(SEG_1, &with(&[&stranger, &fx.b])).await;
 	assert_eq!(
 		fetched.outcome,
-		FetchOutcome::Fetched {
-			key: fx.key(SEG_1)
-		}
+		FetchOutcome::Fetched { key: fx.key(SEG_1) }
 	);
 }
 
@@ -495,8 +496,7 @@ async fn rearchive_compares_under_the_recipients_held() {
 	);
 
 	// Different content under a held recipient.
-	let ArchiveOutcome::Conflict { key, ours, theirs } =
-		fx.archive(SEG_1, &other, &to(&[a])).await
+	let ArchiveOutcome::Conflict { key, ours, theirs } = fx.archive(SEG_1, &other, &to(&[a])).await
 	else {
 		panic!("expected a conflict");
 	};
@@ -509,12 +509,20 @@ async fn rearchive_compares_under_the_recipients_held() {
 		fx.archive(SEG_1, &original, &to(&[b])).await,
 		ArchiveOutcome::Conflict {
 			key: fx.key(SEG_1),
-			ours: fx.checksums(SEG_2).await.into_iter().filter(|(id, _)| *id == b.recipient().key_id()).collect(),
+			ours: fx
+				.checksums(SEG_2)
+				.await
+				.into_iter()
+				.filter(|(id, _)| *id == b.recipient().key_id())
+				.collect(),
 			theirs: Checksums::new(),
 		}
 	);
 
-	assert_eq!(fx.client.head(&fx.key(SEG_1)).await.unwrap().unwrap(), before);
+	assert_eq!(
+		fx.client.head(&fx.key(SEG_1)).await.unwrap().unwrap(),
+		before
+	);
 	let fetched = fx.fetch(SEG_1, &with(&[a])).await;
 	assert_eq!(fetched.content(), original);
 }
@@ -586,7 +594,10 @@ async fn racing_archives_store_one() {
 	} else {
 		&second
 	};
-	assert!(stored == *winner, "the stored object is not the one archived");
+	assert!(
+		stored == *winner,
+		"the stored object is not the one archived"
+	);
 }
 
 /// A credential provider that fails its `fail_at`th call (from 1) only.
@@ -666,14 +677,14 @@ async fn a_file_changing_between_reads_is_not_stored() {
 	assert!(made.success());
 	let writer_path = path.clone();
 	let writer = std::thread::spawn(move || {
-		for content in [pseudo_random(100_000, 8), pseudo_random(100_000, 9)] {
-			std::fs::write(&writer_path, content).unwrap();
-		}
+		std::fs::write(&writer_path, pseudo_random(100_000, 8)).unwrap();
+		// A writer opening while the first reader still holds the pipe would
+		// carry on its stream, so the second content waits for it to close.
+		std::thread::sleep(Duration::from_millis(500));
+		std::fs::write(&writer_path, pseudo_random(100_000, 9)).unwrap();
 	});
 
-	let result = tokio::time::timeout(Duration::from_secs(20), archive(&fx.client, &fx.server, &path, &to(&[&fx.a]))).await;
-	eprintln!("DEBUG {result:?}");
-	let result = result.unwrap();
+	let result = archive(&fx.client, &fx.server, &path, &to(&[&fx.a])).await;
 	assert!(
 		matches!(&result, Err(ArchiveError::Changed { path: changed }) if *changed == path),
 		"{result:?}"
@@ -752,9 +763,7 @@ async fn objects_that_do_not_open_or_verify_are_reported() {
 	let unopened = fx.fetch(SEG_1, &with(&[&fx.b])).await;
 	assert_eq!(
 		unopened.outcome,
-		FetchOutcome::Unopenable {
-			key: fx.key(SEG_1)
-		}
+		FetchOutcome::Unopenable { key: fx.key(SEG_1) }
 	);
 	unopened.assert_nothing_left();
 
@@ -902,9 +911,7 @@ async fn lists_a_server_classified_with_size_and_upload_time() {
 		format!("{root}wals/0000000100000000/{SEG_3}.zst"),
 		format!("{root}base/backup.info"),
 	] {
-		fx.store
-			.put_raw(&foreign, b"foreign".to_vec(), &[])
-			.await;
+		fx.store.put_raw(&foreign, b"foreign".to_vec(), &[]).await;
 		expected.push((foreign, Classified::Foreign, 7));
 	}
 

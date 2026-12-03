@@ -377,12 +377,7 @@ mod tests {
 	/// Full zstd segments on log id 0, each uploaded at its segment number.
 	fn segments(timeline: u32, segs: impl IntoIterator<Item = u32>) -> Vec<ArchivedObject> {
 		segs.into_iter()
-			.map(|seg| {
-				object(
-					WalFile::Segment(name(timeline, 0, seg)),
-					seg.into(),
-				)
-			})
+			.map(|seg| object(WalFile::Segment(name(timeline, 0, seg)), seg.into()))
 			.collect()
 	}
 
@@ -391,10 +386,7 @@ mod tests {
 	}
 
 	fn partial(timeline: u32, seg: u32) -> ArchivedObject {
-		object(
-			WalFile::Partial(name(timeline, 0, seg)),
-			0,
-		)
+		object(WalFile::Partial(name(timeline, 0, seg)), 0)
 	}
 
 	fn start(timeline: u32, position: &str) -> Start {

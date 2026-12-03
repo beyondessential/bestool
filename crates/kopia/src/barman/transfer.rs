@@ -323,7 +323,11 @@ pub(super) mod tests {
 		checksummer.finish()
 	}
 
-	async fn checksum_of(object: Vec<u8>, fail: bool, identity: &Identity) -> Result<Checksums, TransferError> {
+	async fn checksum_of(
+		object: Vec<u8>,
+		fail: bool,
+		identity: &Identity,
+	) -> Result<Checksums, TransferError> {
 		let recipients = Recipients::new([identity.recipient().clone()]).unwrap();
 		open(
 			body(&object, fail),
@@ -391,7 +395,10 @@ pub(super) mod tests {
 		writer.write_all(&sample()).unwrap();
 		let object = writer.finish().unwrap();
 		let result = checksum_of(object, false, &identity).await;
-		assert!(matches!(result, Err(TransferError::Decode(_))), "{result:?}");
+		assert!(
+			matches!(result, Err(TransferError::Decode(_))),
+			"{result:?}"
+		);
 	}
 
 	#[tokio::test]

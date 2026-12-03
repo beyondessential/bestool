@@ -440,7 +440,12 @@ mod tests {
 
 	#[test]
 	fn key_ids_parse_only_lowercase_hex() {
-		for bad in ["22E8664C721457BA", "22e8664c721457b", "22e8664c721457bag", ""] {
+		for bad in [
+			"22E8664C721457BA",
+			"22e8664c721457b",
+			"22e8664c721457bag",
+			"",
+		] {
 			assert!(bad.parse::<KeyId>().is_err(), "{bad}");
 		}
 	}

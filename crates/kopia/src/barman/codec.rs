@@ -33,11 +33,7 @@ pub(super) fn zstd_decoder<'a, R: Read + 'a>(source: R) -> io::Result<impl Read 
 
 /// Compress `source` with zstd, then encrypt it to `recipients`, writing the
 /// object's bytes to `sink`, which is returned once the object is complete.
-pub(super) fn seal<W: Write>(
-	source: impl Read,
-	recipients: &Recipients,
-	sink: W,
-) -> io::Result<W> {
+pub(super) fn seal<W: Write>(source: impl Read, recipients: &Recipients, sink: W) -> io::Result<W> {
 	let mut encrypted = recipients.encrypt(sink)?;
 	io::copy(&mut zstd_encoder(source)?, &mut encrypted)?;
 	encrypted.finish()
@@ -123,7 +119,10 @@ mod tests {
 		let input = sample();
 		let sealed = seal(input.as_slice(), &recipients, Vec::new()).unwrap();
 		assert!(sealed.starts_with(b"age-encryption.org/v1\n"));
-		assert_ne!(sealed, seal(input.as_slice(), &recipients, Vec::new()).unwrap());
+		assert_ne!(
+			sealed,
+			seal(input.as_slice(), &recipients, Vec::new()).unwrap()
+		);
 
 		let identities = Identities::new([identity]).unwrap();
 		let (_, plaintext) = identities.open(sealed.as_slice()).unwrap();

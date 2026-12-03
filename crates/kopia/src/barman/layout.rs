@@ -79,7 +79,10 @@ pub fn classify(root: &ServerRoot, key: &str) -> Classified {
 fn wal_key(input: &mut &str) -> ModalResult<WalFile> {
 	alt((
 		terminated(wal_file, (SUFFIX, eof)).verify(|file| file.segment().is_none()),
-		(terminated(take(16usize), '/'), terminated(wal_file, (SUFFIX, eof)))
+		(
+			terminated(take(16usize), '/'),
+			terminated(wal_file, (SUFFIX, eof)),
+		)
 			.verify(|(dir, file)| file.segment().is_some_and(|segment| segment.dir() == *dir))
 			.map(|(_, file)| file),
 	))
