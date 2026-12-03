@@ -1,16 +1,13 @@
-//! Compression codecs over synchronous readers.
+//! Compression and encryption over synchronous readers and writers.
 
 // spec: WAL
 
-use std::io::{self, BufReader, Read};
+use std::io::{self, Read, Write};
 
-use flate2::read::MultiGzDecoder;
-use snafu::Snafu;
-
-use super::layout::{Compression, UnsupportedCompression};
+use super::keys::Recipients;
 
 /// The zstd level every file is written at.
-pub const ZSTD_LEVEL: i32 = 1;
+const ZSTD_LEVEL: i32 = 1;
 
 const ZSTD_WINDOW_LOG: u32 = 19;
 
@@ -19,7 +16,7 @@ const ZSTD_WINDOW_LOG: u32 = 19;
 /// The parameters are fixed (level 1, single-threaded, a fixed window, the
 /// content checksum flag set, no dictionary, no content size), so compressing
 /// the same input twice gives identical bytes.
-pub fn zstd_encoder<R: Read>(source: R) -> io::Result<impl Read> {
+pub(super) fn zstd_encoder<R: Read>(source: R) -> io::Result<impl Read> {
 	let mut encoder = zstd::stream::read::Encoder::new(source, ZSTD_LEVEL)?;
 	encoder.include_checksum(true)?;
 	encoder.include_contentsize(false)?;
@@ -29,36 +26,23 @@ pub fn zstd_encoder<R: Read>(source: R) -> io::Result<impl Read> {
 	Ok(encoder)
 }
 
-#[derive(Debug, Snafu)]
-#[non_exhaustive]
-pub enum DecoderError {
-	#[snafu(transparent)]
-	Unsupported { source: UnsupportedCompression },
-	#[snafu(display("starting decompression"), context(false))]
-	Io { source: io::Error },
+/// Decompress zstd `source`, yielding the original bytes as they are read.
+pub(super) fn zstd_decoder<'a, R: Read + 'a>(source: R) -> io::Result<impl Read + 'a> {
+	zstd::stream::read::Decoder::new(source)
 }
 
-/// Decompress `source`, stored under `compression`, yielding the original
-/// bytes as they are read.
-pub fn decoder<'a, R: Read + Send + 'a>(
-	compression: Compression,
-	source: R,
-) -> Result<Box<dyn Read + Send + 'a>, DecoderError> {
-	Ok(match compression {
-		Compression::Zstd => Box::new(zstd::stream::read::Decoder::new(source)?),
-		Compression::Gzip => Box::new(MultiGzDecoder::new(BufReader::new(source))),
-		Compression::None => Box::new(source),
-		Compression::Unsupported(unsupported) => return Err(unsupported.into()),
-	})
+/// Compress `source` with zstd, then encrypt it to `recipients`, writing the
+/// object's bytes to `sink`, which is returned once the object is complete.
+pub(super) fn seal<W: Write>(source: impl Read, recipients: &Recipients, sink: W) -> io::Result<W> {
+	let mut encrypted = recipients.encrypt(sink)?;
+	io::copy(&mut zstd_encoder(source)?, &mut encrypted)?;
+	encrypted.finish()
 }
 
 #[cfg(test)]
 mod tests {
-	use std::io::Write as _;
-
-	use flate2::{Compression as GzLevel, write::GzEncoder};
-
 	use super::*;
+	use crate::barman::keys::{Identities, Identity};
 
 	/// Compressible but not trivially so: a repeating ramp with a pseudo-random
 	/// byte mixed in.
@@ -109,49 +93,14 @@ mod tests {
 	#[test]
 	fn zstd_round_trip() {
 		let input = sample();
-		let compressed = zstd(&input);
-		let decoded = read_all(decoder(Compression::Zstd, compressed.as_slice()).unwrap());
+		let decoded = read_all(zstd_decoder(zstd(&input).as_slice()).unwrap());
 		assert_eq!(decoded, input);
 	}
 
 	#[test]
 	fn zstd_round_trip_empty() {
-		let compressed = zstd(b"");
-		let decoded = read_all(decoder(Compression::Zstd, compressed.as_slice()).unwrap());
+		let decoded = read_all(zstd_decoder(zstd(b"").as_slice()).unwrap());
 		assert!(decoded.is_empty());
-	}
-
-	#[test]
-	fn gzip_round_trip() {
-		let input = sample();
-		let mut encoder = GzEncoder::new(Vec::new(), GzLevel::default());
-		encoder.write_all(&input).unwrap();
-		let compressed = encoder.finish().unwrap();
-		let decoded = read_all(decoder(Compression::Gzip, compressed.as_slice()).unwrap());
-		assert_eq!(decoded, input);
-	}
-
-	#[test]
-	fn identity_round_trip() {
-		let input = sample();
-		let decoded = read_all(decoder(Compression::None, input.as_slice()).unwrap());
-		assert_eq!(decoded, input);
-	}
-
-	#[test]
-	fn unsupported_is_refused() {
-		let Err(error) = decoder(
-			Compression::Unsupported(UnsupportedCompression::Lz4),
-			&b""[..],
-		) else {
-			panic!("lz4 decoder");
-		};
-		assert!(matches!(
-			error,
-			DecoderError::Unsupported {
-				source: UnsupportedCompression::Lz4
-			}
-		));
 	}
 
 	#[test]
@@ -159,7 +108,24 @@ mod tests {
 		let mut compressed = zstd(&sample());
 		let middle = compressed.len() / 2;
 		compressed[middle] ^= 0xFF;
-		let mut reader = decoder(Compression::Zstd, compressed.as_slice()).unwrap();
+		let mut reader = zstd_decoder(compressed.as_slice()).unwrap();
 		assert!(reader.read_to_end(&mut Vec::new()).is_err());
+	}
+
+	#[test]
+	fn sealed_objects_open_to_the_original() {
+		let identity = Identity::from(age::x25519::Identity::generate());
+		let recipients = Recipients::new([identity.recipient().clone()]).unwrap();
+		let input = sample();
+		let sealed = seal(input.as_slice(), &recipients, Vec::new()).unwrap();
+		assert!(sealed.starts_with(b"age-encryption.org/v1\n"));
+		assert_ne!(
+			sealed,
+			seal(input.as_slice(), &recipients, Vec::new()).unwrap()
+		);
+
+		let identities = Identities::new([identity]).unwrap();
+		let (_, plaintext) = identities.open(sealed.as_slice()).unwrap();
+		assert_eq!(read_all(zstd_decoder(plaintext).unwrap()), input);
 	}
 }

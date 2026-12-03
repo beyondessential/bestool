@@ -2,7 +2,7 @@
 
 // spec: WAL
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use snafu::{OptionExt as _, Snafu, ensure};
@@ -78,10 +78,8 @@ pub enum ReachError {
 /// the timeline being left. On the target timeline, it needs every segment
 /// from where it entered onward.
 ///
-/// Only full segments under a supported compression count: a `.partial`
-/// segment never fills a gap, and a segment this library cannot decompress
-/// breaks replay as if it were missing. Where a segment is stored under more
-/// than one compression, its earliest upload time is used.
+/// Only full segments count: a `.partial` segment never fills a gap. A
+/// segment counts by its presence in the listing, without being fetched.
 ///
 /// The archive's end is the last needed segment present: missing segments
 /// with no needed segment present beyond them are where the archive ends, and
@@ -145,8 +143,7 @@ fn path(
 				object.classified,
 				Classified::Wal {
 					file: WalFile::TimelineHistory(timeline),
-					compression,
-				} if timeline == target && compression.is_supported()
+				} if timeline == target
 			)
 		});
 		ensure!(
@@ -194,27 +191,17 @@ impl Segments {
 		for object in listing {
 			let Classified::Wal {
 				file: WalFile::Segment(segment),
-				compression,
 			} = object.classified
 			else {
 				continue;
 			};
-			let Some(number) = size
-				.segment_number(segment)
-				.filter(|_| compression.is_supported())
-			else {
+			let Some(number) = size.segment_number(segment) else {
 				continue;
 			};
-			match segments.entry(segment.timeline).or_default().entry(number) {
-				Entry::Vacant(entry) => {
-					entry.insert(object.uploaded);
-				}
-				Entry::Occupied(mut entry) => {
-					if object.uploaded < *entry.get() {
-						entry.insert(object.uploaded);
-					}
-				}
-			}
+			segments
+				.entry(segment.timeline)
+				.or_default()
+				.insert(number, object.uploaded);
 		}
 		Self(segments)
 	}
@@ -356,7 +343,7 @@ impl Scan<'_> {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::barman::layout::{Compression, UnsupportedCompression};
+	use crate::barman::layout::SUFFIX;
 
 	fn tl(id: u32) -> Timeline {
 		Timeline::new(id).unwrap()
@@ -378,10 +365,10 @@ mod tests {
 		Timestamp::from_second(second).unwrap()
 	}
 
-	fn object(file: WalFile, compression: Compression, uploaded: i64) -> ArchivedObject {
+	fn object(file: WalFile, uploaded: i64) -> ArchivedObject {
 		ArchivedObject {
-			key: format!("wals/{file}{}", compression.suffix()),
-			classified: Classified::Wal { file, compression },
+			key: format!("wals/{file}{SUFFIX}"),
+			classified: Classified::Wal { file },
 			size: 0,
 			uploaded: at(uploaded),
 		}
@@ -390,26 +377,16 @@ mod tests {
 	/// Full zstd segments on log id 0, each uploaded at its segment number.
 	fn segments(timeline: u32, segs: impl IntoIterator<Item = u32>) -> Vec<ArchivedObject> {
 		segs.into_iter()
-			.map(|seg| {
-				object(
-					WalFile::Segment(name(timeline, 0, seg)),
-					Compression::Zstd,
-					seg.into(),
-				)
-			})
+			.map(|seg| object(WalFile::Segment(name(timeline, 0, seg)), seg.into()))
 			.collect()
 	}
 
 	fn history_object(timeline: u32) -> ArchivedObject {
-		object(WalFile::TimelineHistory(tl(timeline)), Compression::Zstd, 0)
+		object(WalFile::TimelineHistory(tl(timeline)), 0)
 	}
 
 	fn partial(timeline: u32, seg: u32) -> ArchivedObject {
-		object(
-			WalFile::Partial(name(timeline, 0, seg)),
-			Compression::Zstd,
-			0,
-		)
+		object(WalFile::Partial(name(timeline, 0, seg)), 0)
 	}
 
 	fn start(timeline: u32, position: &str) -> Start {
@@ -474,7 +451,7 @@ mod tests {
 	#[test]
 	fn rollover_at_16_mib() {
 		let listing = [(0, 0xFE), (0, 0xFF), (1, 0), (1, 1)]
-			.map(|(log, seg)| object(WalFile::Segment(name(1, log, seg)), Compression::Gzip, 1));
+			.map(|(log, seg)| object(WalFile::Segment(name(1, log, seg)), 1));
 		let report = reachability(
 			&listing,
 			start(1, "0/FE000000"),
@@ -490,7 +467,7 @@ mod tests {
 	#[test]
 	fn rollover_at_1_gib() {
 		let listing = [(0, 2), (0, 3), (1, 0), (1, 1), (1, 7)]
-			.map(|(log, seg)| object(WalFile::Segment(name(1, log, seg)), Compression::None, 1));
+			.map(|(log, seg)| object(WalFile::Segment(name(1, log, seg)), 1));
 		let report = reachability(
 			&listing,
 			start(1, "0/80000000"),
@@ -671,31 +648,6 @@ mod tests {
 	}
 
 	#[test]
-	fn unsupported_compression_breaks_replay_and_duplicates_take_the_earliest() {
-		let mut listing = segments(1, [2, 4]);
-		listing.push(object(
-			WalFile::Segment(name(1, 0, 2)),
-			Compression::Gzip,
-			1,
-		));
-		listing.push(object(
-			WalFile::Segment(name(1, 0, 3)),
-			Compression::Unsupported(UnsupportedCompression::Xz),
-			3,
-		));
-		let report = reachability(
-			&listing,
-			start(1, "0/2000028"),
-			tl(1),
-			None,
-			SegmentSize::DEFAULT,
-		)
-		.unwrap();
-		assert_eq!(report.last, reached(name(1, 0, 2), 1));
-		assert_eq!(report.gaps, [gap(1, 3, 3)]);
-	}
-
-	#[test]
 	fn start_off_the_path() {
 		let tl3 = history(3, "1\t0/5000000\ta\n");
 		let mut listing = segments(1, 2..=5);
@@ -730,7 +682,7 @@ mod tests {
 
 	#[test]
 	fn target_history_must_be_given_and_archived() {
-		let listing = segments(1, 2..=5);
+		let mut listing = segments(1, 2..=5);
 		assert_eq!(
 			reachability(
 				&listing,
@@ -741,23 +693,6 @@ mod tests {
 			),
 			Err(ReachError::MissingHistory { timeline: tl(2) })
 		);
-		assert_eq!(
-			reachability(
-				&listing,
-				start(1, "0/2000028"),
-				tl(2),
-				Some(&tl2()),
-				SegmentSize::DEFAULT,
-			),
-			Err(ReachError::MissingHistory { timeline: tl(2) })
-		);
-
-		let mut listing = listing;
-		listing.push(object(
-			WalFile::TimelineHistory(tl(2)),
-			Compression::Unsupported(UnsupportedCompression::Bzip2),
-			0,
-		));
 		assert_eq!(
 			reachability(
 				&listing,
