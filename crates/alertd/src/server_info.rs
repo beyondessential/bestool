@@ -352,12 +352,12 @@ async fn filesystems(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
 			let crypttab = disk_encryption::crypttab();
 			crate::host::mountinfo::storage_filesystems(&mounts, excluded_mounts)
 				.into_iter()
-				.map(|(mountpoint, fs_type)| {
-					let reading = crate::host::mountinfo::at(&mounts, &mountpoint)
-						.ok_or_else(|| "no mount at its mount point".to_string())
-						.and_then(|mount| disk_encryption::of_mount(mount, &crypttab));
-					Filesystem::new(mountpoint.to_string_lossy().into_owned(), fs_type)
-						.with_encryption(reading)
+				.map(|(mountpoint, mount)| {
+					Filesystem::new(
+						mountpoint.to_string_lossy().into_owned(),
+						mount.fs_type.clone(),
+					)
+					.with_encryption(disk_encryption::of_mount(mount, &crypttab))
 				})
 				.collect()
 		}
