@@ -62,6 +62,15 @@ impl Pm2Runtime {
 		}
 	}
 
+	/// A runtime that answers from this listing instead of asking pm2.
+	#[cfg(test)]
+	pub(crate) fn with_listing(procs: Vec<PmProc>, source: Source) -> Self {
+		Self {
+			version: None,
+			listing: OnceCell::from(Ok(Listing::new(procs, source))),
+		}
+	}
+
 	async fn listing(&self) -> Result<&Listing, Unavailable> {
 		self.listing
 			.get_or_init(|| async {

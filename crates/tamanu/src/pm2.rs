@@ -275,7 +275,13 @@ const RPC_PIPE_NAME: &str = "rpc.sock";
 /// process heuristics: a `<module>/lib/Daemon.js` command line, or a
 /// `pm2.pid` under a PM2_HOME candidate naming a live node process.
 pub fn daemon_running() -> bool {
-	rpc_pipe_listed().unwrap_or_else(daemon_process_running)
+	daemon_running_from(rpc_pipe_listed(), daemon_process_running)
+}
+
+/// The pipe listing decides whenever it could be read; the process heuristics
+/// are consulted only when it couldn't.
+fn daemon_running_from(rpc_pipe: Option<bool>, processes: impl FnOnce() -> bool) -> bool {
+	rpc_pipe.unwrap_or_else(processes)
 }
 
 /// `None` when the pipe namespace can't be listed.
@@ -849,6 +855,29 @@ mod tests {
 		// pub.sock alone is not the RPC endpoint the CLI connects to.
 		assert!(!lists_rpc_pipe(names(&["pub.sock", "interactor.sock"])));
 		assert!(!lists_rpc_pipe(names(&["rpc.sock.old", "xrpc.sock"])));
+	}
+
+	#[test]
+	fn no_rpc_pipe_means_not_running_despite_a_stray_daemon_process() {
+		// A stray Daemon.js that never bound the pipe (left behind by a boot
+		// race) doesn't stop the CLI launching another daemon.
+		assert!(!daemon_running_from(Some(false), || panic!(
+			"the process heuristics must not override a readable pipe listing"
+		)));
+	}
+
+	#[test]
+	fn rpc_pipe_means_running_without_a_daemon_process() {
+		// pm2-windows-service hosts the daemon inside service.js: no Daemon.js.
+		assert!(daemon_running_from(Some(true), || panic!(
+			"the process heuristics must not override a readable pipe listing"
+		)));
+	}
+
+	#[test]
+	fn unreadable_pipe_listing_falls_back_to_processes() {
+		assert!(daemon_running_from(None, || true));
+		assert!(!daemon_running_from(None, || false));
 	}
 
 	#[test]
