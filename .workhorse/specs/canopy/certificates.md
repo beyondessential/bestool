@@ -47,7 +47,10 @@ The number of DNS names requested this way is bounded, and a request past the bo
 Each DNS name has its own key pair, generated on the machine, and its own certificate signing request.
 A key covering one DNS name means a key Canopy condemns costs only that DNS name a replacement.
 
-Keys are ECDSA over the P-256 curve.
+A key is generated as ECDSA over the P-384 curve, and its signing request is signed with SHA-384.
+
+> [!NOTE]
+> The authority behind Canopy issues against both 256- and 384-bit elliptic-curve keys, and recommends clients default to 384-bit.
 
 A request carries the signing request as base64-encoded DER and names exactly one DNS name.
 Canopy refuses a request whose signing request carries any other name rather than trimming it.

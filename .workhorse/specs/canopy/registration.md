@@ -7,6 +7,9 @@ id: CHK-REG
 A host's Canopy enrolment is held in a single registration record: the server id it backs up as, the device mTLS key, the device id assigned at enrolment, and the Canopy API URL.
 `bestool canopy register` populates all four; a host carried over from older per-file state has only the server id and device key.
 
+Enrolment mints a device key as ECDSA over the P-384 curve, and proves possession of it with a SHA-384 signature.
+A device key over the P-256 curve, as earlier enrolments minted, is kept and authenticates by mTLS as a P-384 one does.
+
 A doctor healthcheck grades this registration so an operator sees an incomplete or older-format enrolment before it matters downstream — most relevantly on a deployment that has Canopy backups configured, where a snapshot is tagged with the device id (see [BAK](backup.md)).
 
 ## The registration healthcheck
