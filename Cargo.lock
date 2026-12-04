@@ -141,7 +141,7 @@ dependencies = [
 
 [[package]]
 name = "algae-cli"
-version = "1.1.16"
+version = "1.1.17"
 dependencies = [
  "age",
  "age-core",
@@ -610,7 +610,7 @@ dependencies = [
 
 [[package]]
 name = "bestool"
-version = "2.8.6"
+version = "2.8.7"
 dependencies = [
  "algae-cli",
  "axum",
@@ -698,7 +698,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-alertd"
-version = "32.0.0"
+version = "32.0.1"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -738,7 +738,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-canopy"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "algae-cli",
  "async-trait",
@@ -771,7 +771,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-kopia"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "age",
  "age-core",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "bestool-tamanu"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "bes-errors",
  "bestool-canopy",

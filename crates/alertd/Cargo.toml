@@ -1,6 +1,6 @@
 [package]
 name = "bestool-alertd"
-version = "32.0.0"
+version = "32.0.1"
 edition = "2024"
 authors = ["Félix Saparelli <felix@passcod.name>", "BES Developers <contact@bes.au>"]
 license = "GPL-3.0-or-later"
@@ -37,9 +37,9 @@ daemon = [
 async-trait = { version = "0.1.89", optional = true }
 base64 = { version = "0.23.0", optional = true }
 bes-errors = { workspace = true, optional = true }
-bestool-canopy = { version = "0.8.1", path = "../canopy" }
+bestool-canopy = { version = "0.8.2", path = "../canopy" }
 bestool-postgres = { version = "2.0.0", path = "../postgres", optional = true }
-bestool-tamanu = { version = "0.24.0", path = "../tamanu", features = ["canopy-registration"], optional = true }
+bestool-tamanu = { version = "0.24.1", path = "../tamanu", features = ["canopy-registration"], optional = true }
 bon = { version = "3.9.3", optional = true }
 bytes = { version = "1.9.0", optional = true }
 dirs = { version = "6.0.0", optional = true }
