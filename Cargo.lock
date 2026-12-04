@@ -585,9 +585,9 @@ checksum = "efbd3e1070bbdf4cd88a75264e18e8a26f7cb5c6949eadf0ceb85fb159cf08f8"
 
 [[package]]
 name = "bes-canopy-api"
-version = "3.1.1"
+version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e294de73990622161af9be2fb31c8493b38a32c46fabd270af3ac1fc755abc99"
+checksum = "6b589adfa000deeff6bd1842f106c981171c808ce39611d3aecca1743d16fed2"
 dependencies = [
  "async-trait",
  "bon",
@@ -7631,7 +7631,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
