@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use age::{
+	pq,
 	secrecy::{ExposeSecret, SecretString},
-	x25519,
 };
 use bes_errors::Result;
 use clap::Parser;
@@ -19,17 +19,22 @@ use crate::passphrases::{Passphrase, PassphraseArgs};
 ///
 /// ```identity.txt
 /// # created: 2024-12-20T05:36:10.267871872+00:00
-/// # public key: age1c3jdepjm05aey2dq9dgkfn4utj9a776zwqzqcar3879smuh04ysqttvmyd
-/// AGE-SECRET-KEY-1N84CR29PJTUQA22ALHP4YDL5ZFMXPW5GVETVY3UK58ZD6NPNPDLS4MCZFS
+/// # public key: age1pq1x34nzsvr0rxjsgdn8zgyhfe8j7ceq5r9rdelkjuh3y235jzxshfg87pzf5zrqtzdxz95paef…
+/// AGE-SECRET-KEY-PQ-1XX76JRALNLXDMEW0CRK45QMCCH4X06SE84UN3VPM33W6HWDX0H3SK3ZQFR
 /// ```
 ///
 /// As well as a plaintext public key file which contains just the public key:
 ///
 /// ```identity.pub
-/// age1c3jdepjm05aey2dq9dgkfn4utj9a776zwqzqcar3879smuh04ysqttvmyd
+/// age1pq1x34nzsvr0rxjsgdn8zgyhfe8j7ceq5r9rdelkjuh3y235jzxshfg87pzf5zrqtzdxz95paef…
 /// ```
 ///
 /// The public key is also printed to stdout.
+///
+/// The keys are hybrid post-quantum (ML-KEM-768 with X25519). The public key is
+/// around two thousand characters long, and is shown truncated (with `…`) above.
+/// Decrypting files encrypted to it needs a version of bestool, algae or age
+/// recent enough to support post-quantum keys.
 ///
 /// By default this command prompts for a passphrase. This can be disabled with
 /// `--plaintext`; the default path `identity.txt` instead of `identity.txt.age`
@@ -85,7 +90,7 @@ pub async fn run(
 		key,
 	}: KeygenArgs,
 ) -> Result<()> {
-	let secret = x25519::Identity::generate();
+	let secret = pq::Identity::generate(); // spec: KEYS
 	let public = secret.to_public();
 
 	let output = output.unwrap_or_else(|| {
