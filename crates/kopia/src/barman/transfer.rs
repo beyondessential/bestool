@@ -343,7 +343,7 @@ pub(super) mod tests {
 	}
 
 	pub(crate) fn identity() -> Identity {
-		Identity::from(age::x25519::Identity::generate())
+		Identity::from(age::pq::Identity::generate())
 	}
 
 	pub(crate) fn sealed(identity: &Identity, input: &[u8]) -> Vec<u8> {

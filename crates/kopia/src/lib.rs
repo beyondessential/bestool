@@ -33,10 +33,6 @@ use snafu::{OptionExt as _, ResultExt as _, Snafu, ensure};
 pub use self::cache::{Error as CacheError, *};
 
 #[cfg(feature = "barman")]
-#[expect(
-	deprecated,
-	reason = "x25519 recipients stay the barman key format until a post-quantum format is adopted"
-)]
 pub mod barman;
 mod cache;
 #[cfg(feature = "canopy")]
