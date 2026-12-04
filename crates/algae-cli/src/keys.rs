@@ -446,6 +446,7 @@ impl FromStr for PublicKey {
 }
 
 fn parse_id_as_identity(id: &str) -> Result<Box<dyn Identity>, Error> {
+	let id = id.trim();
 	if id.starts_with("AGE-SECRET-KEY") {
 		id.parse::<SecretKey>().map(SecretKey::into_identity)
 	} else {
@@ -460,6 +461,7 @@ fn parse_id_as_identity(id: &str) -> Result<Box<dyn Identity>, Error> {
 }
 
 fn parse_id_as_recipient(id: &str) -> Result<Box<dyn Recipient + Send>, Error> {
+	let id = id.trim();
 	if id.starts_with("age") {
 		id.parse::<PublicKey>().map(PublicKey::into_recipient)
 	} else if id.starts_with("AGE-SECRET-KEY") {
@@ -665,12 +667,14 @@ mod tests {
 			("x25519.key", X25519_SECRET.to_owned()),
 			("x25519.pub", x25519_public()),
 		] {
-			let path = dir.path().join(name);
-			tokio::fs::write(&path, contents).await.unwrap();
-			assert!(
-				args(Some(path), None).require_public_key().await.is_ok(),
-				"{name}"
-			);
+			for contents in [contents.clone(), format!("{contents}\n")] {
+				let path = dir.path().join(name);
+				tokio::fs::write(&path, contents).await.unwrap();
+				assert!(
+					args(Some(path), None).require_public_key().await.is_ok(),
+					"{name}"
+				);
+			}
 		}
 	}
 
