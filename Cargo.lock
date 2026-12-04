@@ -585,9 +585,9 @@ checksum = "efbd3e1070bbdf4cd88a75264e18e8a26f7cb5c6949eadf0ceb85fb159cf08f8"
 
 [[package]]
 name = "bes-canopy-api"
-version = "2.0.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7328e61bc85b703838443adcb42e0475191606d0afbd58b260e4f607c0551e7"
+checksum = "e294de73990622161af9be2fb31c8493b38a32c46fabd270af3ac1fc755abc99"
 dependencies = [
  "async-trait",
  "bon",

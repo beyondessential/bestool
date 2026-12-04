@@ -1534,6 +1534,7 @@ mod tests {
 					.build(),
 			)
 			.tags(TagMap(Default::default()))
+			.wal_archive(Vec::new())
 			.build();
 		response.applications = applications;
 		response
