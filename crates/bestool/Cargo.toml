@@ -1,6 +1,6 @@
 [package]
 name = "bestool"
-version = "2.8.5"
+version = "2.8.6"
 edition = "2024"
 default-run = "bestool"
 
@@ -20,7 +20,7 @@ workspace = true
 algae-cli = { version = "1.1.16", path = "../algae-cli", optional = true }
 axum = { version = "0.8.9", optional = true }
 bes-errors = { workspace = true }
-bestool-alertd = { version = "31.0.4", path = "../alertd", default-features = false, optional = true }
+bestool-alertd = { version = "32.0.0", path = "../alertd", default-features = false, optional = true }
 bestool-canopy = { version = "0.8.1", path = "../canopy", optional = true }
 bestool-kopia = { version = "0.8.0", path = "../kopia", optional = true }
 bestool-postgres = { version = "2.0.0", path = "../postgres", optional = true }
