@@ -52,6 +52,7 @@ Recipients and identities are age's MLKEM768-X25519 hybrid post-quantum keys, an
 > [!NOTE]
 > A writer needs only public keys, so a host that archives cannot read its archive back.
 > The archive is kept for a long time and holds a copy of the database, so it is encrypted to keys that stay secure against an attacker who stores it now and breaks classical key agreement later.
+
 ### Keyed checksums
 
 A recipient's key id is the first 16 lowercase hex characters of the SHA-256 of its public key, the bytes its recipient string encodes.
