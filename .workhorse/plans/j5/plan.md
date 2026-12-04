@@ -15,15 +15,15 @@ Specs: KEYS (new), WAL (keys and keyed checksums).
   `IdentityFile` already parses post-quantum identities in 0.13.
 - The X25519 deprecation warning fires where algae resolves a public key, so `crypto encrypt`, `tamanu backup` and `backup-configs` all get it from one place.
   Uses of deprecated items in that path get `#[expect(deprecated, reason = ...)]`.
-- kopia's `Recipient` wraps `x25519::Recipient` and stores a `[u8; 32]` public key; it becomes `pq::Recipient` with the public key bytes as a `Vec<u8>`/boxed slice, decoded from the bech32 encoding as now.
+- kopia's `Recipient` wraps `pq::Recipient` with its public key bytes, decoded with age-core's `bech32_decode`, as post-quantum recipients exceed the length plain Bech32 decoding allows.
   Regenerate the published key id and checksum test vectors.
 - Update algae's doc comments and `lib.rs` profile notes, which show X25519 examples.
 
 ## Steps
 
-- [ ] Bump age to 0.13.0 and age-core to match in algae-cli and kopia; bump algae-cli's MSRV.
-- [ ] algae: `keygen` generates `pq::Identity`.
-- [ ] algae: key parsing accepts both kinds for `--key`, bare key files and identity files.
-- [ ] algae: warn on encrypting to an X25519 key.
-- [ ] algae: tests for each key kind through encrypt and decrypt, and for the warning.
-- [ ] kopia: WAL archive keys post-quantum only; refuse X25519; regenerate test vectors.
+- [x] Bump age to 0.13.0 and age-core to match in algae-cli and kopia; bump algae-cli's MSRV.
+- [x] algae: `keygen` generates `pq::Identity`.
+- [x] algae: key parsing accepts both kinds for `--key`, bare key files and identity files.
+- [x] algae: warn on encrypting to an X25519 key.
+- [x] algae: tests for each key kind through encrypt and decrypt, and for the warning.
+- [x] kopia: WAL archive keys post-quantum only; refuse X25519; regenerate test vectors.
