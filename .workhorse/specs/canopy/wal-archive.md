@@ -47,7 +47,7 @@ Every object holds its file's content compressed with zstd, then encrypted in th
 Archiving takes one or more recipients, and encrypts every object to all of them.
 A recipient given more than once counts once.
 Fetching takes one or more identities, and opens an object with whichever of them it is encrypted to.
-Recipients and identities are age's MLKEM768-X25519 hybrid post-quantum keys, and any other kind, X25519 keys included, is refused.
+Recipients and identities are age's MLKEM768-X25519 hybrid post-quantum keys, the kind [KEYS](../bestool/encryption-keys.md#generating-a-key) key generation makes, and any other kind, X25519 keys included, is refused.
 
 > [!NOTE]
 > A writer needs only public keys, so a host that archives cannot read its archive back.
