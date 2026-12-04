@@ -871,7 +871,7 @@ fn tailscale_resolver() -> Resolver<impl ConnectionProvider> {
 	.expect("tailscale resolver config is hardcoded and cannot fail to build")
 }
 
-/// Build a short-lived self-signed client certificate from a P-256 device key
+/// Build a short-lived self-signed client certificate from a device key
 /// PEM and wrap it as a reqwest mTLS [`Identity`].
 ///
 /// Canopy identifies a device by its certificate's public key (SPKI), not by a
@@ -992,10 +992,18 @@ mod tests {
 		);
 	}
 
+	/// A P-256 device key, as earlier enrolments minted, authenticates by mTLS
+	/// as a P-384 one does.
+	///
+	/// spec: CHK-REG
 	#[test]
-	fn build_mtls_http_from_p256_key() {
+	fn build_mtls_http_from_p256_or_p384_key() {
 		// Direct mTLS-path build, bypassing the async constructor / tailscale probe.
 		let result = build_mtls_http(&test_factory(), TEST_DEVICE_KEY);
+		assert!(result.is_ok(), "{:?}", result.err());
+
+		let p384 = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).unwrap();
+		let result = build_mtls_http(&test_factory(), &p384.serialize_pem());
 		assert!(result.is_ok(), "{:?}", result.err());
 	}
 

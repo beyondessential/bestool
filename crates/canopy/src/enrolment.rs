@@ -2,7 +2,7 @@
 //!
 //! An operator creates the server record in Canopy, which hands back an
 //! encrypted enrolment ticket and, out of band, the passphrase that opens it.
-//! [`enrol`] opens and checks the ticket, mints a fresh P-256 device key, and
+//! [`enrol`] opens and checks the ticket, mints a fresh P-384 device key, and
 //! claims the pre-created server by proving possession of that key:
 //!
 //! 1. `register/begin` sends the ticket's one-shot token and gets a challenge
@@ -24,7 +24,7 @@ use base64::{
 	Engine as _,
 	engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
-use p256::{
+use p384::{
 	SecretKey,
 	ecdsa::{Signature, SigningKey, signature::Signer as _},
 	elliptic_curve::{
@@ -306,7 +306,10 @@ fn open_ticket(ticket: &str, passphrase: Passphrase) -> Result<Ticket, TicketErr
 	})
 }
 
-/// A freshly minted device key, with the public half Canopy identifies it by.
+/// A freshly minted device key, ECDSA over P-384, with the public half Canopy
+/// identifies it by.
+///
+/// spec: CHK-REG
 struct DeviceKey {
 	pem: String,
 	signing: SigningKey,
@@ -519,7 +522,7 @@ async fn handshake(
 
 #[cfg(test)]
 mod tests {
-	use p256::{
+	use p384::{
 		ecdsa::{VerifyingKey, signature::Verifier as _},
 		pkcs8::DecodePublicKey as _,
 	};
@@ -762,9 +765,10 @@ mod tests {
 		assert_eq!(&transcript[48..], &spki);
 	}
 
+	/// spec: CHK-REG
 	#[test]
 	fn device_key_pem_parses_back_to_the_same_key() {
-		use p256::pkcs8::DecodePrivateKey as _;
+		use p384::pkcs8::DecodePrivateKey as _;
 
 		let key = DeviceKey::generate().unwrap();
 		assert!(key.pem.starts_with("-----BEGIN PRIVATE KEY-----"));
