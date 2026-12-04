@@ -79,3 +79,4 @@ rustls-native-certs = "0.8.4"
 
 [target."cfg(windows)".dependencies]
 schannel = "0.1.29"
+wmi = { version = "0.18.4", default-features = false }

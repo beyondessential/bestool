@@ -716,6 +716,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "url",
+ "wmi",
  "x509-parser",
 ]
 

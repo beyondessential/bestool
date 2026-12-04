@@ -15,6 +15,9 @@ use tokio::net::TcpStream;
 use tracing::debug;
 use url::Url;
 
+#[cfg(any(target_os = "linux", windows))]
+use crate::host::disk_encryption::{self, Encryption};
+
 pub use virtualisation::detect_virtualisation;
 
 mod virtualisation;
@@ -40,6 +43,37 @@ const NAT64_PROBE_HOST: &str = "ipv4only.arpa";
 pub struct Filesystem {
 	pub mountpoint: String,
 	pub fs_type: String,
+	/// How the storage beneath it is encrypted at rest: `luks`, `partial`,
+	/// `bitlocker` or `none`. Absent where the machine could not tell.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub encryption: Option<&'static str>,
+	/// How a LUKS volume beneath it is unlocked at boot, as the crypttab
+	/// declares: `tpm`, `keyfile`, `empty` or `unknown`.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub unlock: Option<&'static str>,
+}
+
+impl Filesystem {
+	fn new(mountpoint: String, fs_type: String) -> Self {
+		Self {
+			mountpoint,
+			fs_type,
+			encryption: None,
+			unlock: None,
+		}
+	}
+
+	#[cfg(any(target_os = "linux", windows))]
+	fn with_encryption(mut self, reading: Result<Encryption, String>) -> Self {
+		match reading {
+			Ok(encryption) => {
+				self.encryption = Some(encryption.as_str());
+				self.unlock = encryption.unlock();
+			}
+			Err(err) => debug!(mountpoint = %self.mountpoint, %err, "disk encryption unreadable"),
+		}
+		self
+	}
 }
 
 /// The machine's own facts: the box, its operating system, its hardware, its
@@ -247,11 +281,20 @@ pub async fn gather_machine(
 	bestool_version: Option<&str>,
 	excluded_mounts: &[PathBuf],
 ) -> MachineInfo {
-	let (virt, instance_tags, filesystems) = futures::join!(
+	let (virt, instance_tags, mut filesystems) = futures::join!(
 		detect_virtualisation(),
 		fetch_imds_tags(),
 		filesystems(excluded_mounts)
 	);
+	// EC2 encrypts volumes beneath the instance, where it cannot see, so a
+	// device found plain from inside says nothing either way.
+	if virtualisation::on_ec2() {
+		for fs in &mut filesystems {
+			if matches!(fs.encryption, Some("none" | "partial")) {
+				fs.encryption = None;
+			}
+		}
+	}
 	// No answer stays no answer: `None` here means "couldn't tell", never "bare
 	// metal".
 	let virtualised = virt.as_deref().map(|virt| virt != "none");
@@ -305,13 +348,19 @@ pub async fn gather_machine(
 #[cfg(target_os = "linux")]
 async fn filesystems(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
 	match crate::host::mountinfo::read().await {
-		Ok(mounts) => crate::host::mountinfo::storage_filesystems(&mounts, excluded_mounts)
-			.into_iter()
-			.map(|(mountpoint, fs_type)| Filesystem {
-				mountpoint: mountpoint.to_string_lossy().into_owned(),
-				fs_type,
-			})
-			.collect(),
+		Ok(mounts) => {
+			let crypttab = disk_encryption::crypttab();
+			crate::host::mountinfo::storage_filesystems(&mounts, excluded_mounts)
+				.into_iter()
+				.map(|(mountpoint, mount)| {
+					Filesystem::new(
+						mountpoint.to_string_lossy().into_owned(),
+						mount.fs_type.clone(),
+					)
+					.with_encryption(disk_encryption::of_mount(mount, &crypttab))
+				})
+				.collect()
+		}
 		Err(err) => {
 			debug!(%err, "mount table unreadable; listing filesystems from sysinfo");
 			disks(excluded_mounts)
@@ -322,16 +371,33 @@ async fn filesystems(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
 /// The machine's disks, one per mount: a drive letter each on Windows.
 #[cfg(not(target_os = "linux"))]
 async fn filesystems(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
-	disks(excluded_mounts)
+	let found = disks(excluded_mounts);
+	#[cfg(windows)]
+	let found = match disk_encryption::drives().await {
+		Ok(drives) => found
+			.into_iter()
+			.map(|fs| {
+				let reading = disk_encryption::of_mountpoint(&drives, &fs.mountpoint);
+				fs.with_encryption(reading)
+			})
+			.collect(),
+		Err(err) => {
+			debug!(%err, "BitLocker status unreadable");
+			found
+		}
+	};
+	found
 }
 
 fn disks(excluded_mounts: &[PathBuf]) -> Vec<Filesystem> {
 	Disks::new_with_refreshed_list()
 		.iter()
 		.filter(|d| !crate::host::is_excluded_mount(d.mount_point(), excluded_mounts))
-		.map(|d| Filesystem {
-			mountpoint: d.mount_point().to_string_lossy().into_owned(),
-			fs_type: d.file_system().to_string_lossy().into_owned(),
+		.map(|d| {
+			Filesystem::new(
+				d.mount_point().to_string_lossy().into_owned(),
+				d.file_system().to_string_lossy().into_owned(),
+			)
 		})
 		.collect()
 }
@@ -542,6 +608,38 @@ async fn resolve_aaaa(host: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_filesystem_leaves_out_encryption_it_could_not_read() {
+		let fs = Filesystem::new("/".into(), "ext4".into());
+		assert_eq!(
+			serde_json::to_value(&fs).unwrap(),
+			serde_json::json!({ "mountpoint": "/", "fsType": "ext4" })
+		);
+	}
+
+	#[cfg(any(target_os = "linux", windows))]
+	#[test]
+	fn a_filesystem_carries_its_encryption_and_unlock() {
+		use crate::host::disk_encryption::Unlock;
+
+		let fs = Filesystem::new("/".into(), "btrfs".into());
+		assert_eq!(
+			serde_json::to_value(
+				fs.clone()
+					.with_encryption(Ok(Encryption::Luks(Unlock::Tpm)))
+			)
+			.unwrap(),
+			serde_json::json!({
+				"mountpoint": "/", "fsType": "btrfs", "encryption": "luks", "unlock": "tpm"
+			})
+		);
+		assert_eq!(
+			serde_json::to_value(fs.clone().with_encryption(Ok(Encryption::None))).unwrap(),
+			serde_json::json!({ "mountpoint": "/", "fsType": "btrfs", "encryption": "none" })
+		);
+		assert_eq!(fs.clone().with_encryption(Err("unreadable".into())), fs);
+	}
 
 	#[test]
 	fn parse_tag_keys_splits_and_trims_lines() {

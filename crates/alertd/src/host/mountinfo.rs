@@ -72,27 +72,24 @@ pub(crate) fn known_as<'a>(mounts: &'a [Mount], device: &str) -> Option<&'a Path
 }
 
 /// The filesystems mounted from a storage device, each once, as the mount point
-/// it is known by among the mounts kept and its type, in the order the mount
-/// table first lists it. A mount `excluded` names is left out (see
-/// [`is_excluded_mount`](super::is_excluded_mount)).
+/// it is known by among the mounts kept and the first of its mounts, in the
+/// order the mount table first lists it. A mount `excluded` names is left out
+/// (see [`is_excluded_mount`](super::is_excluded_mount)).
 ///
 /// A storage device is a device node other than a loop device, which serves a
 /// file held on another filesystem: a snap package or a disk image.
-pub(crate) fn storage_filesystems(
-	mounts: &[Mount],
+pub(crate) fn storage_filesystems<'a>(
+	mounts: &'a [Mount],
 	excluded: &[PathBuf],
-) -> Vec<(PathBuf, String)> {
+) -> Vec<(PathBuf, &'a Mount)> {
 	let kept: Vec<&Mount> = mounts
 		.iter()
 		.filter(|m| m.source.starts_with("/dev/") && !m.source.starts_with("/dev/loop"))
 		.filter(|m| !super::is_excluded_mount(&m.mount_point, excluded))
 		.collect();
-	let mut filesystems: Vec<(&str, PathBuf, String)> = Vec::new();
+	let mut filesystems: Vec<(PathBuf, &Mount)> = Vec::new();
 	for mount in &kept {
-		if filesystems
-			.iter()
-			.any(|(device, ..)| *device == mount.device)
-		{
+		if filesystems.iter().any(|(_, m)| m.device == mount.device) {
 			continue;
 		}
 		let Some(point) = shortest(
@@ -102,12 +99,9 @@ pub(crate) fn storage_filesystems(
 		) else {
 			continue;
 		};
-		filesystems.push((&mount.device, point.to_path_buf(), mount.fs_type.clone()));
+		filesystems.push((point.to_path_buf(), mount));
 	}
 	filesystems
-		.into_iter()
-		.map(|(_, point, fs_type)| (point, fs_type))
-		.collect()
 }
 
 /// The shortest of `points`, ties broken by byte order.
@@ -212,13 +206,18 @@ mod tests {
 			 5 1 0:40 / /var/lib/docker/overlay2/x/merged rw - overlay overlay rw\n\
 			 6 1 8:17 / /var/lib/docker/volumes rw - ext4 /dev/sdb1 rw\n\
 			 7 1 0:41 / /srv/nfs rw - nfs4 host:/export rw\n\
-			 8 1 8:33 / /data rw - xfs /dev/sdc1 rw\n",
+			 8 1 8:33 / /data rw - xfs /dev/sdc1 rw\n\
+			 9 8 0:50 / /data rw - tmpfs tmpfs rw\n",
 		);
+		let listed: Vec<_> = storage_filesystems(&mounts, &[PathBuf::from("/var/lib/docker")])
+			.into_iter()
+			.map(|(point, m)| (point, m.device.as_str(), m.fs_type.as_str()))
+			.collect();
 		assert_eq!(
-			storage_filesystems(&mounts, &[PathBuf::from("/var/lib/docker")]),
+			listed,
 			[
-				(PathBuf::from("/"), "btrfs".to_string()),
-				(PathBuf::from("/data"), "xfs".to_string()),
+				(PathBuf::from("/"), "0:21", "btrfs"),
+				(PathBuf::from("/data"), "8:33", "xfs"),
 			]
 		);
 	}
