@@ -4,7 +4,7 @@
 //! through DNS, so this host needs no DNS credential of its own. What it owns
 //! is the key, the collecting, and the serving:
 //!
-//! - a P-256 key per name, generated here and never sent anywhere
+//! - a P-384 key per name, generated here and never sent anywhere
 //!   ([`bestool_canopy::certificates`]);
 //! - a collection loop on a timer, because proving control through DNS takes
 //!   far longer than a client waits;

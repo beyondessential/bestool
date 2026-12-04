@@ -57,7 +57,7 @@ const VERSION: &str = "certificate-keys-1";
 pub enum Error {
 	#[snafu(display("parsing the stored key for {name}"))]
 	ParseStoredKey { name: String, source: rcgen::Error },
-	#[snafu(display("generating a P-256 key pair"))]
+	#[snafu(display("generating a P-384 key pair"))]
 	GenerateKey { source: rcgen::Error },
 	#[snafu(display("building signing request parameters for {name}"))]
 	SigningRequestParams { name: String, source: rcgen::Error },
@@ -233,12 +233,12 @@ impl KeyStore {
 
 /// Generate a key for one name.
 ///
-/// ECDSA over P-256: what the device mTLS identity already uses, and what the
-/// authority behind canopy issues against.
+/// ECDSA over P-384, its signing request signed with SHA-384. A key held from
+/// before, over P-256, is read and signs with its own algorithm.
 ///
 /// spec: TLS#keys
 pub fn generate_key() -> Result<KeyPair, Error> {
-	KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).context(GenerateKeySnafu)
+	KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).context(GenerateKeySnafu)
 }
 
 /// Hex SHA-256 of a key's subject public key info.
@@ -730,6 +730,35 @@ mod tests {
 			})
 			.collect();
 		assert_eq!(names, vec!["app.example.com"]);
+	}
+
+	/// spec: TLS#keys
+	#[test]
+	fn a_key_is_p384_and_its_request_signed_with_sha384() {
+		let key = generate_key().unwrap();
+		assert!(key.is_compatible(&rcgen::PKCS_ECDSA_P384_SHA384));
+		assert_eq!(request_signature_oid(&key), "1.2.840.10045.4.3.3");
+	}
+
+	/// A P-256 key held from before keeps signing its requests, with SHA-256.
+	///
+	/// spec: TLS#keys
+	#[test]
+	fn a_held_p256_key_still_signs_its_requests() {
+		let old = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+		let mut store = KeyStore::default();
+		store.replace("app.example.com", &old);
+		let key = store.key("app.example.com").unwrap().unwrap();
+		assert_eq!(request_signature_oid(&key), "1.2.840.10045.4.3.2");
+	}
+
+	fn request_signature_oid(key: &KeyPair) -> String {
+		use x509_parser::prelude::FromDer as _;
+
+		let der = csr_der("app.example.com", key).unwrap();
+		let (_, csr) =
+			x509_parser::certification_request::X509CertificationRequest::from_der(&der).unwrap();
+		csr.signature_algorithm.algorithm.to_id_string()
 	}
 
 	#[test]
