@@ -660,6 +660,7 @@ dependencies = [
  "percent-encoding",
  "privilege",
  "quick-xml 0.41.0",
+ "rcgen",
  "regex",
  "reqwest",
  "rpi-st7789v2-driver",

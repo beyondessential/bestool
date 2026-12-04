@@ -32,7 +32,7 @@ use bestool_alertd::ownership::{self, CaddySites, HostApplication, Ownership};
 use bestool_canopy::{
 	CanopyClient,
 	certificates::{self as certs, KeyPair, KeyStore, StoredRefusal},
-	names::{AppEntitlement, Entitlement, Refusal, RefusalKind},
+	names::{AppEntitlement, Entitlement, KeyRefusal, Refusal, RefusalKind},
 	schema::{ApplicationType, RegisterNameArgs, RegisteredName, RequestCertificateArgs},
 };
 use futures::future::BoxFuture;
@@ -491,7 +491,7 @@ impl CertificateState {
 			return Ok(());
 		}
 
-		let store = certs::load_keys(&self.dir)
+		let mut store = certs::load_keys(&self.dir)
 			.await
 			.whatever_context("loading the certificate keys")?;
 		let chains = certs::load_chains(&self.dir)
@@ -499,7 +499,19 @@ impl CertificateState {
 			.whatever_context("loading the held chains")?;
 
 		let mut held = self.held.write().await;
+		let mut promoted = false;
 		for (name, chain) in chains {
+			// A restart between keeping a new key's chain and promoting the key
+			// finds the chain covering the replacement, which then finishes.
+			//
+			// spec: TLS#revocation-and-key-replacement
+			if store
+				.pending_pem(&name)
+				.is_some_and(|pending| certs::chain_covers(&chain, pending))
+			{
+				store.promote(&name);
+				promoted = true;
+			}
 			let Some(key_pem) = store.key_pem(&name) else {
 				// A chain whose key is gone cannot be served: the key is half of
 				// what the endpoint answers with, and canopy keys what it holds
@@ -525,6 +537,11 @@ impl CertificateState {
 		}
 		info!(names = held.len(), "loaded the chains this host holds");
 		drop(held);
+		if promoted {
+			certs::store_keys(&self.dir, &store)
+				.await
+				.whatever_context("storing the certificate keys")?;
+		}
 
 		// A DNS name waiting on an operator is not mistaken for a failing one
 		// before the daemon has asked again.
@@ -1013,25 +1030,42 @@ impl CertificateState {
 		let name = target.name.as_str();
 		let client = enrolled(ctx)?;
 
-		let csr = self.signing_request(name).await?;
-		let answer = match client
-			.certificates_request(
-				&RequestCertificateArgs::builder()
-					.csr(csr)
-					.name(name.to_owned())
-					.application_type(ApplicationType::from(target.application_type.clone()))
-					.build(),
-			)
-			.await
-		{
-			Ok(answer) => answer,
-			Err(err) => {
-				let refusal = Refusal::from_error(&err);
-				let report = AppError::with_source(
-					Box::new(err),
-					format!("asking canopy to certify {name}"),
-				);
-				return Err(Failure { refusal, report });
+		// A refusal naming the key is answered with a new key and asked again
+		// once; a second refusal is a failure like any other.
+		//
+		// spec: TLS#revocation-and-key-replacement
+		let mut rekeyed = false;
+		let answer = loop {
+			let csr = self.signing_request(name).await?;
+			match client
+				.certificates_request(
+					&RequestCertificateArgs::builder()
+						.csr(csr)
+						.name(name.to_owned())
+						.application_type(ApplicationType::from(target.application_type.clone()))
+						.build(),
+				)
+				.await
+			{
+				Ok(answer) => break answer,
+				Err(err) => {
+					if !rekeyed && let Some(refusal) = KeyRefusal::from_error(&err) {
+						info!(
+							name,
+							?refusal,
+							"canopy refused the key this request named; generating a new one"
+						);
+						self.rekey_refused(name, refusal).await?;
+						rekeyed = true;
+						continue;
+					}
+					let refusal = Refusal::from_error(&err);
+					let report = AppError::with_source(
+						Box::new(err),
+						format!("asking canopy to certify {name}"),
+					);
+					return Err(Failure { refusal, report });
+				}
 			}
 		};
 
@@ -1087,18 +1121,21 @@ impl CertificateState {
 		Ok(())
 	}
 
-	/// A signing request for `name`, under the key held for it.
+	/// A signing request for `name`, under the key a request for it names.
 	async fn signing_request(&self, name: &str) -> Result<String> {
 		let key = self.key_for(name).await?;
 		certs::signing_request(name, &key)
 			.with_whatever_context(|_| format!("building a signing request for {name}"))
 	}
 
-	/// The key for `name`, generating and storing one where there is none.
+	/// The key a request for `name` names, generating and storing one where
+	/// there is none.
+	///
+	/// spec: TLS#revocation-and-key-replacement
 	async fn key_for(&self, name: &str) -> Result<KeyPair> {
 		let mut keys = self.keys.lock().await;
 		let store = keys.get_or_insert_with(KeyStore::default);
-		if let Some(key) = store.key(name) {
+		if let Some(key) = store.requesting_key(name) {
 			return key.with_whatever_context(|_| format!("reading the key for {name}"));
 		}
 
@@ -1126,7 +1163,47 @@ impl CertificateState {
 		self.drop_held(name).await
 	}
 
+	/// Generate a new key for `name` after canopy refused the one a request
+	/// named, condemned or retired.
+	///
+	/// Only the refused key goes. Where the refused key was a replacement under
+	/// way, the held key and its chain are untouched and the replacement is made
+	/// afresh. Where it was the held key, a retired one keeps serving its chain
+	/// until the new key's chain is collected, retiring leaving its certificate
+	/// valid; a condemned one goes with its chain at once.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	async fn rekey_refused(&self, name: &str, refusal: KeyRefusal) -> Result<()> {
+		let key = certs::generate_key().whatever_context("generating a key")?;
+		let drop_held = {
+			let mut keys = self.keys.lock().await;
+			let store = keys.get_or_insert_with(KeyStore::default);
+			let replacing = store.pending_pem(name).is_some();
+			let drop_held = refusal == KeyRefusal::Compromised && !replacing;
+			if drop_held {
+				store.replace(name, &key);
+			} else {
+				store.begin_replacement(name, &key);
+			}
+			certs::store_keys(&self.dir, store)
+				.await
+				.whatever_context("storing the certificate keys")?;
+			drop_held
+		};
+		if drop_held {
+			self.drop_held(name).await?;
+		}
+		Ok(())
+	}
+
 	/// Take a collected chain into service, and keep it across a restart.
+	///
+	/// A chain covering the key replacing the held one finishes the
+	/// replacement: the chain is kept first and the key promoted after, so a
+	/// restart between the two finds the chain and pairs it with the key it
+	/// covers ([`Self::load_from_disk`]).
+	///
+	/// spec: TLS#revocation-and-key-replacement
 	async fn take_chain(
 		&self,
 		name: &str,
@@ -1134,13 +1211,20 @@ impl CertificateState {
 		not_after: Option<Timestamp>,
 		usable: bool,
 	) -> Result<()> {
-		let key_pem = {
+		let (key_pem, promote) = {
 			let keys = self.keys.lock().await;
-			keys.as_ref()
-				.and_then(|store| store.key_pem(name).map(ToOwned::to_owned))
-				.with_whatever_context(|| {
-					format!("collected a chain for {name} with no key to serve it")
-				})?
+			let store = keys.as_ref();
+			match store.and_then(|store| store.pending_pem(name)) {
+				Some(pending) if certs::chain_covers(&chain, pending) => (pending.to_owned(), true),
+				_ => (
+					store
+						.and_then(|store| store.key_pem(name).map(ToOwned::to_owned))
+						.with_whatever_context(|| {
+							format!("collected a chain for {name} with no key to serve it")
+						})?,
+					false,
+				),
+			}
 		};
 
 		let replacing = self
@@ -1152,6 +1236,14 @@ impl CertificateState {
 		certs::store_chain(&self.dir, name, &chain)
 			.await
 			.with_whatever_context(|_| format!("storing the chain for {name}"))?;
+		if promote {
+			let mut keys = self.keys.lock().await;
+			let store = keys.get_or_insert_with(KeyStore::default);
+			store.promote(name);
+			certs::store_keys(&self.dir, store)
+				.await
+				.whatever_context("storing the certificate keys")?;
+		}
 		self.held.write().await.insert(
 			name.to_owned(),
 			Held {
@@ -1162,7 +1254,9 @@ impl CertificateState {
 				revoked: false,
 			},
 		);
-		if replacing {
+		if promote {
+			info!(name, "a chain for the new key replaced the one held");
+		} else if replacing {
 			info!(name, "a renewed chain replaced the one held");
 		} else {
 			info!(name, "collected a chain");
@@ -2520,6 +2614,166 @@ mod tests {
 		let state = CertificateState::new(dir.path().to_path_buf(), peer::Permitted::default());
 		state.load_from_disk().await.unwrap();
 		assert!(state.serve("app.example.com").await.is_none());
+	}
+
+	fn chain_for(key: &KeyPair) -> String {
+		rcgen::CertificateParams::new(vec!["app.example.com".to_owned()])
+			.unwrap()
+			.self_signed(key)
+			.unwrap()
+			.pem()
+	}
+
+	fn fingerprint_of(pem: &str) -> String {
+		certs::key_fingerprint(&KeyPair::from_pem(pem).unwrap())
+	}
+
+	/// A state holding a chain for `app.example.com` under `held`, loaded as a
+	/// restart would.
+	async fn holding(held: &KeyPair) -> (tempfile::TempDir, CertificateState) {
+		let dir = tempfile::tempdir().unwrap();
+		let mut store = KeyStore::default();
+		store.replace("app.example.com", held);
+		certs::store_keys(dir.path(), &store).await.unwrap();
+		certs::store_chain(dir.path(), "app.example.com", &chain_for(held))
+			.await
+			.unwrap();
+		let state = CertificateState::new(dir.path().to_path_buf(), peer::Permitted::default());
+		state.load_from_disk().await.unwrap();
+		(dir, state)
+	}
+
+	async fn requesting_fingerprint(state: &CertificateState) -> String {
+		certs::key_fingerprint(&state.key_for("app.example.com").await.unwrap())
+	}
+
+	/// A retired key keeps serving its chain while requests name the new key,
+	/// and the new key's chain replaces both once collected.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	#[tokio::test]
+	async fn a_retired_key_serves_until_the_new_keys_chain_is_collected() {
+		let old = certs::generate_key().unwrap();
+		let (dir, state) = holding(&old).await;
+
+		state
+			.rekey_refused("app.example.com", KeyRefusal::Retired)
+			.await
+			.unwrap();
+		let (_, served) = state.serve("app.example.com").await.unwrap();
+		assert_eq!(fingerprint_of(&served), certs::key_fingerprint(&old));
+		let new = requesting_fingerprint(&state).await;
+		assert_ne!(new, certs::key_fingerprint(&old));
+
+		let new_key = {
+			let keys = state.keys.lock().await;
+			let pem = keys
+				.as_ref()
+				.unwrap()
+				.pending_pem("app.example.com")
+				.unwrap();
+			KeyPair::from_pem(pem).unwrap()
+		};
+		state
+			.take_chain("app.example.com", chain_for(&new_key), None, true)
+			.await
+			.unwrap();
+		let (_, served) = state.serve("app.example.com").await.unwrap();
+		assert_eq!(fingerprint_of(&served), new);
+
+		let back = certs::load_keys(dir.path()).await.unwrap();
+		assert!(back.pending_pem("app.example.com").is_none());
+		assert_eq!(
+			fingerprint_of(back.key_pem("app.example.com").unwrap()),
+			new
+		);
+	}
+
+	/// A renewal of the held key's chain collected while a replacement is under
+	/// way is served with the held key, and the replacement carries on.
+	#[tokio::test]
+	async fn a_chain_for_the_held_key_does_not_finish_a_replacement() {
+		let old = certs::generate_key().unwrap();
+		let (_dir, state) = holding(&old).await;
+		state
+			.rekey_refused("app.example.com", KeyRefusal::Retired)
+			.await
+			.unwrap();
+		let new = requesting_fingerprint(&state).await;
+
+		state
+			.take_chain("app.example.com", chain_for(&old), None, true)
+			.await
+			.unwrap();
+		let (_, served) = state.serve("app.example.com").await.unwrap();
+		assert_eq!(fingerprint_of(&served), certs::key_fingerprint(&old));
+		assert_eq!(requesting_fingerprint(&state).await, new);
+	}
+
+	/// A condemned key goes with its chain at once.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	#[tokio::test]
+	async fn a_compromised_key_refusal_drops_the_chain_and_rekeys() {
+		let old = certs::generate_key().unwrap();
+		let (_dir, state) = holding(&old).await;
+		state
+			.rekey_refused("app.example.com", KeyRefusal::Compromised)
+			.await
+			.unwrap();
+		assert!(state.serve("app.example.com").await.is_none());
+		assert_ne!(
+			requesting_fingerprint(&state).await,
+			certs::key_fingerprint(&old)
+		);
+	}
+
+	/// A refusal of a replacement under way remakes the replacement and leaves
+	/// the held key serving.
+	#[tokio::test]
+	async fn a_refused_replacement_is_made_afresh_and_the_held_key_kept() {
+		let old = certs::generate_key().unwrap();
+		let (_dir, state) = holding(&old).await;
+		state
+			.rekey_refused("app.example.com", KeyRefusal::Retired)
+			.await
+			.unwrap();
+		let first = requesting_fingerprint(&state).await;
+
+		state
+			.rekey_refused("app.example.com", KeyRefusal::Compromised)
+			.await
+			.unwrap();
+		let (_, served) = state.serve("app.example.com").await.unwrap();
+		assert_eq!(fingerprint_of(&served), certs::key_fingerprint(&old));
+		let second = requesting_fingerprint(&state).await;
+		assert_ne!(second, first);
+		assert_ne!(second, certs::key_fingerprint(&old));
+	}
+
+	/// A restart between keeping the new key's chain and promoting the key
+	/// pairs the chain with the key it covers and finishes the replacement.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	#[tokio::test]
+	async fn a_restart_mid_replacement_serves_the_chain_with_the_key_it_covers() {
+		let dir = tempfile::tempdir().unwrap();
+		let old = certs::generate_key().unwrap();
+		let new = certs::generate_key().unwrap();
+		let mut store = KeyStore::default();
+		store.replace("app.example.com", &old);
+		store.begin_replacement("app.example.com", &new);
+		certs::store_keys(dir.path(), &store).await.unwrap();
+		certs::store_chain(dir.path(), "app.example.com", &chain_for(&new))
+			.await
+			.unwrap();
+
+		let state = CertificateState::new(dir.path().to_path_buf(), peer::Permitted::default());
+		state.load_from_disk().await.unwrap();
+		let (_, served) = state.serve("app.example.com").await.unwrap();
+		assert_eq!(fingerprint_of(&served), certs::key_fingerprint(&new));
+		let back = certs::load_keys(dir.path()).await.unwrap();
+		assert!(back.pending_pem("app.example.com").is_none());
 	}
 
 	/// A request canopy refuses as undeclared is waiting on an operator, not

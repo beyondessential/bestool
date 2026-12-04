@@ -125,6 +125,11 @@ pub struct KeyStore {
 	/// Name to PKCS#8 PEM. Ordered so the file's bytes don't churn on rewrite.
 	#[serde(default)]
 	keys: BTreeMap<String, String>,
+	/// Name to the PKCS#8 PEM of a key replacing the one in `keys`, until a
+	/// chain covering it is collected. The key in `keys` keeps serving the chain
+	/// it covers meanwhile.
+	#[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+	pending: BTreeMap<String, String>,
 }
 
 impl Default for KeyStore {
@@ -132,6 +137,7 @@ impl Default for KeyStore {
 		Self {
 			v: VERSION.to_owned(),
 			keys: BTreeMap::new(),
+			pending: BTreeMap::new(),
 		}
 	}
 }
@@ -141,6 +147,7 @@ impl std::fmt::Debug for KeyStore {
 		f.debug_struct("KeyStore")
 			.field("v", &self.v)
 			.field("keys", &self.keys.keys().collect::<Vec<_>>())
+			.field("pending", &self.pending.keys().collect::<Vec<_>>())
 			.finish()
 	}
 }
@@ -164,19 +171,63 @@ impl KeyStore {
 		self.keys.get(name).map(String::as_str)
 	}
 
-	/// Put a freshly generated key in place for `name`, replacing any before it.
+	/// The key replacing the one held for `name` as PEM, where one is.
+	pub fn pending_pem(&self, name: &str) -> Option<&str> {
+		self.pending.get(name).map(String::as_str)
+	}
+
+	/// The key a request for `name` names: the replacement where one is under
+	/// way, otherwise the key held.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	pub fn requesting_key(&self, name: &str) -> Option<Result<KeyPair, Error>> {
+		self.pending
+			.get(name)
+			.or_else(|| self.keys.get(name))
+			.map(|pem| KeyPair::from_pem(pem).context(ParseStoredKeySnafu { name }))
+	}
+
+	/// Put a freshly generated key in place for `name`, replacing any before it
+	/// and any replacement under way.
 	///
 	/// Replacing is how a key canopy condemns is retired: the old one is gone
 	/// from the store, so nothing can ask against it again.
 	pub fn replace(&mut self, name: &str, key: &KeyPair) {
+		self.pending.remove(name);
 		self.keys
 			.insert(name.to_owned(), key.serialize_pem())
 			.inspect(|_| debug!(name, "replaced the key held for this name"));
 	}
 
-	/// Drop the key held for `name`, reporting whether there was one.
+	/// Start replacing the key held for `name` with `key`, keeping the held key
+	/// until a chain covering the new one is collected.
+	///
+	/// A name with no key held takes `key` as its key outright, there being no
+	/// chain to keep serving.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	pub fn begin_replacement(&mut self, name: &str, key: &KeyPair) {
+		if self.keys.contains_key(name) {
+			self.pending.insert(name.to_owned(), key.serialize_pem());
+		} else {
+			self.keys.insert(name.to_owned(), key.serialize_pem());
+		}
+	}
+
+	/// Finish replacing the key held for `name`, the replacement becoming the
+	/// key held. Reports whether a replacement was under way.
+	pub fn promote(&mut self, name: &str) -> bool {
+		let Some(pem) = self.pending.remove(name) else {
+			return false;
+		};
+		self.keys.insert(name.to_owned(), pem);
+		true
+	}
+
+	/// Drop the keys held for `name`, reporting whether there were any.
 	pub fn forget(&mut self, name: &str) -> bool {
-		self.keys.remove(name).is_some()
+		let pending = self.pending.remove(name).is_some();
+		self.keys.remove(name).is_some() || pending
 	}
 }
 
@@ -540,6 +591,22 @@ pub fn chain_not_after(chain: &str) -> Option<i64> {
 	Some(cert.validity().not_after.timestamp())
 }
 
+/// Whether the leaf of a PEM chain certifies the key in `key_pem`.
+pub fn chain_covers(chain: &str, key_pem: &str) -> bool {
+	use rcgen::PublicKeyData as _;
+
+	let Ok(key) = KeyPair::from_pem(key_pem) else {
+		return false;
+	};
+	let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(chain.as_bytes()) else {
+		return false;
+	};
+	let Ok(cert) = pem.parse_x509() else {
+		return false;
+	};
+	cert.public_key().raw == key.subject_public_key_info()
+}
+
 /// The leaf certificate of a PEM chain, in DER.
 pub fn chain_leaf_der(chain: &str) -> Option<Vec<u8>> {
 	let (_, pem) = x509_parser::pem::parse_x509_pem(chain.as_bytes()).ok()?;
@@ -706,6 +773,89 @@ mod tests {
 		let held_a = store.key("a.example.com").unwrap().unwrap();
 		assert_eq!(key_fingerprint(&held_a), key_fingerprint(&replacement));
 		assert_ne!(key_fingerprint(&held_a), key_fingerprint(&first));
+	}
+
+	#[test]
+	fn a_replacement_is_requested_against_and_the_held_key_kept_until_promoted() {
+		let mut store = KeyStore::default();
+		let held = generate_key().unwrap();
+		let next = generate_key().unwrap();
+		store.replace("app.example.com", &held);
+		store.begin_replacement("app.example.com", &next);
+
+		let fp = |key: Option<Result<KeyPair, Error>>| key_fingerprint(&key.unwrap().unwrap());
+		assert_eq!(fp(store.key("app.example.com")), key_fingerprint(&held));
+		assert_eq!(
+			fp(store.requesting_key("app.example.com")),
+			key_fingerprint(&next)
+		);
+
+		assert!(store.promote("app.example.com"));
+		assert_eq!(fp(store.key("app.example.com")), key_fingerprint(&next));
+		assert!(store.pending_pem("app.example.com").is_none());
+		assert!(!store.promote("app.example.com"));
+	}
+
+	#[test]
+	fn a_replacement_with_no_key_held_is_the_key_outright() {
+		let mut store = KeyStore::default();
+		let key = generate_key().unwrap();
+		store.begin_replacement("app.example.com", &key);
+		assert!(store.pending_pem("app.example.com").is_none());
+		let held = store.key("app.example.com").unwrap().unwrap();
+		assert_eq!(key_fingerprint(&held), key_fingerprint(&key));
+	}
+
+	#[test]
+	fn replacing_outright_abandons_a_replacement_under_way() {
+		let mut store = KeyStore::default();
+		store.replace("app.example.com", &generate_key().unwrap());
+		store.begin_replacement("app.example.com", &generate_key().unwrap());
+		let fresh = generate_key().unwrap();
+		store.replace("app.example.com", &fresh);
+		assert!(store.pending_pem("app.example.com").is_none());
+		let held = store.requesting_key("app.example.com").unwrap().unwrap();
+		assert_eq!(key_fingerprint(&held), key_fingerprint(&fresh));
+	}
+
+	#[tokio::test]
+	async fn a_replacement_under_way_survives_a_restart() {
+		let dir = tempfile::tempdir().unwrap();
+		let mut store = KeyStore::default();
+		store.replace("app.example.com", &generate_key().unwrap());
+		let next = generate_key().unwrap();
+		store.begin_replacement("app.example.com", &next);
+		store_keys(dir.path(), &store).await.unwrap();
+
+		let back = load_keys(dir.path()).await.unwrap();
+		let requesting = back.requesting_key("app.example.com").unwrap().unwrap();
+		assert_eq!(key_fingerprint(&requesting), key_fingerprint(&next));
+	}
+
+	#[test]
+	fn a_store_written_before_replacements_existed_still_reads() {
+		let key = generate_key().unwrap();
+		let json = serde_json::json!({
+			"v": VERSION,
+			"keys": {"app.example.com": key.serialize_pem()},
+		});
+		let store: KeyStore = serde_json::from_value(json).unwrap();
+		assert!(store.pending_pem("app.example.com").is_none());
+		assert!(store.key("app.example.com").is_some());
+	}
+
+	#[test]
+	fn a_chain_covers_only_the_key_it_certifies() {
+		let key = generate_key().unwrap();
+		let other = generate_key().unwrap();
+		let cert = CertificateParams::new(vec!["app.example.com".to_owned()])
+			.unwrap()
+			.self_signed(&key)
+			.unwrap();
+		let chain = cert.pem();
+		assert!(chain_covers(&chain, &key.serialize_pem()));
+		assert!(!chain_covers(&chain, &other.serialize_pem()));
+		assert!(!chain_covers("not a chain", &key.serialize_pem()));
 	}
 
 	#[tokio::test]
