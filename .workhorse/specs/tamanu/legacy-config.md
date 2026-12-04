@@ -32,7 +32,6 @@ These config values have no home an upgrade can write, only an environment varia
 | `proxy.trusted` | `PROXY_TRUSTED` | 2.62 |
 | `disk.diskPath` | `DISK_PATH` | 2.62 |
 | `auth.saltRounds` | `SALT_ROUNDS` | 2.62 |
-| `db.migrateOnStartup` | `MIGRATE_ON_STARTUP` | 2.62 |
 | `db.skipVersionCompatibilityCheck` | `DB_SKIP_VERSION_COMPATIBILITY_CHECK` | 2.62 |
 | `log.consoleLevel` | `LOG_CONSOLE_LEVEL` | 2.62 |
 | `log.timeless` | `LOG_TIMELESS` | 2.62 |
@@ -75,16 +74,8 @@ This records which servers set them until the templates stop, when they join the
 
 ## Values no longer read
 
-Current Tamanu releases read none of these: `deviceId`, `db.verbose`, `db.reportSchemas`, `db.reportNoUserError`, `integrations.omniLab` and `patientPortal.portalUrl`.
+Current Tamanu releases read none of these: `deviceId`, `db.verbose`, `db.migrateOnStartup`, `db.reportSchemas`, `db.reportNoUserError`, `integrations.omniLab`, `patientPortal.portalUrl` and `sync.awaitPreparation`.
 Each one set by config is one instance, passed with a note to remove it once the server runs a current release.
-
-## Central values with no home yet
-
-These central config values are read from config alone, with no setting, fact or environment variable to move to yet:
-`sync.maxConcurrentSessions`, `sync.maxRecordsPerSnapshotChunk`, `sync.syncSessionTimeoutMs`, `sync.snapshotTransactionTimeoutMs`, `sync.awaitPreparation`, `sync.lookupTable.enabled`, `sync.lookupTable.avoidRepull`, `sync.lookupTable.perModelUpdateTimeoutMs`, and the Fiji VRS `integrations.fijiVrs.host`, `integrations.fijiVrs.username` and `integrations.fijiVrs.password`.
-
-On a central server, each one set by config is one instance, passed with a note that there is nothing to do yet, unless it equals the default Tamanu ships, which reports no instance.
-This records which servers override them, ahead of the values getting a home.
 
 ## Values an upgrade moves into the database
 
@@ -106,6 +97,8 @@ These config values are moved into the database by an upgrade step, first shippe
 | `integrations.mSupplyMed.password` | facility | setting `integrations.mSupplyMed.password`, set by hand | 2.62 |
 | `patientMerge.updateDependentRecordsForResyncEnabled` | central | setting of the same path, set by hand | 2.62 |
 | `sync.schedule`, `sync.jitterTime`, `sync.timeout`, `sync.backoff`, `sync.dynamicLimiter`, `sync.assertIfPulledRecordsUpdatedAfterPushSnapshot` | facility | facility setting of the same path, by way of central | 2.70 |
+| `sync.maxConcurrentSessions`, `sync.maxRecordsPerSnapshotChunk`, `sync.syncSessionTimeoutMs`, `sync.snapshotTransactionTimeoutMs`, `sync.lookupTable.enabled`, `sync.lookupTable.avoidRepull`, `sync.lookupTable.perModelUpdateTimeoutMs` | central | setting of the same path | 2.71 |
+| `integrations.fijiVrs.host`, `integrations.fijiVrs.username`, `integrations.fijiVrs.password` | central | setting of the same path | 2.71 |
 
 A value set by config on the server it applies to is one instance, graded:
 
@@ -128,6 +121,7 @@ Upgrade steps record a local fact once they have moved a server's config values 
 | `facilityConfigMigratedToSettings` | facility | 2.62 |
 | `centralLateConfigMigratedToSettings` | central | 2.70 |
 | `facilityLateConfigMigratedToSettings` | facility | 2.70 |
+| `centralRemainingConfigMigratedToSettings` | central | 2.71 |
 
 On a server that has a config file, each fact for its role is one instance, graded passed before the release, passed when the fact is set, warning when the server has run the release and the fact is unset, and skipped when the server's version is unknown or its database cannot be reached.
 
