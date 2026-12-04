@@ -4,8 +4,8 @@
 //! The layout layer here makes no requests: it names and classifies keys,
 //! does segment and timeline arithmetic, parses timeline history files, and
 //! works out how far an archive replays. Objects are zstd-compressed, then
-//! encrypted with age to one or more X25519 recipients, each recording a
-//! keyed checksum. The [`Client`] makes the signed requests to the store,
+//! encrypted with age to one or more hybrid post-quantum recipients, each
+//! recording a keyed checksum. The [`Client`] makes the signed requests to the store,
 //! over which [`archive`], [`fetch`], [`list`] and [`servers`] work on an
 //! archive.
 

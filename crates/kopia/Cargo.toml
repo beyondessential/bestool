@@ -41,7 +41,6 @@ barman = [
 	"dep:futures",
 	"dep:age",
 	"dep:age-core",
-	"dep:bech32",
 	"dep:hkdf",
 	"dep:quick-xml",
 	"dep:base64",
@@ -55,10 +54,9 @@ barman = [
 unstable-test-vectors = ["barman"]
 
 [dependencies]
-age = { version = "0.13", optional = true }
+age = { version = "0.13.0", optional = true, default-features = false }
 age-core = { version = "0.13.0", optional = true }
 base64 = { version = "0.23.1", optional = true }
-bech32 = { version = "0.11.1", optional = true }
 bes-errors = { workspace = true, optional = true }
 bestool-canopy = { version = "0.8.2", path = "../canopy", optional = true }
 bytes = { version = "1.11.1", optional = true }

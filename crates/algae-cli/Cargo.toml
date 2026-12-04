@@ -2,7 +2,7 @@
 name = "algae-cli"
 version = "1.1.17"
 edition = "2021"
-rust-version = "1.81.0"
+rust-version = "1.87.0"
 
 authors = ["Félix Saparelli <felix@passcod.name>", "BES Developers <contact@bes.au>"]
 license = "GPL-3.0-or-later"
@@ -20,7 +20,7 @@ path = "src/main.rs"
 name = "algae"
 
 [dependencies]
-age = { version = "0.13", features = ["async"] }
+age = { version = "0.13.0", features = ["async", "legacy"] }
 age-core = "0.13.0"
 bes-errors = { workspace = true }
 clap = { workspace = true }

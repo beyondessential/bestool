@@ -141,7 +141,7 @@ pub fn remove_age_ext<T: AsRef<Path>>(path: T) -> Result<PathBuf, T> {
 
 #[cfg(test)]
 mod tests {
-	use age::x25519;
+	use age::pq;
 
 	use super::*;
 
@@ -153,7 +153,7 @@ mod tests {
 		let decrypted = dir.path().join("data.out");
 		tokio::fs::write(&plain, b"some data").await.unwrap();
 
-		let secret = x25519::Identity::generate();
+		let secret = pq::Identity::generate();
 		encrypt_file(&plain, &encrypted, Box::new(secret.to_public()))
 			.await
 			.unwrap();
@@ -171,7 +171,7 @@ mod tests {
 		let err = encrypt_file(
 			&missing,
 			dir.path().join("data.age"),
-			Box::new(x25519::Identity::generate().to_public()),
+			Box::new(pq::Identity::generate().to_public()),
 		)
 		.await
 		.unwrap_err();
@@ -192,7 +192,7 @@ mod tests {
 		let err = encrypt_file(
 			&plain,
 			&existing,
-			Box::new(x25519::Identity::generate().to_public()),
+			Box::new(pq::Identity::generate().to_public()),
 		)
 		.await
 		.unwrap_err();
@@ -213,14 +213,14 @@ mod tests {
 		encrypt_file(
 			&plain,
 			&encrypted,
-			Box::new(x25519::Identity::generate().to_public()),
+			Box::new(pq::Identity::generate().to_public()),
 		)
 		.await
 		.unwrap();
 		let err = decrypt_file(
 			&encrypted,
 			dir.path().join("data.out"),
-			Box::new(x25519::Identity::generate()),
+			Box::new(pq::Identity::generate()),
 		)
 		.await
 		.unwrap_err();

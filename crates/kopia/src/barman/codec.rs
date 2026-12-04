@@ -114,7 +114,7 @@ mod tests {
 
 	#[test]
 	fn sealed_objects_open_to_the_original() {
-		let identity = Identity::from(age::x25519::Identity::generate());
+		let identity = Identity::from(age::pq::Identity::generate());
 		let recipients = Recipients::new([identity.recipient().clone()]).unwrap();
 		let input = sample();
 		let sealed = seal(input.as_slice(), &recipients, Vec::new()).unwrap();

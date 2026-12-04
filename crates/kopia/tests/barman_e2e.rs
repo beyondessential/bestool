@@ -1,7 +1,3 @@
-#![expect(
-	deprecated,
-	reason = "x25519 recipients stay the barman key format until a post-quantum format is adopted"
-)]
 //! End-to-end tests: archive, fetch and list an encrypted WAL archive in a
 //! real S3-compatible store (RustFS in CI).
 //!
@@ -225,7 +221,7 @@ impl Fetched {
 }
 
 fn generate() -> Identity {
-	Identity::from(age::x25519::Identity::generate())
+	Identity::from(age::pq::Identity::generate())
 }
 
 fn to(identities: &[&Identity]) -> Recipients {
@@ -392,7 +388,7 @@ fn segment_content() -> Vec<u8> {
 
 /// `plaintext` encrypted to `identity` with age, as is, uncompressed.
 fn age_encrypted(identity: &Identity, plaintext: &[u8]) -> Vec<u8> {
-	let recipient: age::x25519::Recipient = identity.recipient().to_string().parse().unwrap();
+	let recipient: age::pq::Recipient = identity.recipient().to_string().parse().unwrap();
 	let mut writer = age::Encryptor::with_recipients(std::iter::once(&recipient as _))
 		.unwrap()
 		.wrap_output(Vec::new())
