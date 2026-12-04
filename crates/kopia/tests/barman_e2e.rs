@@ -1,3 +1,7 @@
+#![expect(
+	deprecated,
+	reason = "x25519 recipients stay the barman key format until a post-quantum format is adopted"
+)]
 //! End-to-end tests: archive, fetch and list an encrypted WAL archive in a
 //! real S3-compatible store (RustFS in CI).
 //!

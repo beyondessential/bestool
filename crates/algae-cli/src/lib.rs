@@ -160,6 +160,10 @@
 //! Algae (pronounced al-gay or al-ghee) is a lightweight (a)ge. Algae are also fond of water.
 
 #![deny(missing_docs)]
+#![expect(
+	deprecated,
+	reason = "x25519 keys stay the format algae reads and writes until a post-quantum key format is adopted"
+)]
 
 /// Clap argument parsers and implementations for the algae CLI functions.
 pub mod cli;
