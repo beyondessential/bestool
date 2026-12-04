@@ -21,7 +21,7 @@ workspace = true
 algae-cli = { version = "1.1.17", path = "../algae-cli" }
 async-trait = "0.1.89"
 base64 = "0.23.0"
-bes-canopy-api = "2.0.0"
+bes-canopy-api = "3.1.2"
 bes-errors = { workspace = true }
 blake3 = "1.8.5"
 futures = { workspace = true, features = ["executor"] }
@@ -30,7 +30,7 @@ hickory-resolver = "0.26.1"
 http = "1.4.2"
 jiff = { version = "0.2.28", features = ["serde"] }
 machine-uid = "0.6.0"
-p256 = { version = "0.14.0", features = ["pkcs8", "pem"] }
+p384 = { version = "0.14.0", features = ["pkcs8", "pem"] }
 rcgen = { workspace = true }
 reqwest = { workspace = true }
 serde = { version = "1.0.228", features = ["derive"] }

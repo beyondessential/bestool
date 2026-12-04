@@ -105,6 +105,35 @@ impl Refusal {
 	}
 }
 
+/// Canopy refusing a certificate request because of the key it names, which a
+/// new key answers.
+///
+/// spec: TLS#revocation-and-key-replacement
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRefusal {
+	/// The key was revoked for compromise and is never certified again, for
+	/// any DNS name (`certificate-key-compromised`).
+	Compromised,
+	/// A later key's certificate for the same DNS name retired this one
+	/// (`certificate-key-retired`). Its certificate stays valid until it runs
+	/// out.
+	Retired,
+}
+
+impl KeyRefusal {
+	pub fn from_error(err: &Error) -> Option<Self> {
+		let err = err.http()?;
+		if !err.status.is_client_error() {
+			return None;
+		}
+		match problem_slug(err).as_deref()? {
+			"certificate-key-compromised" => Some(Self::Compromised),
+			"certificate-key-retired" => Some(Self::Retired),
+			_ => None,
+		}
+	}
+}
+
 /// The last segment of the problem document's `type`, which is
 /// `/errors/<slug>`.
 fn problem_slug(err: &CanopyHttpError) -> Option<String> {
@@ -311,6 +340,31 @@ mod tests {
 			path: "/certificates/request".into(),
 			body: serde_json::to_vec(&body).unwrap().into(),
 		})
+	}
+
+	#[test]
+	fn a_refusal_naming_the_key_is_read_from_the_problem_type() {
+		let compromised = refused(
+			409,
+			serde_json::json!({"type": "/errors/certificate-key-compromised"}),
+		);
+		let retired = refused(
+			409,
+			serde_json::json!({"type": "/errors/certificate-key-retired"}),
+		);
+		let undeclared = refused(
+			403,
+			serde_json::json!({"type": "/errors/dns-name-undeclared"}),
+		);
+		assert_eq!(
+			KeyRefusal::from_error(&compromised),
+			Some(KeyRefusal::Compromised)
+		);
+		assert_eq!(KeyRefusal::from_error(&retired), Some(KeyRefusal::Retired));
+		assert_eq!(KeyRefusal::from_error(&undeclared), None);
+		// A key refusal is not an answer about the DNS name, so it does not
+		// overwrite what canopy last said about it.
+		assert_eq!(Refusal::from_error(&retired), None);
 	}
 
 	#[test]

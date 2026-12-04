@@ -270,6 +270,7 @@ notify = ["dep:notify"]
 [dev-dependencies]
 jsonschema = { version = "0.49.1", default-features = false }
 minisign = "0.9.1"
+rcgen.workspace = true
 trycmd = "1.2.0"
 
 [package.metadata.binstall]

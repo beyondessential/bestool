@@ -579,9 +579,9 @@ checksum = "efbd3e1070bbdf4cd88a75264e18e8a26f7cb5c6949eadf0ceb85fb159cf08f8"
 
 [[package]]
 name = "bes-canopy-api"
-version = "2.0.0"
+version = "3.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7328e61bc85b703838443adcb42e0475191606d0afbd58b260e4f607c0551e7"
+checksum = "6b589adfa000deeff6bd1842f106c981171c808ce39611d3aecca1743d16fed2"
 dependencies = [
  "async-trait",
  "bon",
@@ -654,6 +654,7 @@ dependencies = [
  "percent-encoding",
  "privilege",
  "quick-xml 0.41.0",
+ "rcgen",
  "regex",
  "reqwest",
  "rpi-st7789v2-driver",
@@ -746,7 +747,7 @@ dependencies = [
  "http",
  "jiff",
  "machine-uid",
- "p256 0.14.0",
+ "p384 0.14.0",
  "rcgen",
  "reqwest",
  "serde",
@@ -5230,11 +5231,9 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
 dependencies = [
- "ecdsa 0.17.0",
  "elliptic-curve 0.14.1",
  "primefield",
  "primeorder 0.14.0",
- "sha2 0.11.1",
 ]
 
 [[package]]
@@ -5255,10 +5254,12 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
 dependencies = [
+ "ecdsa 0.17.0",
  "elliptic-curve 0.14.1",
  "fiat-crypto",
  "primefield",
  "primeorder 0.14.0",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -7623,7 +7624,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.3",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.6",
  "windows-sys 0.61.2",
