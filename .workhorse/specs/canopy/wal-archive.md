@@ -35,7 +35,7 @@ Archiving and fetching accept only names of these four kinds, and refuse any oth
 
 ## Object format
 
-Every object holds its file's content compressed with zstd, then encrypted in the age format to one or more X25519 recipients.
+Every object holds its file's content compressed with zstd, then encrypted in the age format to one or more hybrid post-quantum recipients.
 
 > [!NOTE]
 > With full-page writes, WAL carries whole data pages as well as every row change, so an unencrypted archive would be a plaintext copy of the database.
@@ -47,14 +47,14 @@ Every object holds its file's content compressed with zstd, then encrypted in th
 Archiving takes one or more recipients, and encrypts every object to all of them.
 A recipient given more than once counts once.
 Fetching takes one or more identities, and opens an object with whichever of them it is encrypted to.
-Recipients and identities are X25519 keys, and any other kind is refused.
+Recipients and identities are age's MLKEM768-X25519 hybrid post-quantum keys, and any other kind, X25519 keys included, is refused.
 
 > [!NOTE]
 > A writer needs only public keys, so a host that archives cannot read its archive back.
-
+> The archive is kept for a long time and holds a copy of the database, so it is encrypted to keys that stay secure against an attacker who stores it now and breaks classical key agreement later.
 ### Keyed checksums
 
-A recipient's key id is the first 16 lowercase hex characters of the SHA-256 of its 32-byte public key.
+A recipient's key id is the first 16 lowercase hex characters of the SHA-256 of its public key, the bytes its recipient string encodes.
 A recipient's checksum key is the 32 bytes HKDF-SHA-256 derives from the same public key, with no salt and the info string `canopy-wal-checksum-v1`.
 Each object records, for each recipient it is encrypted to, the HMAC-SHA-256 of its file's uncompressed content under that recipient's checksum key, as lowercase hex, in its `checksum-<key id>` user metadata.
 An object records no other checksum of its content.
@@ -184,6 +184,6 @@ Connections to the store use TLS, unless the caller explicitly names a plaintext
 - [Timeline and timeline history file](https://www.postgresql.org/docs/current/continuous-archiving.html#BACKUP-TIMELINES): the numbered WAL history a cluster starts on each recovery that ends, and the file recording where each timeline branched from its parent.
 - [barman-cloud](https://github.com/EnterpriseDB/barman): barman's command-line tools that archive WAL and base backups straight to object storage, whose object layout this archive's follows.
 - [age](https://age-encryption.org/v1): a file encryption format that encrypts to one or more recipients, each able to decrypt with its identity.
-- [X25519](https://www.rfc-editor.org/rfc/rfc7748): the elliptic-curve key agreement age's native recipients and identities use; a recipient is a public key and an identity its private key.
+- [MLKEM768-X25519](https://github.com/C2SP/C2SP/blob/main/age.md#the-mlkem768-x25519-ie-x-wing-hybrid-post-quantum-recipient-type): age's hybrid post-quantum recipient type, combining ML-KEM-768 with X25519 key agreement; a recipient is a public key and an identity its private key.
 - [HKDF](https://www.rfc-editor.org/rfc/rfc5869): the HMAC-based key derivation function.
 - [HMAC](https://www.rfc-editor.org/rfc/rfc2104): keyed-hash message authentication.
