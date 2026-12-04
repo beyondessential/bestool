@@ -33,7 +33,10 @@ use bestool_canopy::{
 	CanopyClient,
 	certificates::{self as certs, KeyPair, KeyStore, StoredRefusal},
 	names::{AppEntitlement, Entitlement, KeyRefusal, Refusal, RefusalKind},
-	schema::{ApplicationType, RegisterNameArgs, RegisteredName, RequestCertificateArgs},
+	schema::{
+		ApplicationType, CertificateResponse, RegisterNameArgs, RegisteredName,
+		RequestCertificateArgs,
+	},
 };
 use futures::future::BoxFuture;
 use jiff::Timestamp;
@@ -105,6 +108,8 @@ pub struct Order {
 	pub not_after: Option<Timestamp>,
 	pub revoked: bool,
 	pub key_must_be_replaced: bool,
+	/// Canopy advises replacing the key the request named, without condemning it.
+	pub key_should_be_replaced: bool,
 	pub asked_at: Option<Timestamp>,
 	/// The type of the application the request carried.
 	pub application_type: Option<String>,
@@ -1030,12 +1035,94 @@ impl CertificateState {
 		let name = target.name.as_str();
 		let client = enrolled(ctx)?;
 
-		// A refusal naming the key is answered with a new key and asked again
-		// once; a second refusal is a failure like any other.
+		// A key canopy advises replacing is rolled over and asked about again at
+		// once, so the order for the new key is placed in the same pass. Once the
+		// replacement is under way, requests name the new key and the advice does
+		// not recur.
 		//
 		// spec: TLS#revocation-and-key-replacement
+		let mut rolled_over = false;
+		loop {
+			let answer = self.request(client, target).await?;
+
+			let not_after = answer.not_after.as_deref().and_then(certs::parse_not_after);
+			let order = Order {
+				state: answer.state.clone(),
+				last_error: answer.last_error.clone(),
+				not_after,
+				revoked: answer.revoked,
+				key_must_be_replaced: answer.key_must_be_replaced,
+				key_should_be_replaced: answer.key_should_be_replaced,
+				asked_at: Some(Timestamp::now()),
+				application_type: Some(target.application_type.clone()),
+				refusal: None,
+			};
+			if let Some(ref err) = order.last_error {
+				warn!(name, error = %err, state = %order.state, "canopy reports this order failing");
+			}
+			self.orders
+				.write()
+				.await
+				.insert(name.to_owned(), order.clone());
+
+			let disposition = disposition(&order, answer.chain.as_deref());
+			match disposition {
+				// A key canopy condemns is replaced before the next request, rather
+				// than asked against again. It is never certified again for any
+				// name, so replacing it is the only way forward and no operator has
+				// to act.
+				//
+				// spec: TLS#revocation-and-key-replacement
+				Disposition::ReplaceKey => {
+					info!(name, "canopy condemned this key; generating a replacement");
+					self.replace_key(name).await?;
+				}
+				// A certificate canopy reports as revoked stops being served at
+				// once. A replacement is requested under the ordinary schedule:
+				// revoking pauses the server, so asking now would only be refused,
+				// and the refusal is an operator deciding when this host may have a
+				// certificate again.
+				Disposition::DropHeld => {
+					info!(
+						name,
+						"canopy reports this certificate revoked; taking it out of service"
+					);
+					self.drop_held(name).await?;
+				}
+				Disposition::TakeChain => {
+					let chain = answer.chain.unwrap_or_default();
+					self.take_chain(name, chain, not_after, answer.usable)
+						.await?;
+				}
+				Disposition::Wait => debug!(name, state = %answer.state, "no chain yet"),
+			}
+
+			if !rolled_over && rolls_over(&order, disposition) && self.roll_over(name).await? {
+				info!(
+					name,
+					"canopy advises replacing this key; requesting for a new one"
+				);
+				rolled_over = true;
+				continue;
+			}
+			return Ok(());
+		}
+	}
+
+	/// Ask canopy to certify the key a request for `target` names.
+	///
+	/// A refusal naming the key is answered with a new key and asked again once;
+	/// a second refusal is a failure like any other.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	async fn request(
+		&self,
+		client: &CanopyClient,
+		target: &Target,
+	) -> Result<CertificateResponse, Failure> {
+		let name = target.name.as_str();
 		let mut rekeyed = false;
-		let answer = loop {
+		loop {
 			let csr = self.signing_request(name).await?;
 			match client
 				.certificates_request(
@@ -1047,7 +1134,7 @@ impl CertificateState {
 				)
 				.await
 			{
-				Ok(answer) => break answer,
+				Ok(answer) => return Ok(answer),
 				Err(err) => {
 					if !rekeyed && let Some(refusal) = KeyRefusal::from_error(&err) {
 						info!(
@@ -1067,58 +1154,7 @@ impl CertificateState {
 					return Err(Failure { refusal, report });
 				}
 			}
-		};
-
-		let not_after = answer.not_after.as_deref().and_then(certs::parse_not_after);
-		let order = Order {
-			state: answer.state.clone(),
-			last_error: answer.last_error.clone(),
-			not_after,
-			revoked: answer.revoked,
-			key_must_be_replaced: answer.key_must_be_replaced,
-			asked_at: Some(Timestamp::now()),
-			application_type: Some(target.application_type.clone()),
-			refusal: None,
-		};
-		if let Some(ref err) = order.last_error {
-			warn!(name, error = %err, state = %order.state, "canopy reports this order failing");
 		}
-		self.orders
-			.write()
-			.await
-			.insert(name.to_owned(), order.clone());
-
-		match disposition(&order, answer.chain.as_deref()) {
-			// A key canopy condemns is replaced before the next request, rather
-			// than asked against again. It is never certified again for any
-			// name, so replacing it is the only way forward and no operator has
-			// to act.
-			//
-			// spec: TLS#revocation-and-key-replacement
-			Disposition::ReplaceKey => {
-				info!(name, "canopy condemned this key; generating a replacement");
-				self.replace_key(name).await?;
-			}
-			// A certificate canopy reports as revoked stops being served at
-			// once. A replacement is requested under the ordinary schedule:
-			// revoking pauses the server, so asking now would only be refused,
-			// and the refusal is an operator deciding when this host may have a
-			// certificate again.
-			Disposition::DropHeld => {
-				info!(
-					name,
-					"canopy reports this certificate revoked; taking it out of service"
-				);
-				self.drop_held(name).await?;
-			}
-			Disposition::TakeChain => {
-				let chain = answer.chain.unwrap_or_default();
-				self.take_chain(name, chain, not_after, answer.usable)
-					.await?;
-			}
-			Disposition::Wait => debug!(name, state = %answer.state, "no chain yet"),
-		}
-		Ok(())
 	}
 
 	/// A signing request for `name`, under the key a request for it names.
@@ -1194,6 +1230,27 @@ impl CertificateState {
 			self.drop_held(name).await?;
 		}
 		Ok(())
+	}
+
+	/// Begin replacing the key held for `name` on canopy's advice, the held key
+	/// and its chain serving until the new key's chain is collected.
+	///
+	/// False where a replacement is already under way, which is left to finish
+	/// rather than started again.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	async fn roll_over(&self, name: &str) -> Result<bool> {
+		let mut keys = self.keys.lock().await;
+		let store = keys.get_or_insert_with(KeyStore::default);
+		if store.pending_pem(name).is_some() {
+			return Ok(false);
+		}
+		let key = certs::generate_key().whatever_context("generating a key")?;
+		store.begin_replacement(name, &key);
+		certs::store_keys(&self.dir, store)
+			.await
+			.whatever_context("storing the certificate keys")?;
+		Ok(true)
 	}
 
 	/// Take a collected chain into service, and keep it across a restart.
@@ -1301,6 +1358,7 @@ impl CertificateState {
 					"notAfter": order.not_after.map(|at| at.to_string()),
 					"revoked": order.revoked,
 					"keyMustBeReplaced": order.key_must_be_replaced,
+					"keyShouldBeReplaced": order.key_should_be_replaced,
 					"askedAt": order.asked_at.map(|at| at.to_string()),
 					"applicationType": order.application_type,
 					"refusal": order.refusal.as_ref().map(|refusal| refusal.kind.as_str()),
@@ -1427,6 +1485,17 @@ fn disposition(order: &Order, chain: Option<&str>) -> Disposition {
 	} else {
 		Disposition::Wait
 	}
+}
+
+/// Whether an answer calls for replacing a key canopy advises against.
+///
+/// A condemned key is replaced outright instead, and a revoked certificate
+/// waits on the operator who paused the server, so neither starts one.
+///
+/// spec: TLS#revocation-and-key-replacement
+fn rolls_over(order: &Order, disposition: Disposition) -> bool {
+	order.key_should_be_replaced
+		&& matches!(disposition, Disposition::TakeChain | Disposition::Wait)
 }
 
 /// Why this server makes no requests, where it makes none.
@@ -2001,6 +2070,24 @@ mod tests {
 		};
 		assert_eq!(disposition(&pending, None), Disposition::Wait);
 		assert_eq!(disposition(&pending, Some("   ")), Disposition::Wait);
+	}
+
+	/// Canopy's advice to replace a key starts a replacement alongside taking
+	/// the chain or waiting, and not where the key is condemned or the
+	/// certificate revoked.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	#[test]
+	fn advice_to_replace_a_key_rolls_over_only_what_is_still_served() {
+		let advised = Order {
+			key_should_be_replaced: true,
+			..Order::default()
+		};
+		assert!(rolls_over(&advised, Disposition::TakeChain));
+		assert!(rolls_over(&advised, Disposition::Wait));
+		assert!(!rolls_over(&advised, Disposition::ReplaceKey));
+		assert!(!rolls_over(&advised, Disposition::DropHeld));
+		assert!(!rolls_over(&Order::default(), Disposition::TakeChain));
 	}
 
 	/// A name whose attempt failed outright stays asked for, so it is retried
@@ -2645,6 +2732,32 @@ mod tests {
 
 	async fn requesting_fingerprint(state: &CertificateState) -> String {
 		certs::key_fingerprint(&state.key_for("app.example.com").await.unwrap())
+	}
+
+	/// A key canopy advises replacing keeps serving while requests name a new
+	/// key, and the advice repeated while the replacement is under way does
+	/// not start another.
+	///
+	/// spec: TLS#revocation-and-key-replacement
+	#[tokio::test]
+	async fn advice_to_replace_a_key_rolls_over_once() {
+		let old = certs::generate_key().unwrap();
+		let (dir, state) = holding(&old).await;
+
+		assert!(state.roll_over("app.example.com").await.unwrap());
+		let (_, served) = state.serve("app.example.com").await.unwrap();
+		assert_eq!(fingerprint_of(&served), certs::key_fingerprint(&old));
+		let new = requesting_fingerprint(&state).await;
+		assert_ne!(new, certs::key_fingerprint(&old));
+
+		assert!(!state.roll_over("app.example.com").await.unwrap());
+		assert_eq!(requesting_fingerprint(&state).await, new);
+
+		let back = certs::load_keys(dir.path()).await.unwrap();
+		assert_eq!(
+			fingerprint_of(back.pending_pem("app.example.com").unwrap()),
+			new
+		);
 	}
 
 	/// A retired key keeps serving its chain while requests name the new key,
