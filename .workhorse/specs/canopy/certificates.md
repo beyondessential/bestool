@@ -99,6 +99,24 @@ Other DNS names the server holds chains for are unaffected and continue to be se
 A certificate Canopy reports as requiring its key to be replaced gets a new key pair before the next request, rather than a further request against the same key.
 A condemned key is never certified again, for any DNS name, so replacing it is the only way forward and the server does not wait for an operator to act on the key itself.
 
+A certificate Canopy reports as one whose key should be replaced, without condemning it, stays in service, and the server generates a new key for the DNS name and requests a certificate for that key.
+The old key and its chain are served until a chain for the new key is collected, which then replaces them, so the served certificate does not lapse during the change.
+Once the new key exists, requests for the DNS name name the new key and not the old one.
+The new key is held in the key store beside the old one until the switch, so a restart part-way through collects the order already placed for the new key rather than generating another.
+
+Which keys to replace is Canopy's to decide.
+The server replaces a key only when Canopy says so, whatever the key's type or size, and otherwise keeps requesting against the key it holds, so Canopy's own renewals of that key are collected rather than ordered again.
+
+> [!NOTE]
+> Canopy asks for a key's replacement part-way through its certificate's lifetime rather than as soon as it judges the key weak, so a fleet moves to new keys over one certificate lifetime rather than all at once.
+> Once the new key's certificate is issued, Canopy stops renewing certificates for the DNS name's earlier keys, which run out unrevoked.
+
+A request Canopy refuses because the key it names was condemned, or was retired by a later key's certificate for the same DNS name, gets a new key pair and is made again with it.
+A held chain for a condemned key stops being served, as above; a held chain for a retired key stays in service until the new key's chain is collected, since retiring a key leaves its certificate valid.
+
+> [!NOTE]
+> A server restored from an older backup holds keys Canopy has since retired, and this is how it recovers without an operator.
+
 ## Undeclared and denied DNS names
 
 A DNS name Canopy refused, however it refused it, is asked about again on the steady schedule rather than sooner, since asking sooner earns the same answer, and a handshake asking for it does not bring a pass forward.
@@ -269,6 +287,7 @@ Canopy re-orders on its own and the server keeps collecting, so a chain that has
 How near is too near is a fraction of that chain's own lifetime, since Canopy chooses the lifetime and a fixed duration would fire far too late for a short-lived chain and far too early for a long-lived one.
 
 A renewal under way is not a failure: the chain in hand stays valid until the new one lands, so a DNS name holding a usable chain passes whatever Canopy is doing behind it.
+A key replacement Canopy asked for is not a failure either, the old key's chain serving until the new one is collected ([Revocation and key replacement](#revocation-and-key-replacement)).
 
 The check reports the reason Canopy gave for a DNS name whose order is failing, whether Canopy gave it on a certificate it holds or in refusing the daemon's last request, so an operator sees why issuance is stuck rather than only that nothing arrived.
 A request refused as a type mismatch is such a failure, and the reason names the types Canopy gave ([NAM](dns-names.md#how-canopy-resolves-a-request)).
